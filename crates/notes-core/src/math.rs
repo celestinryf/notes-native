@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use crate::js;
-use crate::js_regex;
+use crate::js::js_regex;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MathSpan<'a> {
@@ -10,7 +10,7 @@ pub struct MathSpan<'a> {
     pub display: bool,
 }
 
-fn is_space(c: Option<&u8>) -> bool {
+fn is_tex_blank(c: Option<&u8>) -> bool {
     matches!(c, Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0C))
 }
 
@@ -18,12 +18,16 @@ fn is_digit(c: Option<&u8>) -> bool {
     c.is_some_and(u8::is_ascii_digit)
 }
 
+fn is_line_padding(c: u8) -> bool {
+    matches!(c, b' ' | b'\t' | b'\r')
+}
+
 fn blank_line_after(src: &[u8], newline: usize, max: usize) -> bool {
     for &c in &src[newline + 1..max] {
         if c == b'\n' {
             return true;
         }
-        if !matches!(c, b' ' | b'\t' | b'\r') {
+        if !is_line_padding(c) {
             return false;
         }
     }
@@ -38,7 +42,7 @@ struct Found {
 
 fn inline_at(b: &[u8], pos: usize, max: usize) -> Option<Found> {
     let start = pos + 1;
-    if start >= max || is_space(b.get(start)) {
+    if start >= max || is_tex_blank(b.get(start)) {
         return None;
     }
     let mut i = start;
@@ -52,7 +56,7 @@ fn inline_at(b: &[u8], pos: usize, max: usize) -> Option<Found> {
                 i += 2;
             }
             b'$' => {
-                if is_space(b.get(i - 1)) || (i + 1 < max && is_digit(b.get(i + 1))) {
+                if is_tex_blank(b.get(i - 1)) || (i + 1 < max && is_digit(b.get(i + 1))) {
                     return None;
                 }
                 return Some(Found { end: i + 1, latex: start..i, display: false });
@@ -229,18 +233,18 @@ struct Sweep<'a> {
 }
 
 impl Sweep<'_> {
-    fn live(&self, i: usize) -> bool {
+    fn is_open_dollar(&self, i: usize) -> bool {
         self.b.get(i) == Some(&b'$') && !self.backslashed[i] && !self.escaped[i]
     }
 
     fn opens(&self, at: usize) -> bool {
         let n = self.b.len();
-        if self.live(at + 1) {
+        if self.is_open_dollar(at + 1) {
             let stop = self.display_stop[at + 2];
             return stop < n && self.b[stop] == b'$' && stop != at + 2;
         }
         let stop = self.inline_stop[at + 1];
-        !is_space(self.b.get(at + 1)) && stop < n && self.b[stop] == b'$' && !is_space(self.b.get(stop - 1)) && !is_digit(self.b.get(stop + 1))
+        !is_tex_blank(self.b.get(at + 1)) && stop < n && self.b[stop] == b'$' && !is_tex_blank(self.b.get(stop - 1)) && !is_digit(self.b.get(stop + 1))
     }
 }
 
@@ -263,10 +267,10 @@ pub fn escape_math_openers(markdown: &str, atom_end: AtomEnd<'_>) -> String {
         }
         let c = b[i];
         let blank_line_ends_here = c == b'\n' && !sweep.backslashed[i] && blank_line_follows;
-        let live = sweep.live(i);
-        sweep.inline_stop[i] = if c == b'\n' || live { i } else { sweep.inline_stop[i + 1] };
-        sweep.display_stop[i] = if blank_line_ends_here || (live && sweep.live(i + 1)) { i } else { sweep.display_stop[i + 1] };
-        blank_line_follows = c == b'\n' || (matches!(c, b' ' | b'\t' | b'\r') && blank_line_follows);
+        let open_dollar = sweep.is_open_dollar(i);
+        sweep.inline_stop[i] = if c == b'\n' || open_dollar { i } else { sweep.inline_stop[i + 1] };
+        sweep.display_stop[i] = if blank_line_ends_here || (open_dollar && sweep.is_open_dollar(i + 1)) { i } else { sweep.display_stop[i + 1] };
+        blank_line_follows = c == b'\n' || (is_line_padding(c) && blank_line_follows);
     }
     let mut out = String::with_capacity(n + dollars.len());
     let mut from = 0;

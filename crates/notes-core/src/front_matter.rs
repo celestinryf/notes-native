@@ -1,8 +1,10 @@
+use std::collections::{HashMap, HashSet};
+
 pub use crate::files::is_markdown_path;
 
 use crate::files::FileKind;
 use crate::js;
-use crate::js_regex;
+use crate::js::js_regex;
 use crate::text::{parse_tag_list, parse_tags, tag_words};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,7 +65,7 @@ fn is_list_dash(l: &str) -> bool {
     l.strip_prefix('-').is_some_and(|rest| rest.is_empty() || starts_with_space(rest))
 }
 
-pub fn yaml_key_line(line: &str) -> Option<(&str, Option<&str>)> {
+pub(crate) fn yaml_key_line(line: &str) -> Option<(&str, Option<&str>)> {
     let caps = js_regex!(r"^([^\s#:-][^:]*?|-[^\s:][^:]*?)[ \t]*:(?:[ \t]+(.*)|[ \t]*)$").captures(line)?;
     Some((caps.get(1)?.as_str(), caps.get(2).map(|m| m.as_str())))
 }
@@ -105,7 +107,7 @@ pub fn read_front_matter(s: &str) -> Option<FrontMatterBlock> {
     Some(FrontMatterBlock { open: format!("{}{}", first.line, first.end), inner, close: format!("{}{}", close.line, close.end), trailing, nl: first.end.to_owned(), length })
 }
 
-pub fn front_matter_text(b: &FrontMatterBlock) -> String {
+pub(crate) fn front_matter_text(b: &FrontMatterBlock) -> String {
     let mut out = b.open.clone();
     for l in &b.inner {
         out.push_str(l);
@@ -150,7 +152,7 @@ fn strip_comment(value: &str) -> &str {
 fn unquote(raw: &str) -> String {
     let s = js::trim(raw);
     if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
-        return serde_json::from_str::<String>(s).unwrap_or_else(|_| s[1..s.len() - 1].to_owned());
+        return js::json_string(s).unwrap_or_else(|| s[1..s.len() - 1].to_owned());
     }
     if s.len() >= 2 && s.starts_with('\'') && s.ends_with('\'') {
         return s[1..s.len() - 1].replace("''", "'");
@@ -230,7 +232,7 @@ pub fn front_matter_tags(text: &str) -> Vec<String> {
     key_range(&b.inner, &TAG_KEYS).map_or_else(Vec::new, |r| parse_tag_list(&range_values(&b.inner, &r)))
 }
 
-pub fn without_code(text: &str) -> String {
+pub(crate) fn without_code(text: &str) -> String {
     let fenced = js_regex!(r"```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)").replace_all(text, " ");
     js_regex!(r"`[^`\n]*`").replace_all(&fenced, " ").into_owned()
 }
@@ -262,26 +264,23 @@ fn yaml_scalar(tag: &str) -> String {
 }
 
 pub fn set_note_tags(s: &str, wanted: &[String]) -> String {
-    let inline: Vec<String> = inline_tags(s);
+    let inline: HashSet<String> = inline_tags(s).into_iter().collect();
     let b = read_front_matter(s);
     let range = b.as_ref().and_then(|b| key_range(&b.inner, &TAG_KEYS));
-    let mut spelled: Vec<(String, String)> = Vec::new();
+    let mut spelled: HashMap<String, String> = HashMap::new();
     let current = match (&b, &range) {
         (Some(b), Some(r)) => {
             let values = range_values(&b.inner, r);
             for v in &values {
-                if let Some(t) = parse_tags(v).into_iter().next()
-                    && !spelled.iter().any(|(k, _)| *k == t)
-                {
-                    spelled.push((t, v.trim_start_matches('#').to_owned()));
+                if let Some(t) = parse_tags(v).into_iter().next() {
+                    spelled.entry(t).or_insert_with(|| v.trim_start_matches('#').to_owned());
                 }
             }
             parse_tag_list(&values)
         }
         _ => Vec::new(),
     };
-    let keep: Vec<String> =
-        parse_tag_list(wanted).into_iter().filter(|t| !inline.contains(t)).map(|t| spelled.iter().find(|(k, _)| *k == t).map_or(t, |(_, v)| v.clone())).collect();
+    let keep: Vec<String> = parse_tag_list(wanted).into_iter().filter(|t| !inline.contains(t)).map(|t| spelled.get(&t).cloned().unwrap_or(t)).collect();
     if parse_tag_list(&keep).join(",") == current.join(",") {
         return s.to_owned();
     }

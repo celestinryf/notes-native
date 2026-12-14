@@ -14,7 +14,7 @@ const TOKENS = [
   '<', '>', '<b>', '&amp;', '&lt;', '---', '---\n', 'tags: [x, Y]\n', 'tag: z\n', '  - q\n', ':', '#tag', '#a/b-', ' #9', 'note://0123abcd-ef',
   'https://x.y/p?q#h', 'http://localhost:3000', '127.0.0.1', '[::1]', 'mailto:a@b', 'é', 'İ', 'Σ', '😀', '\u2028', '\ufeff', '\u00a0', '\u0085',
   'Ctrl', '+', 'Alt', 'Shift', 'Cmd', 'F9', 'Tags: #a #b', '[InternetShortcut]', 'URL=', 'C:\\', '/', '%20', '%E0', 'GH001', '[rejected]',
-  'Authentication failed', 'push failed', '.md', 'con', '.', '.', '!', '?', ',', 'Introduction', 'x^2', '\\frac{1}{2}', '"', "'",
+  'Authentication failed', 'push failed', '.md', 'con', '.', '!', '?', ',', 'Introduction', 'x^2', '\\frac{1}{2}', '"', "'",
 ];
 
 let seed = 20261214;
@@ -104,7 +104,20 @@ function outputs(s) {
 const source = require('child_process').execFileSync('git', ['-C', notesApp, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 const dirty = require('child_process').execFileSync('git', ['-C', notesApp, 'status', '--porcelain', 'src/shared'], { encoding: 'utf8' }).trim() !== '';
 if (dirty) throw new Error('notes-app has uncommitted changes in src/shared; generate from a committed state');
-const cases = inputs.map((input) => wellFormed({ input, out: outputs(input) }));
+const MULTILINE = ['plainTex', 'plainSkip', 'snippetUntitled', 'snippetTitled', 'matchExcerpt', 'matchExcerptWord'];
+const SEPARATOR = /[\u2028\u2029]/;
+const separatorFree = (input) => {
+  const replaced = input.replace(new RegExp(SEPARATOR, 'g'), 'x');
+  const all = outputs(replaced);
+  return { input: replaced, out: Object.fromEntries(MULTILINE.map((name) => [name, all[name]])) };
+};
+const cases = inputs.map((input) => wellFormed(SEPARATOR.test(input) ? { input, out: outputs(input), separatorFree: separatorFree(input) } : { input, out: outputs(input) }));
 fs.mkdirSync(path.dirname(out), { recursive: true });
-fs.writeFileSync(out, JSON.stringify({ source, seed: 20261214, count: COUNT, cases }));
+const EMPHASIS_TOKENS = ['_', '__', '*', '**', '~~', 'a', 'b', 'c', ' ', '(', ')', '\\_', '\\*', '`', '.', '\n', '#', '# ', '- '];
+const FOCUSED_COUNT = 2000;
+const focused = Array.from({ length: FOCUSED_COUNT }, () => {
+  const input = Array.from({ length: 2 + Math.floor(rand() * 14) }, () => pick(EMPHASIS_TOKENS)).join('');
+  return wellFormed({ input, out: { headingTitle: H.headingTitle(input), plainTex: H.plainTextFromMarkdown(input), firstLine: H.firstLine(input) } });
+});
+fs.writeFileSync(out, JSON.stringify({ source, seed: 20261214, count: COUNT, cases, focused }));
 console.log('wrote ' + cases.length + ' cases from notes-app ' + source + ' to ' + out);

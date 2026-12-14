@@ -43,7 +43,8 @@ fn is_function_key(key: &str) -> bool {
 }
 
 fn is_numpad_digit(key: &str) -> bool {
-    key.len() == 4 && key[..3].eq_ignore_ascii_case("num") && key.as_bytes()[3].is_ascii_digit()
+    let b = key.as_bytes();
+    b.len() == 4 && b[..3].eq_ignore_ascii_case(b"num") && b[3].is_ascii_digit()
 }
 
 fn is_bindable_key(key: &str) -> bool {
@@ -98,7 +99,7 @@ pub fn display_accelerator(accelerator: &str, mac: bool) -> String {
     if mac {
         return accelerator.split('+').map(|part| mac_modifier_name(part).unwrap_or(part)).collect::<Vec<_>>().join(" + ");
     }
-    let s = crate::js_regex!("CommandOrControl|CmdOrCtrl", "i").replace_all(accelerator, "Ctrl");
-    let s = crate::js_regex!("Control", "i").replace_all(&s, "Ctrl");
+    let s = crate::js::js_regex!("CommandOrControl|CmdOrCtrl", "i").replace_all(accelerator, "Ctrl");
+    let s = crate::js::js_regex!("Control", "i").replace_all(&s, "Ctrl");
     s.replace('+', " + ")
 }

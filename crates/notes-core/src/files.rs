@@ -1,5 +1,5 @@
 use crate::js;
-use crate::js_regex;
+use crate::js::js_regex;
 use crate::links::WEB_LINK_EXT;
 use crate::text::UNTITLED;
 
@@ -14,8 +14,6 @@ pub enum FileKind {
 }
 
 impl FileKind {
-    pub const ALL: [Self; 6] = [Self::Text, Self::Pdf, Self::Docx, Self::Sheet, Self::Image, Self::Binary];
-
     pub fn name(self) -> &'static str {
         match self {
             Self::Text => "text",
@@ -27,20 +25,8 @@ impl FileKind {
         }
     }
 
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|k| k.name() == name)
-    }
-
     pub fn holds_text(self) -> bool {
         matches!(self, Self::Text | Self::Docx | Self::Sheet)
-    }
-
-    pub fn craft(self) -> Option<&'static str> {
-        match self {
-            Self::Docx => Some("wordcraft"),
-            Self::Sheet => Some("gridcraft"),
-            _ => None,
-        }
     }
 }
 
@@ -64,15 +50,7 @@ impl<'a> FileRef<'a> {
     }
 }
 
-pub const MAX_TEXT_BYTES: u64 = 4 * 1024 * 1024;
-pub const WORD_EXT: [&str; 8] = ["docx", "docm", "dotx", "dotm", "doc", "dot", "rtf", "odt"];
-pub const OOXML_EXT: [&str; 4] = ["docx", "docm", "dotx", "dotm"];
-pub const WORD_TO_DOCX_EXT: [&str; 4] = ["doc", "dot", "rtf", "odt"];
-pub const IMAGE_EXT: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif"];
-pub const SHEET_EXT: [&str; 5] = ["xlsx", "xlsm", "xls", "xlsb", "ods"];
-pub const SHEET_TO_XLSX_EXT: [&str; 4] = ["xlsm", "xls", "xlsb", "ods"];
-pub const ZIP_DOC_EXT: [&str; 11] = ["docx", "docm", "dotx", "dotm", "odt", "xlsx", "xlsm", "xlsb", "ods", "epub", "zip"];
-pub const NOTE_FILE_EXT: [&str; 13] = ["md", "markdown", "mdx", "txt", "text", "tex", "latex", "bib", "org", "rst", "html", "htm", "url"];
+const OOXML_EXT: [&str; 4] = ["docx", "docm", "dotx", "dotm"];
 const HTML_PAGE_EXT: [&str; 2] = ["html", "htm"];
 
 pub fn image_mime(ext: &str) -> Option<&'static str> {
@@ -108,7 +86,7 @@ pub fn is_markdown_path(path: &str) -> bool {
     markdown_ext().is_match(path)
 }
 
-pub fn without_markdown_ext(name: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn without_markdown_ext(name: &str) -> std::borrow::Cow<'_, str> {
     markdown_ext().replace(name, "")
 }
 
@@ -245,11 +223,11 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 }
 
 pub fn is_windows_bin_path(path: &str) -> bool {
-    crate::js_regex!(r"^[a-z]:[\\/]\$recycle\.bin[\\/]", "i").is_match(path)
+    crate::js::js_regex!(r"^[a-z]:[\\/]\$recycle\.bin[\\/]", "i").is_match(path)
 }
 
 pub fn is_recycle_bin_path(path: &str) -> bool {
-    is_windows_bin_path(path) || crate::js_regex!(r"^/(?:.+/)?(?:\.Trash|\.Trashes/\d+)/[^/]+$").is_match(path)
+    is_windows_bin_path(path) || crate::js::js_regex!(r"^/(?:.+/)?(?:\.Trash|\.Trashes/\d+)/[^/]+$").is_match(path)
 }
 
 pub fn is_linked_file(vault_id: Option<&str>, file_path: Option<&str>) -> bool {

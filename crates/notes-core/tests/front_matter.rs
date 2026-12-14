@@ -1,9 +1,10 @@
 use notes_core::files::{FileKind, is_markdown_path};
 use notes_core::front_matter::{Split, file_keeps_tags, front_matter_tags, note_tags, read_front_matter, set_note_tags, split_front_matter};
 
-fn tags(list: &[&str]) -> Vec<String> {
-    list.iter().map(|t| (*t).to_owned()).collect()
-}
+#[path = "support/strings.rs"]
+mod strings;
+
+use strings::strings;
 
 fn split<'a>(front: &'a str, body: &'a str) -> Split<'a> {
     Split { front, body }
@@ -31,52 +32,56 @@ fn split_front_matter_slices_by_the_real_offset_when_line_endings_are_mixed() {
 fn a_block_whose_opening_fence_ends_the_text_is_not_front_matter() {
     assert_eq!(read_front_matter("---"), None);
     assert_eq!(read_front_matter("--- \t"), None);
-    assert!(read_front_matter("--- \t\n---\n").is_some(), "spaces after the fence are allowed");
+    let spaced = read_front_matter("--- \t\n---\nB").expect("spaces after the fence are allowed");
+    assert_eq!((spaced.inner.len(), spaced.length, spaced.nl.as_str()), (0, 10, "\n"));
     assert_eq!(read_front_matter("----\n---\n"), None, "four dashes are a rule");
 }
 
 #[test]
 fn note_tags_reads_flow_block_comma_and_legacy_tag_keys_plus_inline_tags_outside_code() {
-    assert_eq!(note_tags("---\ntags: [Alpha, \"beta\", 'Gamma']\n---\nx"), tags(&["alpha", "beta", "gamma"]));
-    assert_eq!(note_tags("---\ntitle: t\ntags:\n  - one\n  - \"two\" # note\n# comment\nother: y\n---\n"), tags(&["one", "two"]));
-    assert_eq!(note_tags("---\ntags:\n- one\n- two\n---\n"), tags(&["one", "two"]));
-    assert_eq!(note_tags("---\ntags: a, b\n---\n"), tags(&["a", "b"]));
-    assert_eq!(note_tags("---\ntag: solo\n---\n"), tags(&["solo"]));
-    assert_eq!(note_tags("---\ntags: [a,\n  b]\n---\n"), tags(&["a", "b"]));
-    assert_eq!(note_tags("Some #tag, #nested/one, #a-b-, url https://x.com/#frag, #123, `#code`, \\#escaped\n```\n#fenced\n```\n# Heading"), tags(&["tag", "nested/one", "a-b"]));
-    assert_eq!(note_tags("---\ntags: [a]\n---\nand #b"), tags(&["a", "b"]));
-    assert_eq!(note_tags("no tags here"), tags(&[]));
+    assert_eq!(note_tags("---\ntags: [Alpha, \"beta\", 'Gamma']\n---\nx"), strings(&["alpha", "beta", "gamma"]));
+    assert_eq!(note_tags("---\ntitle: t\ntags:\n  - one\n  - \"two\" # note\n# comment\nother: y\n---\n"), strings(&["one", "two"]));
+    assert_eq!(note_tags("---\ntags:\n- one\n- two\n---\n"), strings(&["one", "two"]));
+    assert_eq!(note_tags("---\ntags: a, b\n---\n"), strings(&["a", "b"]));
+    assert_eq!(note_tags("---\ntag: solo\n---\n"), strings(&["solo"]));
+    assert_eq!(note_tags("---\ntags: [a,\n  b]\n---\n"), strings(&["a", "b"]));
+    assert_eq!(
+        note_tags("Some #tag, #nested/one, #a-b-, url https://x.com/#frag, #123, `#code`, \\#escaped\n```\n#fenced\n```\n# Heading"),
+        strings(&["tag", "nested/one", "a-b"])
+    );
+    assert_eq!(note_tags("---\ntags: [a]\n---\nand #b"), strings(&["a", "b"]));
+    assert_eq!(note_tags("no tags here"), strings(&[]));
 }
 
 #[test]
 fn quoted_tag_values_follow_yaml_quoting() {
-    assert_eq!(note_tags("---\ntags: [\"a\\u0062\", 'it''s']\n---\n"), tags(&["ab", "it's"]));
-    assert_eq!(note_tags("---\ntags: [\"broken\\x\"]\n---\n"), tags(&["broken\\x"]), "a bad escape keeps the text between the quotes");
+    assert_eq!(note_tags("---\ntags: [\"a\\u0062\", 'it''s']\n---\n"), strings(&["ab", "it's"]));
+    assert_eq!(note_tags("---\ntags: [\"broken\\x\"]\n---\n"), strings(&["broken\\x"]), "a bad escape keeps the text between the quotes");
 }
 
 #[test]
 fn set_note_tags_adds_a_block_to_a_file_without_one_and_the_result_splits_back_to_the_original_body() {
-    let out = set_note_tags("Hello\n", &tags(&["x", "y"]));
+    let out = set_note_tags("Hello\n", &strings(&["x", "y"]));
     assert_eq!(out, "---\ntags:\n  - x\n  - \"y\"\n---\nHello\n");
     assert_eq!(split_front_matter(&out).body, "Hello\n");
-    assert_eq!(note_tags(&out), tags(&["x", "y"]));
+    assert_eq!(note_tags(&out), strings(&["x", "y"]));
     assert_eq!(set_note_tags("Hello\n", &[]), "Hello\n");
 }
 
 #[test]
 fn set_note_tags_changes_only_the_tags_key_keeps_its_style_other_keys_comments_and_line_endings() {
     let block = "---\ntitle: x\ntags:\n  - one\n# c\nother: y\n---\nText\n";
-    assert_eq!(set_note_tags(block, &tags(&["one", "new"])), "---\ntitle: x\ntags:\n  - one\n  - new\n# c\nother: y\n---\nText\n");
+    assert_eq!(set_note_tags(block, &strings(&["one", "new"])), "---\ntitle: x\ntags:\n  - one\n  - new\n# c\nother: y\n---\nText\n");
     let flow = "---\ntags: [Alpha, b]\ntitle: x\n---\n\nBody\n";
-    assert_eq!(set_note_tags(flow, &tags(&["alpha", "c"])), "---\ntags: [Alpha, c]\ntitle: x\n---\n\nBody\n");
-    assert_eq!(set_note_tags("---\r\ntags: [a]\r\n---\r\nB", &tags(&["b"])), "---\r\ntags: [b]\r\n---\r\nB");
-    assert_eq!(set_note_tags("---\nTags: [a]\n---\nB", &tags(&["a", "b"])), "---\nTags: [a, b]\n---\nB");
-    assert_eq!(set_note_tags("---\ntitle: t\n---\nB", &tags(&["a"])), "---\ntitle: t\ntags:\n  - a\n---\nB");
+    assert_eq!(set_note_tags(flow, &strings(&["alpha", "c"])), "---\ntags: [Alpha, c]\ntitle: x\n---\n\nBody\n");
+    assert_eq!(set_note_tags("---\r\ntags: [a]\r\n---\r\nB", &strings(&["b"])), "---\r\ntags: [b]\r\n---\r\nB");
+    assert_eq!(set_note_tags("---\nTags: [a]\n---\nB", &strings(&["a", "b"])), "---\nTags: [a, b]\n---\nB");
+    assert_eq!(set_note_tags("---\ntitle: t\n---\nB", &strings(&["a"])), "---\ntitle: t\ntags:\n  - a\n---\nB");
 }
 
 #[test]
 fn set_note_tags_writes_a_new_block_with_the_files_own_line_endings() {
-    assert_eq!(set_note_tags("Hello\r\nWorld\r\n", &tags(&["x"])), "---\r\ntags:\r\n  - x\r\n---\r\nHello\r\nWorld\r\n");
+    assert_eq!(set_note_tags("Hello\r\nWorld\r\n", &strings(&["x"])), "---\r\ntags:\r\n  - x\r\n---\r\nHello\r\nWorld\r\n");
 }
 
 #[test]
@@ -88,17 +93,17 @@ fn set_note_tags_removes_the_key_and_the_whole_block_when_nothing_else_is_in_it(
 #[test]
 fn set_note_tags_leaves_inline_tags_in_the_text_and_never_writes_them_into_the_block() {
     let text = "Body with #inline\n";
-    assert_eq!(set_note_tags(text, &tags(&["inline"])), text);
-    assert_eq!(set_note_tags(text, &tags(&["inline", "extra"])), "---\ntags:\n  - extra\n---\nBody with #inline\n");
+    assert_eq!(set_note_tags(text, &strings(&["inline"])), text);
+    assert_eq!(set_note_tags(text, &strings(&["inline", "extra"])), "---\ntags:\n  - extra\n---\nBody with #inline\n");
 }
 
 #[test]
 fn set_note_tags_quotes_values_yaml_would_read_as_something_else_and_returns_the_same_text_when_nothing_changes() {
-    let out = set_note_tags("x", &tags(&["true", "123", "a:b", "ok"]));
+    let out = set_note_tags("x", &strings(&["true", "123", "a:b", "ok"]));
     assert_eq!(out, "---\ntags:\n  - \"true\"\n  - \"123\"\n  - \"a:b\"\n  - ok\n---\nx");
-    assert_eq!(front_matter_tags(&out), tags(&["true", "123", "a:b", "ok"]));
+    assert_eq!(front_matter_tags(&out), strings(&["true", "123", "a:b", "ok"]));
     let same = "---\ntags:\n  - \"quoted\"\n---\nB";
-    assert_eq!(set_note_tags(same, &tags(&["quoted"])), same);
+    assert_eq!(set_note_tags(same, &strings(&["quoted"])), same);
 }
 
 #[test]

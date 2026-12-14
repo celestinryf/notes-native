@@ -11,8 +11,6 @@ pub struct PaneLimits {
     pub default: i32,
 }
 
-pub const EDITOR_MIN: i32 = 320;
-
 impl Pane {
     pub fn limits(self) -> PaneLimits {
         match self {

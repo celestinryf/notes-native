@@ -1,6 +1,6 @@
 use crate::front_matter::split_front_matter;
 use crate::js;
-use crate::js_regex;
+use crate::js::js_regex;
 use crate::text::{Formulas, plain_text_from_markdown, snippet};
 
 pub const EXCERPT_BEFORE: usize = 30;
@@ -29,7 +29,7 @@ fn first_match(low: &[u16], words: &[Vec<u16>]) -> Option<usize> {
 
 fn clip_around(text: &[u16], at: usize, longer: bool) -> String {
     let start = at.saturating_sub(EXCERPT_BEFORE);
-    let mut out = js::text(&text[start.min(text.len())..(start + EXCERPT_LENGTH).min(text.len())]);
+    let mut out = js::from_units(&text[start.min(text.len())..(start + EXCERPT_LENGTH).min(text.len())]);
     if start > 0 {
         out = format!("…{}", js_regex!(r"^\S*\s").replace(&out, ""));
     }
@@ -58,12 +58,12 @@ pub fn match_excerpt(title: &str, body: &str, tags: &[String], query: &str) -> S
         };
     }
     let Some(first) = first_match(&raw_low16, &words16) else { return no_match() };
-    let head = js::units(&js::collapse_space(&js::text(&raw16[..first])));
+    let head = js::units(&js::collapse_space(&js::from_units(&raw16[..first])));
     let end = head.len().saturating_sub(EXCERPT_BEFORE) + EXCERPT_LENGTH;
     let mut grow = 2 * EXCERPT_LENGTH;
     let tail = loop {
         let stop = raw16.len().min(first + grow);
-        let tail = js::units(&js::collapse_space(&js::text(&raw16[first..stop])));
+        let tail = js::units(&js::collapse_space(&js::from_units(&raw16[first..stop])));
         if head.len() + tail.len() > end || stop == raw16.len() {
             break tail;
         }

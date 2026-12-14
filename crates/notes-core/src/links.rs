@@ -1,7 +1,8 @@
 use crate::files::without_markdown_ext;
 use crate::front_matter::without_code;
 use crate::js;
-use crate::js_regex;
+use crate::js::js_regex;
+use crate::unique::UniqueStrings;
 
 pub const WEB_LINK_EXT: &str = "url";
 
@@ -9,18 +10,8 @@ pub fn is_openable_link(url: &str) -> bool {
     js_regex!(r"^(?:https?://|mailto:)\S", "i").is_match(url)
 }
 
-fn push_new(list: &mut Vec<String>, item: String) {
-    if !list.contains(&item) {
-        list.push(item);
-    }
-}
-
 pub fn note_link_ids(body: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for m in js_regex!(r"note://([0-9a-f][0-9a-f-]{7,})", "i").captures_iter(body) {
-        push_new(&mut out, m[1].to_lowercase());
-    }
-    out
+    js_regex!(r"note://([0-9a-f][0-9a-f-]{7,})", "i").captures_iter(body).map(|m| m[1].to_lowercase()).collect::<UniqueStrings>().into_vec()
 }
 
 fn wiki_parts(inner: &str) -> regex::Split<'_, '_> {
@@ -69,27 +60,20 @@ pub struct VaultLinks {
 
 pub fn vault_links(body: &str) -> VaultLinks {
     let text = without_code(body);
-    let mut links = VaultLinks::default();
-    for m in js_regex!(r"\[\[([^[\]\n]+?)\]\]").captures_iter(&text) {
-        let name = wiki_link_name(&m[1]);
-        if !name.is_empty() {
-            push_new(&mut links.names, name);
-        }
+    let names: UniqueStrings = js_regex!(r"\[\[([^[\]\n]+?)\]\]").captures_iter(&text).map(|m| wiki_link_name(&m[1])).filter(|n| !n.is_empty()).collect();
+    let paths: UniqueStrings = js_regex!(r"\]\(\s*(<[^>\n]+>|[^)\s]+)").captures_iter(&text).filter_map(|m| link_path(&m[1])).collect();
+    VaultLinks { names: names.into_vec(), paths: paths.into_vec() }
+}
+
+fn link_path(raw: &str) -> Option<String> {
+    let raw = raw.strip_prefix('<').unwrap_or(raw);
+    let raw = raw.strip_suffix('>').unwrap_or(raw);
+    if js_regex!(r"^[a-z][a-z0-9+.-]*:", "i").is_match(raw) {
+        return None;
     }
-    for m in js_regex!(r"\]\(\s*(<[^>\n]+>|[^)\s]+)").captures_iter(&text) {
-        let raw = &m[1];
-        let raw = raw.strip_prefix('<').unwrap_or(raw);
-        let raw = raw.strip_suffix('>').unwrap_or(raw);
-        if js_regex!(r"^[a-z][a-z0-9+.-]*:", "i").is_match(raw) {
-            continue;
-        }
-        let href = raw.split('#').next().unwrap_or("").split('?').next().unwrap_or("");
-        let href = js::decode_uri_component(href).unwrap_or_else(|| href.to_owned());
-        if !href.is_empty() {
-            push_new(&mut links.paths, href.replace('\\', "/"));
-        }
-    }
-    links
+    let href = raw.split('#').next().unwrap_or("").split('?').next().unwrap_or("");
+    let href = js::decode_uri_component(href).unwrap_or_else(|| href.to_owned());
+    (!href.is_empty()).then(|| href.replace('\\', "/"))
 }
 
 pub fn link_leaf(target: &str) -> String {

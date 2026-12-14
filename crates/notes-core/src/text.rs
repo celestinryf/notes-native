@@ -4,8 +4,9 @@ use regex::Captures;
 
 use crate::front_matter::split_front_matter;
 use crate::js;
-use crate::js_regex;
+use crate::js::js_regex;
 use crate::math::math_as_text;
+use crate::unique::UniqueStrings;
 
 pub const UNTITLED: &str = "Untitled";
 pub const SNIPPET_DEFAULT: usize = 100;
@@ -55,7 +56,7 @@ fn is_list_item(l: &str) -> bool {
 
 pub fn snippet(title: &str, body: &str, max: usize) -> String {
     let max = if max == 0 { SNIPPET_DEFAULT } else { max };
-    let body = js::prefix16(split_front_matter(body).body, 600.max(max * 8));
+    let body = js::prefix16(split_front_matter(body).body, 600.max(max.saturating_mul(8)));
     let title = js::trim(title);
     let lines: Vec<&str> = js::lines(body).map(js::trim).filter(|l| !l.is_empty()).collect();
     let first = lines.first().copied().unwrap_or("");
@@ -78,19 +79,12 @@ pub fn snippet(title: &str, body: &str, max: usize) -> String {
     truncate(js::trim(&plain), max).into_owned()
 }
 
-pub fn tag_words(input: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn tag_words(input: &str) -> impl Iterator<Item = &str> {
     js_regex!(r"[,\s]+").split(input).filter(|w| !w.is_empty())
 }
 
 pub fn parse_tags(input: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for raw in tag_words(input) {
-        let t = js::trim(raw.trim_start_matches('#')).to_lowercase();
-        if !t.is_empty() && !out.contains(&t) {
-            out.push(t);
-        }
-    }
-    out
+    tag_words(input).map(|raw| js::trim(raw.trim_start_matches('#')).to_lowercase()).filter(|t| !t.is_empty()).collect::<UniqueStrings>().into_vec()
 }
 
 pub fn parse_tag_list<S: AsRef<str>>(items: &[S]) -> Vec<String> {
@@ -127,7 +121,7 @@ pub fn count_lines(text: &str) -> usize {
 }
 
 pub fn plain_text_from_markdown(md: &str, formulas: Formulas) -> String {
-    let s = md.replace("\r\n", "\n");
+    let s = js::unix_newlines(md);
     let s = js_regex!(r"```[\s\S]*?```").replace_all(&s, " code block omitted. ");
     let s = math_as_text(&s, formulas == Formulas::Tex);
     let s = js_regex!(r"`([^`\n]+)`").replace_all(&s, "${1}");
@@ -153,7 +147,7 @@ pub fn plain_text_from_markdown(md: &str, formulas: Formulas) -> String {
     js::trim(&s).to_owned()
 }
 
-pub fn strip_paired(s: &str, marks: &[&str]) -> String {
+pub(crate) fn strip_paired(s: &str, marks: &[&str]) -> String {
     let mut out = String::with_capacity(s.len());
     let mut at = 0;
     'scan: while at < s.len() {
@@ -222,7 +216,7 @@ pub struct ImportedNote {
 }
 
 pub fn markdown_to_note(filename: &str, content: &str) -> ImportedNote {
-    let text = content.replace("\r\n", "\n");
+    let text = js::unix_newlines(content);
     let mut title = js::trim(&js_regex!(r"\.(md|markdown|txt)$", "i").replace(filename, "")).to_owned();
     let mut body = text.as_str();
     if let Some(m) = js_regex!(r"^#\s+(.+)\n+").captures(&text) {
@@ -230,7 +224,7 @@ pub fn markdown_to_note(filename: &str, content: &str) -> ImportedNote {
         body = &text[m[0].len()..];
     }
     let mut tags = Vec::new();
-    let body = js_regex!(r"\n*Tags:\s*((?:#[\p{L}\p{N}_-]+\s*)+)\s*$", "i").replace(body, |c: &Captures<'_>| {
+    let body = js_regex!(r"\n*Tags:\s*((?:#[\p{L}\p{N}_-]+\s*)+)\s*$", "iu").replace(body, |c: &Captures<'_>| {
         tags.extend(parse_tags(&c[1]));
         String::new()
     });

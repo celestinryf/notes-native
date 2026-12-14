@@ -1,18 +1,17 @@
 use notes_core::accelerator::{display_accelerator, parse_accelerator};
 use notes_core::files::{FileKind, FileRef, file_name_of, holds_no_text, is_non_markdown_file, is_plain_text_file, is_viewer_only_file, safe_filename, shares_as_markdown};
 use notes_core::links::is_openable_link;
-use notes_core::panes::{EDITOR_MIN, Pane};
+use notes_core::panes::Pane;
 use notes_core::search::{match_excerpt, matches_query};
 use notes_core::text::{
     Formulas, ImportedNote, count_lines, count_words, derive_title, markdown_to_note, note_to_markdown, parse_tag_list, parse_tags, plain_text_from_markdown, snippet,
     speech_chunks, toggle_task_at,
 };
 
-const _: () = assert!(EDITOR_MIN >= 300);
+#[path = "support/strings.rs"]
+mod strings;
 
-fn tags(list: &[&str]) -> Vec<String> {
-    list.iter().map(|t| (*t).to_owned()).collect()
-}
+use strings::strings;
 
 #[test]
 fn derive_title_prefers_explicit_title_then_first_body_line_then_untitled() {
@@ -44,10 +43,10 @@ fn snippet_skips_the_first_line_only_when_it_became_the_title() {
 
 #[test]
 fn parse_tags_normalizes_dedupes_strips_hashes_accepts_lists_and_strings() {
-    assert_eq!(parse_tags("Work, #work  ideas,,  Ideas"), tags(&["work", "ideas"]));
-    assert_eq!(parse_tag_list(&["A", "b"]), tags(&["a", "b"]));
-    assert_eq!(parse_tags(""), tags(&[]));
-    assert_eq!(parse_tag_list::<&str>(&[]), tags(&[]));
+    assert_eq!(parse_tags("Work, #work  ideas,,  Ideas"), strings(&["work", "ideas"]));
+    assert_eq!(parse_tag_list(&["A", "b"]), strings(&["a", "b"]));
+    assert_eq!(parse_tags(""), strings(&[]));
+    assert_eq!(parse_tag_list::<&str>(&[]), strings(&[]));
 }
 
 #[test]
@@ -88,7 +87,7 @@ fn count_lines_counts_lines_the_way_a_person_does_a_trailing_newline_adds_none()
 
 #[test]
 fn matches_query_requires_every_token_across_title_body_and_tags() {
-    let t = tags(&["work"]);
+    let t = strings(&["work"]);
     let m = |q: &str| matches_query("Meeting notes", "Discuss roadmap", &t, q);
     assert!(m(""));
     assert!(m("ROADMAP meeting"));
@@ -104,7 +103,7 @@ fn parse_accelerator_validates_and_normalizes() {
     assert!(parse_accelerator("N", false).is_err());
     assert!(parse_accelerator("Shift+A", false).is_err(), "Shift alone is not a usable global modifier");
     assert!(parse_accelerator("Shift+F9", false).is_err());
-    assert!(parse_accelerator("Alt+Shift+A", false).is_ok());
+    assert_eq!(parse_accelerator("Alt+Shift+A", false), Ok("Alt+Shift+A".to_owned()));
     assert!(parse_accelerator("Bogus+N", false).is_err());
     assert!(parse_accelerator("Control+NotAKey", false).is_err());
     assert!(parse_accelerator("", false).is_err());
@@ -112,8 +111,8 @@ fn parse_accelerator_validates_and_normalizes() {
 
 #[test]
 fn parse_accelerator_takes_every_function_and_numpad_key_and_nothing_near_them() {
-    for key in ["F1", "f9", "F10", "F19", "F24", "num0", "NUM9", "Num5"] {
-        assert!(parse_accelerator(&format!("Alt+{key}"), false).is_ok(), "{key}");
+    for (key, shown) in [("F1", "F1"), ("f9", "F9"), ("F10", "F10"), ("F19", "F19"), ("F24", "F24"), ("num0", "Num0"), ("NUM9", "NUM9"), ("Num5", "Num5")] {
+        assert_eq!(parse_accelerator(&format!("Alt+{key}"), false), Ok(format!("Alt+{shown}")), "{key}");
     }
     for key in ["F0", "F01", "F25", "F100", "num", "num10", "numa", "\u{212A}"] {
         assert!(parse_accelerator(&format!("Alt+{key}"), false).is_err(), "{key}");
@@ -142,7 +141,7 @@ fn parse_accelerator_reads_back_what_a_mac_shows_and_words_its_advice_for_the_ma
     assert_eq!(parse_accelerator("Cmd+Option+N", true), Ok("Cmd+Option+N".to_owned()));
     assert_eq!(parse_accelerator("Control+Option+Space", true), Ok("Control+Option+Space".to_owned()));
     let display = display_accelerator("CommandOrControl+Alt+N", true).replace(' ', "");
-    assert!(parse_accelerator(&display, true).is_ok(), "the shown hotkey parses back");
+    assert_eq!(parse_accelerator(&display, true), Ok("Cmd+Option+N".to_owned()), "the shown hotkey parses back");
     assert_eq!(parse_accelerator("N", true), Err("A hotkey needs at least one modifier and a key, like Cmd+Option+N.".to_owned()));
     assert_eq!(parse_accelerator("N", false), Err("A hotkey needs at least one modifier and a key, like Ctrl+Alt+N.".to_owned()));
     assert!(parse_accelerator("Shift+A", true).unwrap_err().starts_with("Use Cmd, Control, or Option together with the key"));
@@ -151,9 +150,9 @@ fn parse_accelerator_reads_back_what_a_mac_shows_and_words_its_advice_for_the_ma
 
 #[test]
 fn markdown_export_and_import_round_trip() {
-    let md = note_to_markdown("Plan", "Step one\n\n- [ ] do it  \n", &tags(&["work", "q4"]));
+    let md = note_to_markdown("Plan", "Step one\n\n- [ ] do it  \n", &strings(&["work", "q4"]));
     assert_eq!(md, "# Plan\n\nStep one\n\n- [ ] do it\n\nTags: #work #q4\n");
-    assert_eq!(markdown_to_note("plan.md", &md), ImportedNote { title: "Plan".to_owned(), body: "Step one\n\n- [ ] do it".to_owned(), tags: tags(&["work", "q4"]) });
+    assert_eq!(markdown_to_note("plan.md", &md), ImportedNote { title: "Plan".to_owned(), body: "Step one\n\n- [ ] do it".to_owned(), tags: strings(&["work", "q4"]) });
 }
 
 #[test]
@@ -269,7 +268,8 @@ fn holds_no_text_and_shares_as_markdown_which_notes_export_their_body_which_conv
         assert!(!holds_no_text(note, "x"));
         assert!(shares_as_markdown(note, "x"));
     }
-    let texted: Vec<&str> = FileKind::ALL.into_iter().filter(|k| k.holds_text()).map(FileKind::name).collect();
+    let kinds = [FileKind::Text, FileKind::Pdf, FileKind::Docx, FileKind::Sheet, FileKind::Image, FileKind::Binary];
+    let texted: Vec<&str> = kinds.into_iter().filter(|k| k.holds_text()).map(FileKind::name).collect();
     assert_eq!(texted, vec!["text", "docx", "sheet"]);
 }
 
@@ -283,7 +283,7 @@ fn match_excerpt_reads_the_note_as_plain_text_no_front_matter_no_list_boxes_no_m
 
 #[test]
 fn match_excerpt_falls_back_to_matching_tags_then_to_the_snippet() {
-    let t = tags(&["Work", "home"]);
+    let t = strings(&["Work", "home"]);
     assert_eq!(match_excerpt("T", "Nothing here.", &t, "wor"), "#Work");
     assert_eq!(match_excerpt("T", "Nothing here.", &t, "zzz"), "Nothing here.");
     assert_eq!(match_excerpt("", "Nothing here.", &t, "zzz"), "", "an untitled note's only line is its title, so it has no snippet");

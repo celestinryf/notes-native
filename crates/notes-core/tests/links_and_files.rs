@@ -4,7 +4,7 @@ use notes_core::files::{
     is_table_file, is_tex_file, is_web_link_file, is_windows_bin_path, iso_time, size_text,
 };
 use notes_core::github::{
-    GITHUB_CANCELLED, GithubStatus, account_sentence, git_error_text, github_button_label, is_auth_failure, is_github_https, is_linked_notice, repo_name_problem, valid_repo_name,
+    GithubStatus, account_sentence, git_error_text, github_button_label, is_auth_failure, is_github_https, is_linked_notice, repo_name_problem, valid_repo_name,
 };
 use notes_core::js::{decode_uri_component, encode_uri_component};
 use notes_core::links::{
@@ -13,12 +13,13 @@ use notes_core::links::{
 };
 use notes_core::text::{mailto_for, truncate};
 
+#[path = "support/strings.rs"]
+mod strings;
+
+use strings::strings;
+
 fn text_file(path: &str) -> FileRef<'_> {
     FileRef::new(path, FileKind::Text)
-}
-
-fn strings(list: &[&str]) -> Vec<String> {
-    list.iter().map(|t| (*t).to_owned()).collect()
 }
 
 #[test]
@@ -116,7 +117,7 @@ fn mailto_for_encodes_the_note_and_caps_long_ones_with_a_notice() {
     assert!(decode_uri_component(&long.url).unwrap_or_default().to_lowercase().contains("truncated"));
     let cjk = mailto_for("CJK", &"日本語の文章\n".repeat(400), 0);
     assert!(cjk.url.len() <= 1900, "encoded length capped: {}", cjk.url.len());
-    assert!(decode_uri_component(&cjk.url).is_some());
+    assert!(decode_uri_component(&cjk.url).is_some_and(|d| d.starts_with("mailto:?subject=CJK&body=日本語の文章\n日本語の文章")));
     assert_eq!(truncate(&format!("{}😀{}", "a".repeat(58), "b".repeat(20)), 60), format!("{}😀…", "a".repeat(58)));
     let long_title = mailto_for(&"長い題名".repeat(300), &"x".repeat(3000), 0);
     assert!(long_title.url.len() <= 1900, "long title still capped: {}", long_title.url.len());
@@ -255,7 +256,6 @@ fn github_labels_and_sentences_follow_the_sign_in_state() {
     assert_eq!(account_sentence(Some(&signed_in)), "Signed in to GitHub as kit.");
     assert_eq!(account_sentence(Some(&rejected)), "Sign in again as old to keep syncing.");
     assert!(account_sentence(None).starts_with("Not signed in to GitHub."));
-    assert_eq!(GITHUB_CANCELLED, "The sign-in was cancelled.");
 }
 
 #[test]

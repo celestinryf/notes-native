@@ -1,7 +1,6 @@
 use crate::js;
-use crate::js_regex;
+use crate::js::js_regex;
 
-pub const GITHUB_CANCELLED: &str = "The sign-in was cancelled.";
 const LINKED_NOTICE: &str = "Files outside the notes folder were not saved to history";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

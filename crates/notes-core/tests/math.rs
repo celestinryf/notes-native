@@ -127,35 +127,6 @@ fn escape_math_openers_keeps_going_when_escaping_one_dollar_lets_an_earlier_one_
     assert_eq!(escape_math_openers("a $`$`b +$5c$ d", Some(&code_span)), "a \\$`$`b +\\$5c$ d", "what the caller marks as code is left alone");
 }
 
-fn pick(seed: &mut u64, n: usize) -> usize {
-    *seed = (*seed * 1_103_515_245 + 12_345) % 2_147_483_648;
-    (*seed as f64 / 2_147_483_648.0 * n as f64) as usize
-}
-
-#[test]
-fn property_after_escape_math_openers_nothing_opens_math_and_the_text_reads_the_same_seeded_3000_strings() {
-    let mut seed = 2026;
-    let chars: Vec<char> = "$$$ab5 *.\\\n".chars().collect();
-    for _ in 0..3000 {
-        let len = 1 + pick(&mut seed, 16);
-        let s: String = (0..len).map(|_| chars[pick(&mut seed, chars.len())]).collect();
-        let out = escape_math_openers(&s, None);
-        assert!(math_openers(&out, None).is_empty(), "{s:?} -> {out:?}");
-        assert!(!has_math(&out), "{s:?} -> {out:?}");
-        let original: Vec<char> = s.chars().collect();
-        let escaped: Vec<char> = out.chars().collect();
-        let mut j = 0;
-        for k in 0..escaped.len() {
-            if original.get(j) == Some(&escaped[k]) {
-                j += 1;
-            } else {
-                assert!(escaped[k] == '\\' && escaped.get(k + 1) == Some(&'$'), "only backslashes before dollars are added: {s:?} -> {out:?}");
-            }
-        }
-        assert_eq!(j, original.len(), "{s:?} -> {out:?}");
-    }
-}
-
 #[test]
 fn inline_tex_is_made_safe_to_save_between_single_dollars() {
     assert_eq!(inline_latex_for_saving("  a + b  "), "a + b");
@@ -227,7 +198,7 @@ fn math_openers_skips_what_the_caller_marks_as_already_formula() {
 }
 
 #[test]
-fn escape_math_openers_on_a_long_run_of_dollars_grows_no_faster_than_the_square_of_its_length_with_and_without_code_spans() {
+fn escape_math_openers_on_a_long_run_of_dollars_grows_in_step_with_its_length_with_and_without_code_spans() {
     let dollars = |n: usize| format!("x`$$`{}a$", "$".repeat(n));
     let code_span = |at: usize| (at == 1).then_some(5_usize);
     for atom_end in [None, Some(&code_span as &dyn Fn(usize) -> Option<usize>)] {
@@ -240,8 +211,8 @@ fn escape_math_openers_on_a_long_run_of_dollars_grows_no_faster_than_the_square_
                 })
                 .fold(f64::INFINITY, f64::min)
         };
-        let ratio = best_of(&dollars(8000)) / best_of(&dollars(2000));
-        assert!(ratio < 32.0, "four times the dollars took {ratio:.1} times as long");
-        assert!(!has_math(&escape_math_openers(&dollars(8000), atom_end)));
+        let ratio = best_of(&dollars(32_000)) / best_of(&dollars(8000));
+        assert!(ratio < 10.0, "four times the dollars took {ratio:.1} times as long");
+        assert!(!has_math(&escape_math_openers(&dollars(32_000), atom_end)));
     }
 }

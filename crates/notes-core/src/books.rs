@@ -1,10 +1,9 @@
-use std::borrow::Cow;
+use std::ops::Range;
 
 use regex::Captures;
 
 use crate::js;
-use crate::js_fancy_regex;
-use crate::js_regex;
+use crate::js::js_regex;
 use crate::text::UNTITLED;
 
 pub fn heading_title(md: &str) -> String {
@@ -19,16 +18,70 @@ pub fn heading_title(md: &str) -> String {
     let s = js_regex!(r"<[^>\n]+>").replace_all(&s, "");
     let s = js_regex!(r"\*\*(\S(?:.*?\S)?)\*\*|~~(\S(?:.*?\S)?)~~").replace_all(&s, either_group);
     let s = js_regex!(r"\*(\S(?:.*?\S)?)\*").replace_all(&s, "${1}");
-    let underscores = js_fancy_regex!(r"(^|\W)(?:__(\S(?:.*?\S)?)__|_(\S(?:.*?\S)?)_)(?!\w)");
-    let s = underscores
-        .try_replacen(&s, 0, |c: &fancy_regex::Captures<'_>| {
-            let inner = c.get(2).or_else(|| c.get(3)).map_or("", |m| m.as_str());
-            format!("{}{inner}", c.get(1).map_or("", |m| m.as_str()))
-        })
-        .unwrap_or(Cow::Borrowed(&s));
+    let s = without_underscore_emphasis(&s);
     let s = s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&");
-    let s = js_regex!(r"\x{0}(\d+)\x{1}").replace_all(&s, |c: &Captures<'_>| c[1].parse::<usize>().ok().and_then(|i| escaped.get(i)).cloned().unwrap_or_default());
+    let s = js_regex!(r"\u0000(\d+)\u0001").replace_all(&s, |c: &Captures<'_>| c[1].parse::<usize>().ok().and_then(|i| escaped.get(i)).cloned().unwrap_or_else(|| c[0].to_owned()));
     js::trim(&js::collapse_space(&s)).to_owned()
+}
+
+fn is_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+struct Emphasis {
+    inner: Range<usize>,
+    prefix: Range<usize>,
+    end: usize,
+}
+
+fn underscores_at(t: &[char], at: usize, count: usize) -> bool {
+    t.get(at..at + count).is_some_and(|run| run.iter().all(|&c| c == '_'))
+}
+
+fn emphasis_from(t: &[char], open: usize, marks: usize) -> Option<usize> {
+    let start = open + marks;
+    if !t.get(start).is_some_and(|&c| !js::is_space(c)) {
+        return None;
+    }
+    let closes = |end: usize| !js::is_space(t[end - 1]) && underscores_at(t, end, marks) && !t.get(end + marks).is_some_and(|&c| is_word(c));
+    let longer = (start + 2..=t.len()).take_while(|&end| !js::is_line_end(t[end - 1])).find(|&end| closes(end));
+    longer.or_else(|| closes(start + 1).then_some(start + 1))
+}
+
+fn emphasis_at(t: &[char], at: usize) -> Option<Emphasis> {
+    let before_start = (at == 0).then_some(at);
+    let after_non_word = t.get(at).filter(|&&c| !is_word(c)).map(|_| at + 1);
+    for open in before_start.into_iter().chain(after_non_word) {
+        for marks in [2, 1] {
+            if !underscores_at(t, open, marks) {
+                continue;
+            }
+            if let Some(end) = emphasis_from(t, open, marks) {
+                return Some(Emphasis { inner: open + marks..end, prefix: at..open, end: end + marks });
+            }
+        }
+    }
+    None
+}
+
+fn without_underscore_emphasis(s: &str) -> String {
+    let t: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut at = 0;
+    while at < t.len() {
+        match emphasis_at(&t, at) {
+            Some(found) => {
+                out.extend(&t[found.prefix]);
+                out.extend(&t[found.inner]);
+                at = found.end;
+            }
+            None => {
+                out.push(t[at]);
+                at += 1;
+            }
+        }
+    }
+    out
 }
 
 fn either_group(c: &Captures<'_>) -> String {

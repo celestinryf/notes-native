@@ -9,6 +9,9 @@ use notes_core::panes::Pane;
 use notes_core::search::fuzzy_score;
 use notes_core::text::{Formulas, count_lines, parse_tag_list, parse_tags, plain_text_from_markdown, snippet, speech_chunks, toggle_task_at, truncate};
 use proptest::prelude::*;
+
+#[path = "support/answers.rs"]
+mod answers;
 use proptest::test_runner::{Config, RngSeed};
 
 const MARKDOWN_PIECES: &[&str] = &[
@@ -144,12 +147,7 @@ proptest! {
     }
 
     #[test]
-    fn the_linear_sweep_escapes_exactly_what_the_right_to_left_pass_does(s in markdown()) {
-        prop_assert_eq!(escape_math_openers(&s, None), escaped_right_to_left(&s));
-    }
-
-    #[test]
-    fn the_linear_sweep_agrees_on_dense_dollar_text(s in "[$a5 \\\\\\n\\t*]{0,40}") {
+    fn the_linear_sweep_escapes_exactly_what_the_right_to_left_pass_does(s in prop_oneof![markdown(), "[$a5 \\\\\\n\\t*]{0,40}"]) {
         prop_assert_eq!(escape_math_openers(&s, None), escaped_right_to_left(&s));
     }
 
@@ -179,7 +177,7 @@ proptest! {
     #[test]
     fn fuzzy_scores_are_never_negative_and_a_prefix_scores_highest(q in "[a-c ]{0,4}", t in "[a-c .-]{0,12}") {
         let score = fuzzy_score(&q, &t);
-        prop_assert!(score >= 0.0);
+        prop_assert!(score == 0.0 || score >= 1.0, "{}", score);
         if q.trim().is_empty() {
             prop_assert!((score - 1.0).abs() < f64::EPSILON);
         }
@@ -212,7 +210,10 @@ proptest! {
         prop_assert_eq!(parsed.is_ok(), mods.iter().any(|m| *m != "Shift"));
         if let Ok(value) = parsed {
             prop_assert_eq!(parse_accelerator(&value, mac), Ok(value.clone()));
-            prop_assert!(parse_accelerator(&display_accelerator(&value, mac).replace(' ', ""), mac).is_ok());
+            let shown = display_accelerator(&value, mac).replace(' ', "");
+            let back = parse_accelerator(&shown, mac).map_err(TestCaseError::fail)?;
+            prop_assert_eq!(back.rsplit('+').next(), value.rsplit('+').next(), "the key survives showing and reading back");
+            prop_assert_eq!(back.split('+').count(), value.split('+').count(), "so does every modifier");
         }
     }
 
@@ -273,5 +274,10 @@ proptest! {
         let out = heading_title(&s);
         prop_assert_eq!(out.trim(), out.as_str());
         prop_assert!(!out.contains("  ") && !out.contains('\n'));
+    }
+
+    #[test]
+    fn every_ported_function_answers_any_text_without_crashing(s in prop_oneof![markdown(), "(?s).{0,40}", "[\\u{2028}\\u{2029}\\r\\n$`_*a😀€ ]{0,30}"]) {
+        prop_assert_eq!(answers::outputs(&s).len(), 63);
     }
 }

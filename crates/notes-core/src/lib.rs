@@ -9,3 +9,4 @@ pub mod math;
 pub mod panes;
 pub mod search;
 pub mod text;
+mod unique;

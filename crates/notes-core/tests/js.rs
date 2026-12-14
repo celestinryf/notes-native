@@ -1,4 +1,4 @@
-use notes_core::js::{chunks16, compile, index_of, is_space, len16, lines, prefix16, trim, units, words};
+use notes_core::js::{chunks16, compile, from_units, index_of, is_space, json_string, len16, lines, pattern, prefix16, trim, units, words};
 
 #[test]
 fn javascript_whitespace_is_the_set_its_regexes_and_trim_use() {
@@ -36,7 +36,7 @@ fn javascript_digit_word_and_boundary_are_ascii_only() {
 
 #[test]
 fn class_characters_that_rust_reads_as_operators_stay_literal() {
-    let class = compile(r"^[[\]&&~~--]+$", "");
+    let class = compile(r"^[[\]&&~~-]+$", "");
     assert!(class.is_match("[]&~-"));
     assert!(!class.is_match("a"));
     assert!(compile(r"^[^\s]+$", "").is_match("ab"));
@@ -75,4 +75,69 @@ fn words_and_lines_split_as_javascript_split_does() {
     assert_eq!(words("").count(), 0);
     assert_eq!(lines("a\r\nb\nc\r").collect::<Vec<_>>(), vec!["a", "b", "c\r"]);
     assert_eq!(lines("").collect::<Vec<_>>(), vec![""]);
+}
+
+#[test]
+fn case_insensitive_patterns_fold_ascii_letters_only_unless_marked_unicode() {
+    let scheme = compile("^[a-z][a-z0-9+.-]*:", "i");
+    assert!(scheme.is_match("HTTP:"));
+    assert!(scheme.is_match("Git+SSH:"));
+    assert!(!scheme.is_match("ſtp:"), "JavaScript without the u flag never folds a long s to s");
+    let kelvin = compile(r"\.(md|markdown)$", "i");
+    assert!(kelvin.is_match("a.MarkDown"));
+    assert!(!kelvin.is_match("a.mar\u{212A}down"));
+    assert!(compile("^s$", "iu").is_match("ſ"), "with the u flag JavaScript folds by Unicode rules");
+    assert!(compile("^É$", "iu").is_match("é"));
+    let hex = compile("^[0-9a-f]+$", "i");
+    assert!(hex.is_match("09afAF"));
+    assert!(!hex.is_match("g"));
+    assert!(compile("^[^a]$", "i").is_match("b"));
+    assert!(!compile("^[^a]$", "i").is_match("A"), "a negated class excludes both cases");
+}
+
+#[test]
+fn escapes_inside_a_class_keep_their_javascript_meaning() {
+    let control = compile(r"^[\u0000-\u001f]$", "");
+    assert!(control.is_match("\u{1}"));
+    assert!(!control.is_match("-"), "a range written with escapes stays a range");
+    assert!(compile(r"^[\x41-\x43]+$", "").is_match("ABC"));
+    assert!(compile(r"^[\]\\/-]+$", "").is_match("]\\/-"));
+    assert!(compile(r"^[\b]$", "").is_match("\u{8}"), "inside a class \\b is a backspace");
+    assert!(compile(r"^[\p{L}_]+$", "u").is_match("héllo_"));
+    assert!(compile(r"^[--a]+$", "").is_match("-.0Aa"), "a range from - to a");
+}
+
+#[test]
+fn a_negated_empty_class_matches_any_character_and_an_empty_class_is_refused() {
+    let any = compile("^[^]$", "");
+    for c in ["a", "\n", "\u{2028}", "😀"] {
+        assert!(any.is_match(c), "{c:?}");
+    }
+    assert!(std::panic::catch_unwind(|| pattern("a[]b", "")).is_err());
+}
+
+#[test]
+fn unsupported_flags_and_escapes_are_refused_when_the_pattern_is_built() {
+    assert!(std::panic::catch_unwind(|| pattern("a", "g")).is_err());
+    assert!(std::panic::catch_unwind(|| pattern("a", "y")).is_err());
+    assert!(std::panic::catch_unwind(|| pattern(r"(a)\1", "")).is_err(), "back references are not supported");
+    assert!(std::panic::catch_unwind(|| pattern("a", "imu")).is_ok());
+}
+
+#[test]
+fn json_strings_read_as_json_parse_reads_them() {
+    assert_eq!(json_string(r#""ab\n\t\"\\\/""#).as_deref(), Some("ab\n\t\"\\/"));
+    assert_eq!(json_string(r#""😀""#).as_deref(), Some("😀"));
+    assert_eq!(json_string(r#""\ud800a""#).as_deref(), Some("\u{FFFD}a"), "half a pair becomes a replacement character");
+    assert_eq!(json_string(r#""\udc00\ud800""#).as_deref(), Some("\u{FFFD}\u{FFFD}"));
+    assert_eq!(json_string(r#""""#).as_deref(), Some(""));
+    for bad in [r#""a\x""#, r#""a"b""#, "\"a\u{1}\"", r#""\u12""#, "plain", r#""a"#] {
+        assert_eq!(json_string(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn utf16_units_turn_back_into_text() {
+    assert_eq!(from_units(&units("a😀é")), "a😀é");
+    assert_eq!(from_units(&units("😀")[..1]), "\u{FFFD}");
 }

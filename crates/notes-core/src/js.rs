@@ -1,27 +1,26 @@
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
-const SPACE: &str = r"\t\n\x0B\x0C\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
-const LINE_END: &str = r"\n\r\x{2028}\x{2029}";
-const WORD: &str = "A-Za-z0-9_";
+const SPACE_CHARS: [char; 25] = [
+    '\t', '\n', '\u{B}', '\u{C}', '\r', ' ', '\u{A0}', '\u{1680}', '\u{2000}', '\u{2001}', '\u{2002}', '\u{2003}', '\u{2004}', '\u{2005}', '\u{2006}', '\u{2007}', '\u{2008}',
+    '\u{2009}', '\u{200A}', '\u{2028}', '\u{2029}', '\u{202F}', '\u{205F}', '\u{3000}', '\u{FEFF}',
+];
+const LINE_END_CHARS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
+const WORD_CLASS: &str = "A-Za-z0-9_";
 
 pub fn is_space(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n' | '\u{B}' | '\u{C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
-    )
+    SPACE_CHARS.contains(&c)
 }
 
-pub fn is_line_end(c: char) -> bool {
-    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+pub(crate) fn is_line_end(c: char) -> bool {
+    LINE_END_CHARS.contains(&c)
 }
 
 pub fn trim(s: &str) -> &str {
     s.trim_matches(is_space)
 }
 
-pub fn trim_end(s: &str) -> &str {
+pub(crate) fn trim_end(s: &str) -> &str {
     s.trim_end_matches(is_space)
 }
 
@@ -33,7 +32,7 @@ pub fn units(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
-pub fn text(units: &[u16]) -> String {
+pub fn from_units(units: &[u16]) -> String {
     String::from_utf16_lossy(units)
 }
 
@@ -95,11 +94,10 @@ pub fn decode_uri_component(s: &str) -> Option<String> {
     while at < bytes.len() {
         if bytes[at] == b'%' {
             let hex = bytes.get(at + 1..at + 3)?;
-            let digits = std::str::from_utf8(hex).ok()?;
-            if !digits.bytes().all(|d| d.is_ascii_hexdigit()) {
+            if !hex.iter().all(u8::is_ascii_hexdigit) {
                 return None;
             }
-            out.push(u8::from_str_radix(digits, 16).ok()?);
+            out.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
             at += 3;
         } else {
             out.push(bytes[at]);
@@ -109,90 +107,275 @@ pub fn decode_uri_component(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-pub fn pattern(source: &str) -> String {
-    let mut out = String::with_capacity(source.len() * 2);
-    let mut chars = source.chars().peekable();
-    let mut in_class = false;
+fn hex4(chars: &mut std::str::Chars<'_>) -> Option<u32> {
+    let digits: String = chars.by_ref().take(4).collect();
+    if digits.len() != 4 || !digits.bytes().all(|d| d.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(&digits, 16).ok()
+}
+
+pub fn json_string(literal: &str) -> Option<String> {
+    let inner = literal.strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    let mut high: Option<u32> = None;
     while let Some(c) = chars.next() {
-        match c {
-            '\\' => {
-                let Some(next) = chars.next() else {
-                    out.push('\\');
-                    break;
-                };
-                match next {
-                    's' => {
-                        let _ = write!(out, "[{SPACE}]");
+        let unit = match c {
+            '"' | '\u{0}'..='\u{1F}' => return None,
+            '\\' => match chars.next()? {
+                '"' => Some('"'),
+                '\\' => Some('\\'),
+                '/' => Some('/'),
+                'b' => Some('\u{8}'),
+                'f' => Some('\u{C}'),
+                'n' => Some('\n'),
+                'r' => Some('\r'),
+                't' => Some('\t'),
+                'u' => {
+                    let code = hex4(&mut chars)?;
+                    if (0xD800..0xDC00).contains(&code) {
+                        if high.replace(code).is_some() {
+                            out.push('\u{FFFD}');
+                        }
+                        continue;
                     }
-                    'S' => {
-                        let _ = write!(out, "[^{SPACE}]");
+                    if (0xDC00..0xE000).contains(&code) {
+                        match high.take() {
+                            Some(h) => out.push(char::from_u32(0x10000 + ((h - 0xD800) << 10) + (code - 0xDC00)).unwrap_or('\u{FFFD}')),
+                            None => out.push('\u{FFFD}'),
+                        }
+                        continue;
                     }
-                    'd' => out.push_str("[0-9]"),
-                    'D' => out.push_str("[^0-9]"),
-                    'w' => {
-                        let _ = write!(out, "[{WORD}]");
-                    }
-                    'W' => {
-                        let _ = write!(out, "[^{WORD}]");
-                    }
-                    'b' if !in_class => out.push_str(r"(?-u:\b)"),
-                    'B' if !in_class => out.push_str(r"(?-u:\B)"),
-                    _ => {
-                        out.push('\\');
-                        out.push(next);
+                    char::from_u32(code)
+                }
+                _ => return None,
+            },
+            other => Some(other),
+        };
+        if high.take().is_some() {
+            out.push('\u{FFFD}');
+        }
+        out.extend(unit);
+    }
+    if high.is_some() {
+        out.push('\u{FFFD}');
+    }
+    Some(out)
+}
+
+#[derive(Clone, Copy)]
+struct Flags {
+    ascii_case: bool,
+    unicode_case: bool,
+    multiline: bool,
+}
+
+impl Flags {
+    fn parse(flags: &str) -> Self {
+        if let Some(bad) = flags.chars().find(|c| !matches!(c, 'i' | 'm' | 'u')) {
+            panic!("unsupported regex flag {bad:?} in {flags:?}");
+        }
+        let insensitive = flags.contains('i');
+        let unicode = flags.contains('u');
+        Self { ascii_case: insensitive && !unicode, unicode_case: insensitive && unicode, multiline: flags.contains('m') }
+    }
+}
+
+fn class_of(chars: &[char]) -> String {
+    chars.iter().map(|&c| hex_char(c)).collect()
+}
+
+fn hex_char(c: char) -> String {
+    format!("\\x{{{:X}}}", u32::from(c))
+}
+
+enum Atom {
+    Char(char),
+    Raw(String),
+}
+
+struct Translator<'a> {
+    chars: Vec<char>,
+    at: usize,
+    flags: Flags,
+    source: &'a str,
+    space: String,
+    line_end: String,
+}
+
+impl Translator<'_> {
+    fn next(&mut self) -> Option<char> {
+        let c = self.chars.get(self.at).copied();
+        self.at += 1;
+        c
+    }
+
+    fn peek(&self, ahead: usize) -> Option<char> {
+        self.chars.get(self.at + ahead).copied()
+    }
+
+    fn hex(&mut self, digits: usize) -> Option<char> {
+        let text: String = self.chars.get(self.at..self.at + digits)?.iter().collect();
+        let code = u32::from_str_radix(&text, 16).ok().filter(|_| text.chars().all(|d| d.is_ascii_hexdigit()))?;
+        self.at += digits;
+        char::from_u32(code)
+    }
+
+    fn escape(&mut self, in_class: bool) -> Atom {
+        let Some(next) = self.next() else { return Atom::Char('\\') };
+        let class = |body: &str, negated: bool| Atom::Raw(format!("[{}{body}]", if negated { "^" } else { "" }));
+        match next {
+            'u' => self.hex(4).map_or(Atom::Char('u'), Atom::Char),
+            'x' => self.hex(2).map_or(Atom::Char('x'), Atom::Char),
+            'p' | 'P' if self.peek(0) == Some('{') => {
+                let mut raw = format!("\\{next}");
+                while let Some(c) = self.next() {
+                    raw.push(c);
+                    if c == '}' {
+                        break;
                     }
                 }
+                Atom::Raw(raw)
             }
-            '[' if in_class => out.push_str(r"\["),
-            '[' => {
-                in_class = true;
-                out.push('[');
-                if chars.peek() == Some(&'^') {
-                    out.push('^');
-                    chars.next();
-                }
-            }
-            ']' if in_class => {
-                in_class = false;
-                out.push(']');
-            }
-            '&' | '~' | '-' if in_class && chars.peek() == Some(&c) => {
-                out.push('\\');
-                out.push(c);
-            }
-            '.' if !in_class => {
-                let _ = write!(out, "[^{LINE_END}]");
-            }
-            _ => out.push(c),
+            's' => class(&self.space, false),
+            'S' => class(&self.space, true),
+            'd' => class("0-9", false),
+            'D' => class("0-9", true),
+            'w' => class(WORD_CLASS, false),
+            'W' => class(WORD_CLASS, true),
+            'b' if in_class => Atom::Char('\u{8}'),
+            'b' => Atom::Raw(r"(?-u:\b)".to_owned()),
+            'B' => Atom::Raw(r"(?-u:\B)".to_owned()),
+            'n' => Atom::Char('\n'),
+            'r' => Atom::Char('\r'),
+            't' => Atom::Char('\t'),
+            'f' => Atom::Char('\u{C}'),
+            'v' => Atom::Char('\u{B}'),
+            '0' => Atom::Char('\u{0}'),
+            other if other.is_ascii_alphanumeric() => panic!("unsupported escape \\{other} in {:?}", self.source),
+            other => Atom::Char(other),
         }
     }
-    out
+
+    fn push_letter(&self, out: &mut String, c: char) {
+        if self.flags.ascii_case && c.is_ascii_alphabetic() {
+            let _ = write!(out, "[{}{}]", c.to_ascii_lowercase(), c.to_ascii_uppercase());
+        } else {
+            out.push_str(&hex_char(c));
+        }
+    }
+
+    fn class(&mut self, out: &mut String) {
+        let negated = self.peek(0) == Some('^');
+        if negated {
+            self.at += 1;
+        }
+        if self.peek(0) == Some(']') {
+            assert!(negated, "an empty class never matches; rewrite {:?}", self.source);
+            self.at += 1;
+            out.push_str(r"[\x{0}-\x{10FFFF}]");
+            return;
+        }
+        out.push_str(if negated { "[^" } else { "[" });
+        let mut folded = String::new();
+        while let Some(c) = self.next() {
+            let atom = match c {
+                ']' => break,
+                '\\' => self.escape(true),
+                other => Atom::Char(other),
+            };
+            let Atom::Char(start) = atom else {
+                if let Atom::Raw(raw) = atom {
+                    out.push_str(&raw);
+                }
+                continue;
+            };
+            let end = if self.peek(0) == Some('-') && self.peek(1).is_some_and(|e| e != ']') {
+                self.at += 1;
+                match self.next() {
+                    Some('\\') => self.escape(true),
+                    Some(e) => Atom::Char(e),
+                    None => Atom::Char('-'),
+                }
+            } else {
+                out.push_str(&hex_char(start));
+                self.fold_into(&mut folded, start, start);
+                continue;
+            };
+            match end {
+                Atom::Char(end) => {
+                    let _ = write!(out, "{}-{}", hex_char(start), hex_char(end));
+                    self.fold_into(&mut folded, start, end);
+                }
+                Atom::Raw(raw) => {
+                    let _ = write!(out, "{}{}{raw}", hex_char(start), hex_char('-'));
+                    self.fold_into(&mut folded, start, start);
+                }
+            }
+        }
+        out.push_str(&folded);
+        out.push(']');
+    }
+
+    fn fold_into(&self, folded: &mut String, lo: char, hi: char) {
+        if !self.flags.ascii_case {
+            return;
+        }
+        for (from, to, shift) in [('a', 'z', -32_i32), ('A', 'Z', 32)] {
+            let (a, b) = (lo.max(from), hi.min(to));
+            if a > b {
+                continue;
+            }
+            let moved = |c: char| char::from_u32(u32::from(c).saturating_add_signed(shift)).unwrap_or(c);
+            let _ = write!(folded, "{}-{}", hex_char(moved(a)), hex_char(moved(b)));
+        }
+    }
+
+    fn run(mut self) -> String {
+        let mut out = String::with_capacity(self.chars.len() * 2);
+        while let Some(c) = self.next() {
+            match c {
+                '\\' => match self.escape(false) {
+                    Atom::Char(ch) => self.push_letter(&mut out, ch),
+                    Atom::Raw(raw) => out.push_str(&raw),
+                },
+                '[' => self.class(&mut out),
+                '.' => {
+                    let _ = write!(out, "[^{}]", self.line_end);
+                }
+                letter if self.flags.ascii_case && letter.is_ascii_alphabetic() => self.push_letter(&mut out, letter),
+                other => out.push(other),
+            }
+        }
+        out
+    }
 }
 
-pub fn compile(source: &str, flags: &str) -> regex::Regex {
-    regex::Regex::new(&with_flags(source, flags)).unwrap_or_else(|e| panic!("bad pattern {source}: {e}"))
+fn translate(source: &str, flags: Flags) -> String {
+    Translator { chars: source.chars().collect(), at: 0, flags, source, space: class_of(&SPACE_CHARS), line_end: class_of(&LINE_END_CHARS) }.run()
 }
 
-pub fn compile_fancy(source: &str, flags: &str) -> fancy_regex::Regex {
-    fancy_regex::Regex::new(&with_flags(source, flags)).unwrap_or_else(|e| panic!("bad pattern {source}: {e}"))
-}
-
-fn with_flags(source: &str, flags: &str) -> String {
+pub fn pattern(source: &str, flags: &str) -> String {
+    let flags = Flags::parse(flags);
     let mut prefix = String::new();
-    if flags.contains('i') {
+    if flags.unicode_case {
         prefix.push('i');
     }
-    if flags.contains('m') {
+    if flags.multiline {
         prefix.push_str("mR");
     }
-    let body = pattern(source);
+    let body = translate(source, flags);
     if prefix.is_empty() { body } else { format!("(?{prefix}){body}") }
 }
 
-#[macro_export]
+pub fn compile(source: &str, flags: &str) -> regex::Regex {
+    regex::Regex::new(&pattern(source, flags)).unwrap_or_else(|e| panic!("bad pattern {source}: {e}"))
+}
+
 macro_rules! js_regex {
     ($source:expr) => {
-        $crate::js_regex!($source, "")
+        $crate::js::js_regex!($source, "")
     };
     ($source:expr, $flags:expr) => {{
         static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| $crate::js::compile($source, $flags));
@@ -200,22 +383,24 @@ macro_rules! js_regex {
     }};
 }
 
-#[macro_export]
-macro_rules! js_fancy_regex {
-    ($source:expr) => {{
-        static RE: std::sync::LazyLock<fancy_regex::Regex> = std::sync::LazyLock::new(|| $crate::js::compile_fancy($source, ""));
-        &*RE
-    }};
+pub(crate) use js_regex;
+
+fn space_runs() -> &'static regex::Regex {
+    js_regex!(r"\s+")
 }
 
-pub fn collapse_space(s: &str) -> Cow<'_, str> {
-    crate::js_regex!(r"\s+").replace_all(s, " ")
+pub(crate) fn collapse_space(s: &str) -> Cow<'_, str> {
+    space_runs().replace_all(s, " ")
 }
 
 pub fn words(s: &str) -> impl Iterator<Item = &str> {
-    crate::js_regex!(r"\s+").split(s).filter(|w| !w.is_empty())
+    space_runs().split(s).filter(|w| !w.is_empty())
 }
 
 pub fn lines(s: &str) -> regex::Split<'static, '_> {
-    crate::js_regex!(r"\r?\n").split(s)
+    js_regex!(r"\r?\n").split(s)
+}
+
+pub(crate) fn unix_newlines(s: &str) -> String {
+    s.replace("\r\n", "\n")
 }
