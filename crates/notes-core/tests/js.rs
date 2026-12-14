@@ -128,6 +128,12 @@ fn unsupported_flags_and_escapes_are_refused_when_the_pattern_is_built() {
     assert!(std::panic::catch_unwind(|| pattern(r"\p{L}", "")).is_err(), "a Unicode property needs the u flag");
     assert!(std::panic::catch_unwind(|| pattern(r"\01", "")).is_err(), "an octal escape");
     assert!(std::panic::catch_unwind(|| pattern("(?<name", "i")).is_err(), "a group name that never closes");
+    assert!(std::panic::catch_unwind(|| pattern(r"\p{L", "u")).is_err(), "a Unicode property that never closes");
+    assert!(std::panic::catch_unwind(|| pattern("a", "ii")).is_err(), "a repeated flag");
+    assert!(std::panic::catch_unwind(|| pattern(r"\u12", "u")).is_err(), "a short escape with the u flag");
+    assert!(std::panic::catch_unwind(|| pattern(r"\u{110000}", "u")).is_err(), "past the last character");
+    assert!(std::panic::catch_unwind(|| pattern(r"\_", "u")).is_err(), "an identity escape the u flag forbids");
+    assert!(std::panic::catch_unwind(|| pattern(r"[\B]", "u")).is_err());
 }
 
 #[test]
@@ -149,6 +155,10 @@ fn group_names_and_class_escapes_keep_their_spelling_under_case_folding() {
     assert!(compile("^(?:a|b)$", "i").is_match("B"));
     assert!(compile(r"^[\B]$", "").is_match("B"), "inside a class \\B is the letter B");
     assert!(compile(r"^\0$", "").is_match("\u{0}"));
+    assert!(compile(r"^\u{1F600}$", "u").is_match("😀"), "a code point escape with the u flag");
+    assert!(compile(r"^\u{2}$", "").is_match("uu"), "without the u flag it repeats the letter u");
+    assert!(compile(r"^[\-a]+$", "u").is_match("-a"), "an escaped dash stays allowed inside a class");
+    assert!(compile(r"^\$\/$", "u").is_match("$/"));
 }
 
 #[test]

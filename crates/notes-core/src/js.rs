@@ -177,6 +177,7 @@ impl Flags {
         if let Some(bad) = flags.chars().find(|c| !matches!(c, 'i' | 'm' | 'u')) {
             panic!("unsupported regex flag {bad:?} in {flags:?}");
         }
+        assert!(flags.chars().enumerate().all(|(i, c)| !flags[..i].contains(c)), "a regex flag is repeated in {flags:?}");
         let insensitive = flags.contains('i');
         let unicode = flags.contains('u');
         Self { ascii_case: insensitive && !unicode, unicode_case: insensitive && unicode, unicode, multiline: flags.contains('m') }
@@ -228,16 +229,24 @@ impl Translator<'_> {
         let Some(next) = self.next() else { panic!("a pattern cannot end in a backslash: {:?}", self.source) };
         let class = |body: &str, negated: bool| Atom::Raw(format!("[{}{body}]", if negated { "^" } else { "" }));
         match next {
+            'u' if self.flags.unicode && self.peek(0) == Some('{') => Atom::Char(self.code_point()),
+            'u' | 'x' if self.flags.unicode => {
+                let digits = if next == 'u' { 4 } else { 2 };
+                Atom::Char(self.hex(digits).unwrap_or_else(|| panic!("\\{next} needs {digits} hex digits with the u flag in {:?}", self.source)))
+            }
             'u' => self.hex(4).map_or(Atom::Char('u'), Atom::Char),
             'x' => self.hex(2).map_or(Atom::Char('x'), Atom::Char),
             'p' | 'P' if self.flags.unicode && self.peek(0) == Some('{') => {
                 let mut raw = format!("\\{next}");
+                let mut closed = false;
                 while let Some(c) = self.next() {
                     raw.push(c);
                     if c == '}' {
+                        closed = true;
                         break;
                     }
                 }
+                assert!(closed, "a Unicode property is never closed in {:?}", self.source);
                 Atom::Raw(raw)
             }
             's' => class(&self.space, false),
@@ -248,7 +257,8 @@ impl Translator<'_> {
             'W' => class(WORD_CLASS, true),
             'b' if in_class => Atom::Char('\u{8}'),
             'b' => Atom::Raw(r"(?-u:\b)".to_owned()),
-            'B' if in_class => Atom::Char('B'),
+            'B' if in_class && !self.flags.unicode => Atom::Char('B'),
+            'B' if in_class => panic!("\\B inside a class is refused with the u flag in {:?}", self.source),
             'B' => Atom::Raw(r"(?-u:\B)".to_owned()),
             'n' => Atom::Char('\n'),
             'r' => Atom::Char('\r'),
@@ -257,8 +267,24 @@ impl Translator<'_> {
             'v' => Atom::Char('\u{B}'),
             '0' if !self.peek(0).is_some_and(|d| d.is_ascii_digit()) => Atom::Char('\u{0}'),
             other if other.is_ascii_alphanumeric() => panic!("unsupported escape \\{other} in {:?}", self.source),
+            other if self.flags.unicode && !("^$\\.*+?()[]{}|/".contains(other) || (in_class && other == '-')) => {
+                panic!("\\{other} is not an escape JavaScript allows with the u flag in {:?}", self.source)
+            }
             other => Atom::Char(other),
         }
+    }
+
+    fn code_point(&mut self) -> char {
+        self.at += 1;
+        let mut digits = String::new();
+        while let Some(c) = self.next() {
+            if c == '}' {
+                let code = u32::from_str_radix(&digits, 16).ok().filter(|_| !digits.is_empty());
+                return code.and_then(char::from_u32).unwrap_or_else(|| panic!("\\u{{{digits}}} is not a character in {:?}", self.source));
+            }
+            digits.push(c);
+        }
+        panic!("a \\u{{ escape is never closed in {:?}", self.source)
     }
 
     fn push_letter(&self, out: &mut String, c: char) {

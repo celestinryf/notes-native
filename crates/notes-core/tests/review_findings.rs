@@ -62,7 +62,7 @@ fn underscore_emphasis_finishes_on_a_long_line_where_backtracking_would_give_up(
     let long = format!("{} _ok_", " _a_b".repeat(1500));
     let started = Instant::now();
     let title = heading_title(&long);
-    assert!(title.ends_with("a_b _a_b _ok"), "{}", title.chars().rev().take(20).collect::<String>());
+    assert!(title.ends_with("a_b _a_b _ok"), "{}", title.chars().skip(title.chars().count().saturating_sub(20)).collect::<String>());
     assert_eq!(title.chars().count(), 7502);
     assert!(started.elapsed().as_secs() < 5);
 }

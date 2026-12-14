@@ -29,13 +29,13 @@ fn is_word(c: char) -> bool {
 }
 
 struct EmphasisRule {
-    marks: &'static [&'static str],
+    marks: &'static [&'static [char]],
     word_bounded: bool,
 }
 
-const STRONG_OR_STRUCK: EmphasisRule = EmphasisRule { marks: &["**", "~~"], word_bounded: false };
-const STARRED: EmphasisRule = EmphasisRule { marks: &["*"], word_bounded: false };
-const UNDERSCORED: EmphasisRule = EmphasisRule { marks: &["__", "_"], word_bounded: true };
+const STRONG_OR_STRUCK: EmphasisRule = EmphasisRule { marks: &[&['*', '*'], &['~', '~']], word_bounded: false };
+const STARRED: EmphasisRule = EmphasisRule { marks: &[&['*']], word_bounded: false };
+const UNDERSCORED: EmphasisRule = EmphasisRule { marks: &[&['_', '_'], &['_']], word_bounded: true };
 
 struct Emphasis {
     inner: Range<usize>,
@@ -43,11 +43,11 @@ struct Emphasis {
     end: usize,
 }
 
-fn mark_at(t: &[char], at: usize, mark: &str) -> bool {
-    t.get(at..at + mark.len()).is_some_and(|run| run.iter().copied().eq(mark.chars()))
+fn mark_at(t: &[char], at: usize, mark: &[char]) -> bool {
+    t.get(at..at + mark.len()).is_some_and(|run| run == mark)
 }
 
-fn emphasis_from(t: &[char], open: usize, mark: &str, rule: &EmphasisRule) -> Option<usize> {
+fn emphasis_from(t: &[char], open: usize, mark: &[char], rule: &EmphasisRule) -> Option<usize> {
     let start = open + mark.len();
     let first = *t.get(start).filter(|&&c| !js::is_space(c))?;
     let closes = |end: usize| {
@@ -60,14 +60,8 @@ fn emphasis_from(t: &[char], open: usize, mark: &str, rule: &EmphasisRule) -> Op
 }
 
 fn emphasis_at(t: &[char], at: usize, rule: &EmphasisRule) -> Option<Emphasis> {
-    let opens: Vec<usize> = if rule.word_bounded {
-        let before_start = (at == 0).then_some(at);
-        let after_non_word = t.get(at).filter(|&&c| !is_word(c)).map(|_| at + 1);
-        before_start.into_iter().chain(after_non_word).collect()
-    } else {
-        vec![at]
-    };
-    for open in opens {
+    let opens = if rule.word_bounded { [(at == 0).then_some(at), t.get(at).filter(|&&c| !is_word(c)).map(|_| at + 1)] } else { [Some(at), None] };
+    for open in opens.into_iter().flatten() {
         for &mark in rule.marks {
             if !mark_at(t, open, mark) {
                 continue;
@@ -81,6 +75,9 @@ fn emphasis_at(t: &[char], at: usize, rule: &EmphasisRule) -> Option<Emphasis> {
 }
 
 fn without_emphasis(s: &str, rule: &EmphasisRule) -> String {
+    if !rule.marks.iter().any(|mark| s.contains(mark[0])) {
+        return s.to_owned();
+    }
     let t: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len());
     let mut at = 0;
