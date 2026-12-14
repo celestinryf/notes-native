@@ -113,11 +113,27 @@ const separatorFree = (input) => {
 };
 const cases = inputs.map((input) => wellFormed(SEPARATOR.test(input) ? { input, out: outputs(input), separatorFree: separatorFree(input) } : { input, out: outputs(input) }));
 fs.mkdirSync(path.dirname(out), { recursive: true });
-const EMPHASIS_TOKENS = ['_', '__', '*', '**', '~~', 'a', 'b', 'c', ' ', '(', ')', '\\_', '\\*', '`', '.', '\n', '#', '# ', '- '];
+const EMPHASIS_TOKENS = ['_', '__', '*', '**', '~~', 'a', 'b', 'c', ' ', '(', ')', '\\_', '\\*', '`', '.', '\n', '#', '# ', '- ', '🎉', 'é'];
 const FOCUSED_COUNT = 2000;
 const focused = Array.from({ length: FOCUSED_COUNT }, () => {
   const input = Array.from({ length: 2 + Math.floor(rand() * 14) }, () => pick(EMPHASIS_TOKENS)).join('');
   return wellFormed({ input, out: { headingTitle: H.headingTitle(input), plainTex: H.plainTextFromMarkdown(input), firstLine: H.firstLine(input) } });
 });
+const MARKS = ['_', '__', '*', '**', '~~'];
+const FILLS = ['🎉', '🎉🎉', '🎉a', 'é', 'a', 'ab', ' ', 'a b'];
+const BEFORE = ['', 'a', ' ', '('];
+const BETWEEN = ['', ' x ', 'x', '\n'];
+for (const mark of MARKS) {
+  for (const fill of FILLS) {
+    for (const before of BEFORE) {
+      for (const between of BETWEEN) {
+        for (const after of ['', mark + 'y' + mark, mark, 'y' + mark]) {
+          const input = before + mark + fill + mark + between + after;
+          focused.push(wellFormed({ input, out: { headingTitle: H.headingTitle(input), plainTex: H.plainTextFromMarkdown(input), firstLine: H.firstLine(input) } }));
+        }
+      }
+    }
+  }
+}
 fs.writeFileSync(out, JSON.stringify({ source, seed: 20261214, count: COUNT, cases, focused }));
 console.log('wrote ' + cases.length + ' cases from notes-app ' + source + ' to ' + out);

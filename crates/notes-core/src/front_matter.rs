@@ -239,7 +239,7 @@ pub(crate) fn without_code(text: &str) -> String {
 
 pub fn inline_tags(text: &str) -> Vec<String> {
     let body = without_code(split_front_matter(text).body);
-    let found: Vec<String> = js_regex!(r"(^|\s)#([\p{L}\p{N}_\-/]+)")
+    let found: Vec<String> = js_regex!(r"(^|\s)#([\p{L}\p{N}_\-/]+)", "u")
         .captures_iter(&body)
         .filter_map(|m| {
             let tag = m.get(2)?.as_str().trim_end_matches(['/', '-']);
@@ -257,7 +257,7 @@ pub fn note_tags(text: &str) -> Vec<String> {
 }
 
 fn yaml_scalar(tag: &str) -> String {
-    let plain = js_regex!(r"^[\p{L}\p{N}_][\p{L}\p{N}_\-/.]*$").is_match(tag)
+    let plain = js_regex!(r"^[\p{L}\p{N}_][\p{L}\p{N}_\-/.]*$", "u").is_match(tag)
         && !js_regex!(r"^(true|false|yes|no|on|off|null|~|y|n)$", "i").is_match(tag)
         && !tag.chars().all(|c| c.is_ascii_digit() || c == '.');
     if plain { tag.to_owned() } else { serde_json::to_string(tag).unwrap_or_else(|_| format!("\"{tag}\"")) }

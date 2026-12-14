@@ -168,6 +168,7 @@ pub fn json_string(literal: &str) -> Option<String> {
 struct Flags {
     ascii_case: bool,
     unicode_case: bool,
+    unicode: bool,
     multiline: bool,
 }
 
@@ -178,7 +179,7 @@ impl Flags {
         }
         let insensitive = flags.contains('i');
         let unicode = flags.contains('u');
-        Self { ascii_case: insensitive && !unicode, unicode_case: insensitive && unicode, multiline: flags.contains('m') }
+        Self { ascii_case: insensitive && !unicode, unicode_case: insensitive && unicode, unicode, multiline: flags.contains('m') }
     }
 }
 
@@ -218,17 +219,18 @@ impl Translator<'_> {
     fn hex(&mut self, digits: usize) -> Option<char> {
         let text: String = self.chars.get(self.at..self.at + digits)?.iter().collect();
         let code = u32::from_str_radix(&text, 16).ok().filter(|_| text.chars().all(|d| d.is_ascii_hexdigit()))?;
+        let c = char::from_u32(code).unwrap_or_else(|| panic!("half of a surrogate pair cannot be matched in Rust; rewrite {:?}", self.source));
         self.at += digits;
-        char::from_u32(code)
+        Some(c)
     }
 
     fn escape(&mut self, in_class: bool) -> Atom {
-        let Some(next) = self.next() else { return Atom::Char('\\') };
+        let Some(next) = self.next() else { panic!("a pattern cannot end in a backslash: {:?}", self.source) };
         let class = |body: &str, negated: bool| Atom::Raw(format!("[{}{body}]", if negated { "^" } else { "" }));
         match next {
             'u' => self.hex(4).map_or(Atom::Char('u'), Atom::Char),
             'x' => self.hex(2).map_or(Atom::Char('x'), Atom::Char),
-            'p' | 'P' if self.peek(0) == Some('{') => {
+            'p' | 'P' if self.flags.unicode && self.peek(0) == Some('{') => {
                 let mut raw = format!("\\{next}");
                 while let Some(c) = self.next() {
                     raw.push(c);
@@ -246,13 +248,14 @@ impl Translator<'_> {
             'W' => class(WORD_CLASS, true),
             'b' if in_class => Atom::Char('\u{8}'),
             'b' => Atom::Raw(r"(?-u:\b)".to_owned()),
+            'B' if in_class => Atom::Char('B'),
             'B' => Atom::Raw(r"(?-u:\B)".to_owned()),
             'n' => Atom::Char('\n'),
             'r' => Atom::Char('\r'),
             't' => Atom::Char('\t'),
             'f' => Atom::Char('\u{C}'),
             'v' => Atom::Char('\u{B}'),
-            '0' => Atom::Char('\u{0}'),
+            '0' if !self.peek(0).is_some_and(|d| d.is_ascii_digit()) => Atom::Char('\u{0}'),
             other if other.is_ascii_alphanumeric() => panic!("unsupported escape \\{other} in {:?}", self.source),
             other => Atom::Char(other),
         }
@@ -279,9 +282,13 @@ impl Translator<'_> {
         }
         out.push_str(if negated { "[^" } else { "[" });
         let mut folded = String::new();
+        let mut closed = false;
         while let Some(c) = self.next() {
             let atom = match c {
-                ']' => break,
+                ']' => {
+                    closed = true;
+                    break;
+                }
                 '\\' => self.escape(true),
                 other => Atom::Char(other),
             };
@@ -314,8 +321,22 @@ impl Translator<'_> {
                 }
             }
         }
+        assert!(closed, "a class is never closed in {:?}", self.source);
         out.push_str(&folded);
         out.push(']');
+    }
+
+    fn group_name(&mut self, out: &mut String) {
+        if self.peek(0) != Some('?') || self.peek(1) != Some('<') || matches!(self.peek(2), Some('=' | '!')) {
+            return;
+        }
+        while let Some(c) = self.next() {
+            out.push(c);
+            if c == '>' {
+                return;
+            }
+        }
+        panic!("a group name is never closed in {:?}", self.source);
     }
 
     fn fold_into(&self, folded: &mut String, lo: char, hi: char) {
@@ -341,6 +362,10 @@ impl Translator<'_> {
                     Atom::Raw(raw) => out.push_str(&raw),
                 },
                 '[' => self.class(&mut out),
+                '(' => {
+                    out.push('(');
+                    self.group_name(&mut out);
+                }
                 '.' => {
                     let _ = write!(out, "[^{}]", self.line_end);
                 }

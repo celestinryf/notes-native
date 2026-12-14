@@ -122,6 +122,12 @@ fn unsupported_flags_and_escapes_are_refused_when_the_pattern_is_built() {
     assert!(std::panic::catch_unwind(|| pattern("a", "y")).is_err());
     assert!(std::panic::catch_unwind(|| pattern(r"(a)\1", "")).is_err(), "back references are not supported");
     assert!(std::panic::catch_unwind(|| pattern("a", "imu")).is_ok());
+    assert!(std::panic::catch_unwind(|| pattern("a\\", "")).is_err(), "a trailing backslash");
+    assert!(std::panic::catch_unwind(|| pattern("[abc", "")).is_err(), "a class that never closes");
+    assert!(std::panic::catch_unwind(|| pattern(r"\uD800", "")).is_err(), "half a surrogate pair");
+    assert!(std::panic::catch_unwind(|| pattern(r"\p{L}", "")).is_err(), "a Unicode property needs the u flag");
+    assert!(std::panic::catch_unwind(|| pattern(r"\01", "")).is_err(), "an octal escape");
+    assert!(std::panic::catch_unwind(|| pattern("(?<name", "i")).is_err(), "a group name that never closes");
 }
 
 #[test]
@@ -134,6 +140,15 @@ fn json_strings_read_as_json_parse_reads_them() {
     for bad in [r#""a\x""#, r#""a"b""#, "\"a\u{1}\"", r#""\u12""#, "plain", r#""a"#] {
         assert_eq!(json_string(bad), None, "{bad}");
     }
+}
+
+#[test]
+fn group_names_and_class_escapes_keep_their_spelling_under_case_folding() {
+    let named = compile("^(?<word>ab)$", "i");
+    assert_eq!(named.captures("AB").and_then(|c| c.name("word")).map(|m| m.as_str()), Some("AB"));
+    assert!(compile("^(?:a|b)$", "i").is_match("B"));
+    assert!(compile(r"^[\B]$", "").is_match("B"), "inside a class \\B is the letter B");
+    assert!(compile(r"^\0$", "").is_match("\u{0}"));
 }
 
 #[test]

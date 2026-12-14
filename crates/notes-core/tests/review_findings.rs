@@ -44,11 +44,25 @@ fn underscore_emphasis_in_headings_matches_javascript_on_awkward_runs() {
 }
 
 #[test]
+fn emphasis_around_a_lone_emoji_closes_at_its_own_marker_as_in_javascript() {
+    for (heading, title) in [
+        ("_🎉_ party _time_", "🎉 party time"),
+        ("__🎉__ a __b__", "🎉 a b"),
+        ("*🎉* party *time*", "🎉 party time"),
+        ("**🎉** party **time**", "🎉 party time"),
+        ("~~🎉~~ a ~~b~~", "🎉 a b"),
+        ("_é_ party _time_", "é_ party _time"),
+    ] {
+        assert_eq!(heading_title(heading), title, "{heading}");
+    }
+}
+
+#[test]
 fn underscore_emphasis_finishes_on_a_long_line_where_backtracking_would_give_up() {
     let long = format!("{} _ok_", " _a_b".repeat(1500));
     let started = Instant::now();
     let title = heading_title(&long);
-    assert!(title.ends_with("a_b _a_b _ok"), "{}", &title[title.len() - 20..]);
+    assert!(title.ends_with("a_b _a_b _ok"), "{}", title.chars().rev().take(20).collect::<String>());
     assert_eq!(title.chars().count(), 7502);
     assert!(started.elapsed().as_secs() < 5);
 }
@@ -96,7 +110,7 @@ fn many_distinct_tags_and_links_take_time_in_proportion_to_their_number() {
     let (small_tags, big_tags) = (tags(5000), tags(20_000));
     let (small_links, big_links) = (links(5000), links(20_000));
     let tag_ratio = best_of_three(&|| assert_eq!(parse_tags(&big_tags).len(), 20_000)) / best_of_three(&|| assert_eq!(parse_tags(&small_tags).len(), 5000));
-    let link_ratio = best_of_three(&|| assert_eq!(vault_links(&big_links).names.len(), 20_000)) / best_of_three(&|| assert_eq!(vault_links(&small_links).paths.len(), 5000));
+    let link_ratio = best_of_three(&|| assert_eq!(vault_links(&big_links).names.len(), 20_000)) / best_of_three(&|| assert_eq!(vault_links(&small_links).names.len(), 5000));
     assert!(tag_ratio < 10.0, "four times the tags took {tag_ratio:.1} times as long");
     assert!(link_ratio < 10.0, "four times the links took {link_ratio:.1} times as long");
 }

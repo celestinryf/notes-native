@@ -16,9 +16,9 @@ pub fn heading_title(md: &str) -> String {
     let s = js_regex!(r"!\[([^\]]*)\]\([^)]*\)").replace_all(&s, "${1}");
     let s = js_regex!(r"\[([^\]]+)\]\([^)]*\)").replace_all(&s, "${1}");
     let s = js_regex!(r"<[^>\n]+>").replace_all(&s, "");
-    let s = js_regex!(r"\*\*(\S(?:.*?\S)?)\*\*|~~(\S(?:.*?\S)?)~~").replace_all(&s, either_group);
-    let s = js_regex!(r"\*(\S(?:.*?\S)?)\*").replace_all(&s, "${1}");
-    let s = without_underscore_emphasis(&s);
+    let s = without_emphasis(&s, &STRONG_OR_STRUCK);
+    let s = without_emphasis(&s, &STARRED);
+    let s = without_emphasis(&s, &UNDERSCORED);
     let s = s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&");
     let s = js_regex!(r"\u0000(\d+)\u0001").replace_all(&s, |c: &Captures<'_>| c[1].parse::<usize>().ok().and_then(|i| escaped.get(i)).cloned().unwrap_or_else(|| c[0].to_owned()));
     js::trim(&js::collapse_space(&s)).to_owned()
@@ -28,48 +28,64 @@ fn is_word(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
+struct EmphasisRule {
+    marks: &'static [&'static str],
+    word_bounded: bool,
+}
+
+const STRONG_OR_STRUCK: EmphasisRule = EmphasisRule { marks: &["**", "~~"], word_bounded: false };
+const STARRED: EmphasisRule = EmphasisRule { marks: &["*"], word_bounded: false };
+const UNDERSCORED: EmphasisRule = EmphasisRule { marks: &["__", "_"], word_bounded: true };
+
 struct Emphasis {
     inner: Range<usize>,
     prefix: Range<usize>,
     end: usize,
 }
 
-fn underscores_at(t: &[char], at: usize, count: usize) -> bool {
-    t.get(at..at + count).is_some_and(|run| run.iter().all(|&c| c == '_'))
+fn mark_at(t: &[char], at: usize, mark: &str) -> bool {
+    t.get(at..at + mark.len()).is_some_and(|run| run.iter().copied().eq(mark.chars()))
 }
 
-fn emphasis_from(t: &[char], open: usize, marks: usize) -> Option<usize> {
-    let start = open + marks;
-    if !t.get(start).is_some_and(|&c| !js::is_space(c)) {
-        return None;
-    }
-    let closes = |end: usize| !js::is_space(t[end - 1]) && underscores_at(t, end, marks) && !t.get(end + marks).is_some_and(|&c| is_word(c));
-    let longer = (start + 2..=t.len()).take_while(|&end| !js::is_line_end(t[end - 1])).find(|&end| closes(end));
-    longer.or_else(|| closes(start + 1).then_some(start + 1))
+fn emphasis_from(t: &[char], open: usize, mark: &str, rule: &EmphasisRule) -> Option<usize> {
+    let start = open + mark.len();
+    let first = *t.get(start).filter(|&&c| !js::is_space(c))?;
+    let closes = |end: usize| {
+        let followed_by_word = rule.word_bounded && t.get(end + mark.len()).is_some_and(|&c| is_word(c));
+        !js::is_space(t[end - 1]) && mark_at(t, end, mark) && !followed_by_word
+    };
+    let two_units = |end: usize| end > start + 1 || first.len_utf16() == 2;
+    let longer = (start + 1..=t.len()).take_while(|&end| !js::is_line_end(t[end - 1])).filter(|&end| two_units(end)).find(|&end| closes(end));
+    longer.or_else(|| (first.len_utf16() == 1 && closes(start + 1)).then_some(start + 1))
 }
 
-fn emphasis_at(t: &[char], at: usize) -> Option<Emphasis> {
-    let before_start = (at == 0).then_some(at);
-    let after_non_word = t.get(at).filter(|&&c| !is_word(c)).map(|_| at + 1);
-    for open in before_start.into_iter().chain(after_non_word) {
-        for marks in [2, 1] {
-            if !underscores_at(t, open, marks) {
+fn emphasis_at(t: &[char], at: usize, rule: &EmphasisRule) -> Option<Emphasis> {
+    let opens: Vec<usize> = if rule.word_bounded {
+        let before_start = (at == 0).then_some(at);
+        let after_non_word = t.get(at).filter(|&&c| !is_word(c)).map(|_| at + 1);
+        before_start.into_iter().chain(after_non_word).collect()
+    } else {
+        vec![at]
+    };
+    for open in opens {
+        for &mark in rule.marks {
+            if !mark_at(t, open, mark) {
                 continue;
             }
-            if let Some(end) = emphasis_from(t, open, marks) {
-                return Some(Emphasis { inner: open + marks..end, prefix: at..open, end: end + marks });
+            if let Some(end) = emphasis_from(t, open, mark, rule) {
+                return Some(Emphasis { inner: open + mark.len()..end, prefix: at..open, end: end + mark.len() });
             }
         }
     }
     None
 }
 
-fn without_underscore_emphasis(s: &str) -> String {
+fn without_emphasis(s: &str, rule: &EmphasisRule) -> String {
     let t: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len());
     let mut at = 0;
     while at < t.len() {
-        match emphasis_at(&t, at) {
+        match emphasis_at(&t, at, rule) {
             Some(found) => {
                 out.extend(&t[found.prefix]);
                 out.extend(&t[found.inner]);
@@ -82,10 +98,6 @@ fn without_underscore_emphasis(s: &str) -> String {
         }
     }
     out
-}
-
-fn either_group(c: &Captures<'_>) -> String {
-    c.get(1).or_else(|| c.get(2)).map_or("", |m| m.as_str()).to_owned()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
