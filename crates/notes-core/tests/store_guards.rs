@@ -243,6 +243,32 @@ fn recovery_trusts_a_copy_saved_by_a_clock_that_ran_ahead_only_when_nothing_else
 }
 
 #[test]
+fn pruning_drops_backups_from_a_clock_that_ran_ahead_before_any_current_one() {
+    let bench = Bench::new();
+    let backups = bench.dir.path().join("backups");
+    fs::create_dir_all(&backups).expect("backups");
+    for day in 1..=10 {
+        fs::write(backups.join(format!("notes-2099-01-{day:02}T00-00-00-000Z.json")), "{}").expect("future backup");
+    }
+    let mut store = bench.open();
+    store.create(note("today")).expect("note");
+    let names: Vec<String> = fs::read_dir(&backups).expect("backups").map(|e| e.expect("entry").file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names.len(), 10);
+    assert!(names.iter().any(|n| n.starts_with("notes-1970-")), "today's backup survives: {names:?}");
+}
+
+#[test]
+fn a_clock_set_back_during_a_session_does_not_stop_backups() {
+    let bench = Bench::new();
+    let mut store = bench.open();
+    bench.clock.tick(5 * 24 * 60 * 60 * 1000);
+    store.create(note("while the clock ran ahead")).expect("note");
+    bench.clock.tick(-5 * 24 * 60 * 60 * 1000 + 60_000);
+    store.create(note("after it was corrected")).expect("note");
+    assert_eq!(fs::read_dir(&store.backup_dir).expect("backups").count(), 2, "a backup is made for the corrected time");
+}
+
+#[test]
 fn a_backup_stamped_in_the_future_does_not_stop_new_backups() {
     let bench = Bench::new();
     let backups = bench.dir.path().join("backups");

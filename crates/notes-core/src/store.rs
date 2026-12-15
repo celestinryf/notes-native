@@ -436,7 +436,7 @@ impl Store {
 
     fn newest_backup_time(&self, now: i64) -> i64 {
         let names = self.disk.file_names(&self.backup_dir).unwrap_or_default();
-        names.iter().filter_map(|n| n.strip_prefix("notes-")?.strip_suffix(".json").and_then(parse_file_stamp)).filter(|at| *at <= now).max().unwrap_or(0)
+        names.iter().filter_map(|n| backup_stamp(n)).filter(|at| *at <= now).max().unwrap_or(0)
     }
 
     fn kept_copies(&self) -> Vec<PathBuf> {
@@ -452,7 +452,7 @@ impl Store {
 
     fn maybe_backup(&mut self) {
         let now = self.now();
-        let last = match self.last_backup_at {
+        let last = match self.last_backup_at.filter(|at| *at <= now) {
             Some(at) => at,
             None => {
                 let at = self.newest_backup_time(now);
@@ -464,17 +464,25 @@ impl Store {
             return;
         }
         let Some(stamp) = file_stamp(now) else { return };
-        let copied = self.disk.create_dir_all(&self.backup_dir).and_then(|()| self.disk.copy(&self.file, &self.backup_dir.join(format!("notes-{stamp}.json"))));
+        let written = format!("notes-{stamp}.json");
+        let copied = self.disk.create_dir_all(&self.backup_dir).and_then(|()| self.disk.copy(&self.file, &self.backup_dir.join(&written)));
         if copied.is_err() {
             return;
         }
         self.last_backup_at = Some(now);
-        let Ok(mut names) = self.disk.file_names(&self.backup_dir) else { return };
-        names.retain(|n| n.ends_with(".json"));
-        names.sort_unstable();
-        let excess = names.len().saturating_sub(MAX_BACKUPS);
-        for oldest in &names[..excess] {
-            if self.disk.remove(&self.backup_dir.join(oldest)).is_err() {
+        self.prune_backups(&written, now);
+    }
+
+    fn prune_backups(&self, written: &str, now: i64) {
+        let Ok(names) = self.disk.file_names(&self.backup_dir) else { return };
+        let mut others: Vec<String> = names.into_iter().filter(|n| n.ends_with(".json") && n != written).collect();
+        let excess = (others.len() + 1).saturating_sub(MAX_BACKUPS);
+        others.sort_by_key(|n| match backup_stamp(n) {
+            Some(at) if at <= now => (1, at),
+            other => (0, other.unwrap_or(i64::MIN)),
+        });
+        for doomed in others.iter().take(excess) {
+            if self.disk.remove(&self.backup_dir.join(doomed)).is_err() {
                 break;
             }
         }
@@ -1108,6 +1116,10 @@ impl Store {
         let parsed = markdown_to_note(filename, content);
         self.create(NoteInput { title: Some(parsed.title), body: Some(parsed.body), tags: Some(Tags::List(parsed.tags)), ..NoteInput::default() })
     }
+}
+
+fn backup_stamp(name: &str) -> Option<i64> {
+    name.strip_prefix("notes-")?.strip_suffix(".json").and_then(parse_file_stamp)
 }
 
 fn repair_links(lib: &mut Library) {
