@@ -29,3 +29,13 @@ fn reading_decodes_invalid_bytes_as_replacement_characters_like_node() {
     assert_eq!(RealDisk.read(&file).expect("read").as_deref(), Some("a\u{fffd}b"));
     assert_eq!(RealDisk.read(&dir.path().join("missing")).expect("read"), None);
 }
+
+#[cfg(windows)]
+#[test]
+fn a_windows_sharing_or_lock_violation_reads_as_a_busy_file() {
+    use notes_core::store::StoreError;
+    for code in [32, 33] {
+        assert_eq!(StoreError::from(std::io::Error::from_raw_os_error(code)).code, "EBUSY", "error {code}");
+    }
+    assert_eq!(StoreError::from(std::io::Error::from_raw_os_error(5)).code, "EPERM");
+}

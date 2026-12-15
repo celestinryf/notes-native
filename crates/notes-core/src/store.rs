@@ -8,7 +8,7 @@ use icu_locale_core::Locale;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use crate::disk::{Disk, RealDisk, temp_path};
+use crate::disk::{Disk, RealDisk, is_sharing_violation, temp_path};
 use crate::files::{file_stamp, safe_filename};
 use crate::locale::system_locale;
 use crate::model::{Folder, Live, Note, Settings, Vault, clean_folder_name, folder_from, note_from, sanitize_folder, sanitize_note, sanitize_settings, sanitize_vault};
@@ -56,6 +56,7 @@ impl std::error::Error for StoreError {}
 impl From<io::Error> for StoreError {
     fn from(err: io::Error) -> Self {
         let code = match err.kind() {
+            _ if is_sharing_violation(&err) => "EBUSY",
             ErrorKind::NotFound => "ENOENT",
             ErrorKind::PermissionDenied => "EPERM",
             ErrorKind::ResourceBusy => "EBUSY",
@@ -329,6 +330,7 @@ impl Store {
         if let Err(err) = self.disk.create_dir_all(&self.dir) {
             self.load_error = Some(err.to_string());
         }
+        self.keep_unsaved_temp_file();
         let raw = match self.disk.read(&self.file) {
             Err(err) => {
                 self.load_error = Some(err.to_string());
@@ -345,7 +347,7 @@ impl Store {
                         self.save_blocked = Some(DAMAGED_NOT_KEPT);
                     }
                     self.recovered_from_backup = true;
-                    self.newest_good_copy()
+                    self.newest_backup()
                 }
             },
         };
@@ -387,10 +389,17 @@ impl Store {
         serde_json::from_str::<Value>(&text).ok().filter(Value::is_object)
     }
 
-    fn newest_good_copy(&self) -> Option<Value> {
+    fn newest_backup(&self) -> Option<Value> {
         let mut backups: Vec<String> = self.disk.file_names(&self.backup_dir).unwrap_or_default().into_iter().filter(|n| n.ends_with(".json")).collect();
         backups.sort_unstable_by(|a, b| b.cmp(a));
-        self.library_in(&temp_path(&self.file)).or_else(|| backups.iter().find_map(|name| self.library_in(&self.backup_dir.join(name))))
+        backups.iter().find_map(|name| self.library_in(&self.backup_dir.join(name)))
+    }
+
+    fn keep_unsaved_temp_file(&self) {
+        let temp = temp_path(&self.file);
+        if self.disk.exists(&temp) {
+            let _ = self.disk.copy(&temp, &PathBuf::from(format!("{}.unsaved-{}", self.file.display(), self.now())));
+        }
     }
 
     pub fn serialize(&self) -> Value {

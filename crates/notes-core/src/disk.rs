@@ -18,8 +18,18 @@ pub trait Disk: Send + Sync {
 const BUSY_RETRIES: u64 = 4;
 const READ_ATTEMPTS: u64 = 6;
 
+#[cfg(windows)]
+pub fn is_sharing_violation(err: &io::Error) -> bool {
+    matches!(err.raw_os_error(), Some(32 | 33))
+}
+
+#[cfg(not(windows))]
+pub fn is_sharing_violation(_err: &io::Error) -> bool {
+    false
+}
+
 fn is_busy(err: &io::Error) -> bool {
-    matches!(err.kind(), ErrorKind::PermissionDenied | ErrorKind::ResourceBusy)
+    matches!(err.kind(), ErrorKind::PermissionDenied | ErrorKind::ResourceBusy) || is_sharing_violation(err)
 }
 
 fn replace_with(rename: impl FnMut() -> io::Result<()>, copy_over: impl FnOnce() -> io::Result<()>, remove_temp: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
@@ -151,6 +161,22 @@ mod tests {
             || Err(io::Error::other("temp file still open")),
         );
         assert!(saved.is_ok(), "the new text is on disk, so the save succeeded");
+        assert!(copied.get());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_sharing_violation_is_retried_and_then_copied_over_like_any_busy_file() {
+        let copied = Cell::new(false);
+        let saved = replace_with(
+            || Err(io::Error::from_raw_os_error(32)),
+            || {
+                copied.set(true);
+                Ok(())
+            },
+            || Ok(()),
+        );
+        assert!(saved.is_ok());
         assert!(copied.get());
     }
 

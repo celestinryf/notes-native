@@ -160,15 +160,23 @@ fn a_library_file_with_invalid_text_bytes_is_recovered_like_any_corrupt_file() {
 }
 
 #[test]
-fn a_finished_temp_file_beside_a_corrupt_library_is_the_first_place_to_recover_from() {
+fn a_temp_file_left_by_a_failed_save_is_kept_aside_but_never_applied() {
     let bench = Bench::new();
-    with_two_backups(&bench);
+    let kept = with_two_backups(&bench);
     let dir = bench.dir.path();
+    let unsaved = library_doc(json!([{ "id": "t", "title": "a change that was reported as failed" }])).to_string();
     fs::write(dir.join("notes.json"), "{broken").expect("corrupt");
-    fs::write(dir.join("notes.json.tmp"), library_doc(json!([{ "id": "t", "title": "newest" }])).to_string()).expect("temp");
+    fs::write(dir.join("notes.json.tmp"), &unsaved).expect("temp");
     let store = bench.open();
-    assert_eq!(store.get("t").expect("from the temp file").title, "newest");
-    assert!(!dir.join("notes.json.tmp").exists(), "the next save replaces it");
+    assert!(store.get("t").is_none(), "a save the user saw fail is not brought back");
+    assert!(store.get(&kept).is_some(), "recovered from the backup");
+    let copies: Vec<String> = fs::read_dir(dir)
+        .expect("dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("notes.json.unsaved-"))
+        .map(|n| fs::read_to_string(dir.join(n)).expect("copy"))
+        .collect();
+    assert_eq!(copies, [unsaved], "its text is kept beside the library for a person to look at");
 }
 
 #[test]
