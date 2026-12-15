@@ -213,6 +213,8 @@ fn file_stamps_and_iso_times_match_javascript_dates() {
     assert_eq!(iso_time(253_402_300_800_000).as_deref(), Some("+010000-01-01T00:00:00.000Z"));
     assert_eq!(iso_time(-62_198_755_200_000).as_deref(), Some("-000001-01-01T00:00:00.000Z"));
     assert_eq!(iso_time(8_640_000_000_000_001), None);
+    assert_eq!(iso_time(i64::MIN), None, "the most negative time is refused, not overflowed");
+    assert_eq!(iso_time(i64::MAX), None);
     assert_eq!(file_stamp(1_765_703_102_123).as_deref(), Some("2025-12-14T09-05-02-123Z"));
 }
 
