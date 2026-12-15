@@ -71,6 +71,8 @@ pub type StoreResult<T> = Result<T, StoreError>;
 const SAVE_PAUSED: &str =
     "Your notes file could not be read when Notes started (it may be locked by another program). Saving is paused so nothing is overwritten; restart Notes once the file is free.";
 const JOURNAL_PENDING: &str = "Your notes have changes Notes has not folded into notes.json yet. Saving is paused here so none are lost; open Notes once, then try again.";
+const NEWER_FILE: &str = "This notes file was saved by a newer Notes. Saving is paused here so nothing it keeps is lost; update this app to edit it.";
+const NOT_A_LIBRARY: &str = "notes.json does not hold a notes library.";
 const OLD_FILE_NOTES: &str = "This notes file is from an older Notes that kept file notes' tags outside their files. Saving is paused here; open Notes once to update it.";
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -337,11 +339,11 @@ impl Store {
             }
             Ok(None) => None,
             Ok(Some(text)) => match serde_json::from_str::<Value>(&text) {
-                Ok(raw) => Some(raw),
-                Err(err) => {
-                    self.load_error = Some(err.to_string());
-                    let quarantined = PathBuf::from(format!("{}.corrupt-{}", self.file.display(), self.now()));
-                    if self.disk.rename(&self.file, &quarantined).is_err() {
+                Ok(raw) if raw.is_object() => Some(raw),
+                parsed => {
+                    self.load_error = Some(parsed.map_or_else(|err| err.to_string(), |_| NOT_A_LIBRARY.to_owned()));
+                    let set_aside = PathBuf::from(format!("{}.corrupt-{}", self.file.display(), self.now()));
+                    if self.disk.copy(&self.file, &set_aside).is_err() {
                         self.backup_suspended = true;
                     }
                     self.recovered_from_backup = true;
@@ -373,6 +375,9 @@ impl Store {
         repair_links(&mut library);
         self.library = library;
         let version = doc.get("schemaVersion").and_then(finite).unwrap_or(1.0);
+        if version > SCHEMA_VERSION as f64 && self.save_blocked.is_none() {
+            self.save_blocked = Some(NEWER_FILE);
+        }
         let upgrade = raw.is_some() && self.save_blocked.is_none() && version < SCHEMA_VERSION as f64;
         if upgrade && self.library.notes.iter().any(|n| n.file_path.is_some()) {
             self.save_blocked = Some(OLD_FILE_NOTES);

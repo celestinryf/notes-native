@@ -41,7 +41,7 @@ impl Disk for FaultyDisk {
     }
 
     fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
-        RealDisk.copy(from, to)
+        if self.0.quarantine.load(Ordering::SeqCst) && to.to_string_lossy().contains(".corrupt-") { Err(refused()) } else { RealDisk.copy(from, to) }
     }
 
     fn remove(&self, file: &Path) -> io::Result<()> {

@@ -1,5 +1,5 @@
-use std::fs;
-use std::io::{self, ErrorKind};
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::Duration;
@@ -20,6 +20,33 @@ const READ_ATTEMPTS: u64 = 6;
 
 fn is_busy(err: &io::Error) -> bool {
     matches!(err.kind(), ErrorKind::PermissionDenied | ErrorKind::ResourceBusy)
+}
+
+fn replace_with(rename: impl FnMut() -> io::Result<()>, copy_over: impl FnOnce() -> io::Result<()>, remove_temp: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    match retry_while_busy(rename) {
+        Err(err) if is_busy(&err) => {
+            copy_over().map_err(|_| err)?;
+            let _ = remove_temp();
+            Ok(())
+        }
+        done => done,
+    }
+}
+
+fn write_synced(file: &Path, text: &str) -> io::Result<()> {
+    let mut out = File::create(file)?;
+    out.write_all(text.as_bytes())?;
+    out.sync_all()
+}
+
+#[cfg(unix)]
+fn sync_folder_of(file: &Path) -> io::Result<()> {
+    file.parent().map_or(Ok(()), |dir| File::open(dir)?.sync_all())
+}
+
+#[cfg(not(unix))]
+fn sync_folder_of(_file: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 fn retry_while_busy<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
@@ -44,15 +71,6 @@ pub fn temp_path(file: &Path) -> PathBuf {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct RealDisk;
 
-impl RealDisk {
-    fn replace(tmp: &Path, target: &Path) -> io::Result<()> {
-        match retry_while_busy(|| fs::rename(tmp, target)) {
-            Err(err) if is_busy(&err) => fs::copy(tmp, target).and_then(|_| fs::remove_file(tmp)).map_err(|_| err),
-            done => done,
-        }
-    }
-}
-
 impl Disk for RealDisk {
     fn read(&self, file: &Path) -> io::Result<Option<String>> {
         let mut attempt = 0;
@@ -71,11 +89,17 @@ impl Disk for RealDisk {
 
     fn write_atomic(&self, file: &Path, text: &str) -> io::Result<()> {
         let tmp = temp_path(file);
-        let written = fs::write(&tmp, text).and_then(|()| Self::replace(&tmp, file));
-        if written.is_err() {
-            let _ = fs::remove_file(&tmp);
+        let written = write_synced(&tmp, text).and_then(|()| replace_with(|| fs::rename(&tmp, file), || fs::copy(&tmp, file).map(|_| ()), || fs::remove_file(&tmp)));
+        match written {
+            Ok(()) => {
+                let _ = sync_folder_of(file);
+                Ok(())
+            }
+            Err(err) => {
+                let _ = fs::remove_file(&tmp);
+                Err(err)
+            }
         }
-        written
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -100,5 +124,69 @@ impl Disk for RealDisk {
 
     fn exists(&self, path: &Path) -> bool {
         path.exists()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::io::{self, ErrorKind};
+
+    use super::replace_with;
+
+    fn busy() -> io::Result<()> {
+        Err(io::Error::new(ErrorKind::PermissionDenied, "locked"))
+    }
+
+    #[test]
+    fn a_busy_target_is_overwritten_by_copy_and_counts_as_saved_even_if_the_temp_file_stays() {
+        let copied = Cell::new(false);
+        let saved = replace_with(
+            busy,
+            || {
+                copied.set(true);
+                Ok(())
+            },
+            || Err(io::Error::other("temp file still open")),
+        );
+        assert!(saved.is_ok(), "the new text is on disk, so the save succeeded");
+        assert!(copied.get());
+    }
+
+    #[test]
+    fn a_busy_target_that_cannot_be_copied_over_reports_the_rename_error() {
+        let err = replace_with(busy, || Err(io::Error::other("disk full")), || Ok(())).expect_err("not saved");
+        assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn a_rename_that_fails_for_another_reason_is_never_retried_by_copy() {
+        let copied = Cell::new(false);
+        let err = replace_with(
+            || Err(io::Error::new(ErrorKind::NotFound, "gone")),
+            || {
+                copied.set(true);
+                Ok(())
+            },
+            || Ok(()),
+        )
+        .expect_err("not saved");
+        assert_eq!(err.kind(), ErrorKind::NotFound);
+        assert!(!copied.get());
+    }
+
+    #[test]
+    fn a_rename_that_frees_up_after_a_retry_needs_no_copy() {
+        let tries = Cell::new(0);
+        let saved = replace_with(
+            || {
+                tries.set(tries.get() + 1);
+                if tries.get() < 3 { busy() } else { Ok(()) }
+            },
+            || unreachable!("no copy once the rename works"),
+            || Ok(()),
+        );
+        assert!(saved.is_ok());
+        assert_eq!(tries.get(), 3);
     }
 }

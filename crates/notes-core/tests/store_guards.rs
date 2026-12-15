@@ -66,6 +66,70 @@ fn a_corrupt_file_that_cannot_be_moved_aside_and_has_no_backup_pauses_saving() {
     assert_eq!(fs::read_to_string(&store.file).expect("still there"), "{broken", "the unreadable file is never overwritten");
 }
 
+fn with_two_backups(bench: &Bench) -> String {
+    let mut store = bench.open();
+    let kept = store.create(note("keep me")).expect("a");
+    bench.clock.tick(11 * 60 * 1000);
+    store.create(note("second")).expect("b");
+    kept.id.clone()
+}
+
+fn set_aside(bench: &Bench) -> Vec<String> {
+    let dir = bench.dir.path();
+    fs::read_dir(dir)
+        .expect("dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("notes.json.corrupt-"))
+        .map(|n| fs::read_to_string(dir.join(n)).expect("copy"))
+        .collect()
+}
+
+#[test]
+fn a_failed_write_back_after_recovering_from_a_backup_leaves_the_corrupt_file_for_the_next_launch() {
+    let bench = Bench::new();
+    let kept = with_two_backups(&bench);
+    let file = bench.dir.path().join("notes.json");
+    fs::write(&file, "{broken").expect("corrupt");
+    bench.fail_writes(true);
+    let recovered = bench.open();
+    assert!(recovered.get(&kept).is_some(), "the backup is in memory");
+    assert_eq!(fs::read_to_string(&file).expect("notes.json is still there"), "{broken", "nothing replaced it, so the next launch recovers again");
+    assert_eq!(set_aside(&bench), ["{broken"], "a copy is set aside");
+    bench.fail_writes(false);
+    let next = bench.open();
+    assert!(next.get(&kept).is_some(), "the next launch recovers the notes instead of starting empty");
+    assert!(fs::read_to_string(&file).expect("written back").contains("keep me"));
+}
+
+#[test]
+fn json_that_is_not_a_library_is_set_aside_and_recovered_rather_than_overwritten() {
+    for text in ["[]", "0", "\"x\"", "null", "true"] {
+        let bench = Bench::new();
+        let kept = with_two_backups(&bench);
+        let file = bench.dir.path().join("notes.json");
+        fs::write(&file, text).expect("not a library");
+        let store = bench.open();
+        assert!(store.load_error.is_some(), "{text}");
+        assert!(store.get(&kept).is_some(), "{text}: recovered from the backup");
+        assert_eq!(set_aside(&bench), [text], "{text} is kept beside the library");
+        assert!(fs::read_to_string(&file).expect("written back").contains("keep me"), "{text}");
+    }
+}
+
+#[test]
+fn a_library_from_a_newer_notes_app_is_read_but_never_saved_over() {
+    let bench = Bench::new();
+    let doc = json!({ "schemaVersion": 3, "notes": [{ "id": "n", "title": "new", "futureField": 1 }], "futureCollection": [1] });
+    write_library(&bench, &doc);
+    let mut store = bench.open();
+    assert_eq!(store.get("n").expect("n").title, "new");
+    assert!(store.save_blocked.is_some());
+    let refused = store.create(note("x")).expect_err("paused");
+    assert_eq!(refused.code, "ESAVEBLOCKED");
+    assert!(refused.message.contains("newer"), "{refused}");
+    assert_eq!(saved(&store), doc, "the newer file is untouched");
+}
+
 #[test]
 fn settings_this_version_does_not_know_survive_a_save() {
     let bench = Bench::new();
