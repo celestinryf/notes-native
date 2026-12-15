@@ -167,6 +167,16 @@ pub struct Note {
     pub trashed_at: Option<i64>,
 }
 
+impl Note {
+    pub fn is_trashed(&self) -> bool {
+        self.trashed_at.is_some_and(|at| at != 0)
+    }
+
+    pub fn reminds_at(&self) -> Option<i64> {
+        self.remind_at.filter(|at| *at != 0)
+    }
+}
+
 pub fn note_from(raw: &Map<String, Value>, now: i64) -> Note {
     let created_at = time(field(raw, "createdAt")).unwrap_or(now);
     let lock = sanitize_lock(field(raw, "lock"));

@@ -80,3 +80,16 @@ fn a_copy_of_a_read_only_file_lands_complete_and_writable() {
     assert_eq!(fs::read_to_string(&to).expect("read"), "library");
     assert!(!fs::metadata(&to).expect("meta").permissions().readonly(), "the copy can be replaced and pruned later");
 }
+
+#[test]
+fn a_copy_that_cannot_land_leaves_nothing_behind() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let from = dir.path().join("notes.json");
+    fs::write(&from, "library").expect("file");
+    let blocked = dir.path().join("backups");
+    fs::create_dir_all(blocked.join("in the way")).expect("a folder where the copy should go");
+    RealDisk.copy(&from, &blocked).expect_err("cannot land on a folder");
+    let names: Vec<String> = fs::read_dir(dir.path()).expect("dir").map(|e| e.expect("entry").file_name().to_string_lossy().into_owned()).collect();
+    assert!(names.iter().all(|n| !n.ends_with(".partial")), "{names:?}");
+    assert!(blocked.is_dir());
+}

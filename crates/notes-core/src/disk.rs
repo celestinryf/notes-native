@@ -63,8 +63,19 @@ fn overwrite_in_place(
     Ok(())
 }
 
-fn copy_synced(from: &Path, to: &Path) -> io::Result<()> {
+fn copy_in_place(from: &Path, to: &Path) -> io::Result<()> {
     write_synced(to, &fs::read(from)?)?;
+    let _ = sync_folder_of(to);
+    Ok(())
+}
+
+fn copy_new_file(from: &Path, to: &Path) -> io::Result<()> {
+    let partial = with_suffix(to, ".partial");
+    let landed = fs::read(from).and_then(|bytes| write_synced(&partial, &bytes)).and_then(|()| retry_while_busy(|| fs::rename(&partial, to)));
+    if landed.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    landed?;
     let _ = sync_folder_of(to);
     Ok(())
 }
@@ -143,7 +154,8 @@ impl Disk for RealDisk {
         }
         let before = kept_before_path(file);
         let open_target = || OpenOptions::new().write(true).open(file).map(drop);
-        let in_place = || overwrite_in_place(open_target, || copy_synced(file, &before), || copy_synced(&tmp, file), || copy_synced(&before, file), || fs::remove_file(&before));
+        let in_place =
+            || overwrite_in_place(open_target, || copy_new_file(file, &before), || copy_in_place(&tmp, file), || copy_in_place(&before, file), || fs::remove_file(&before));
         replace_with(|| fs::rename(&tmp, file), in_place, || fs::remove_file(&tmp))?;
         let _ = sync_folder_of(file);
         Ok(())
@@ -154,7 +166,7 @@ impl Disk for RealDisk {
     }
 
     fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
-        copy_synced(from, to)
+        copy_new_file(from, to)
     }
 
     fn remove(&self, file: &Path) -> io::Result<()> {

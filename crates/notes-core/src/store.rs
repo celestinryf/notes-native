@@ -659,7 +659,7 @@ impl Store {
     pub fn trash(&mut self, id: &str) -> StoreResult<Option<Arc<Note>>> {
         let Some(index) = self.index_of(id) else { return Ok(None) };
         let note = &self.library.notes[index];
-        if note.trashed_at.is_some() {
+        if note.is_trashed() {
             return Ok(Some(Arc::clone(note)));
         }
         if note.vault_id.is_some() && note.file_path.is_some() {
@@ -675,7 +675,7 @@ impl Store {
     pub fn restore(&mut self, id: &str) -> StoreResult<Option<Arc<Note>>> {
         let Some(index) = self.index_of(id) else { return Ok(None) };
         let note = &self.library.notes[index];
-        if note.trashed_at.is_none() {
+        if !note.is_trashed() {
             return Ok(Some(Arc::clone(note)));
         }
         if note.vault_id.is_some() && note.file_path.is_some() {
@@ -709,7 +709,7 @@ impl Store {
     }
 
     pub fn empty_trash(&mut self) -> StoreResult<usize> {
-        let trashed: HashSet<String> = self.library.notes.iter().filter(|n| n.trashed_at.is_some()).map(|n| n.id.clone()).collect();
+        let trashed: HashSet<String> = self.library.notes.iter().filter(|n| n.is_trashed()).map(|n| n.id.clone()).collect();
         if trashed.is_empty() {
             return Ok(0);
         }
@@ -756,7 +756,7 @@ impl Store {
             .library
             .notes
             .iter()
-            .filter(|n| n.trashed_at.is_some() == opts.trashed)
+            .filter(|n| n.is_trashed() == opts.trashed)
             .filter(|n| !opts.pinned || n.pinned)
             .filter(|n| tag.as_ref().is_none_or(|t| n.tags.contains(t)))
             .filter(|n| match (folder, &inside) {
@@ -764,12 +764,12 @@ impl Store {
                 (Some(_), Some(ids)) => n.folder_id.as_ref().is_some_and(|fid| ids.contains(fid)),
                 (Some(fid), None) => n.folder_id.as_deref() == fid,
             })
-            .filter(|n| !opts.reminders || n.remind_at.is_some_and(|at| at != 0))
+            .filter(|n| !opts.reminders || n.reminds_at().is_some())
             .filter(|n| query.is_none_or(|q| candidates.is_none_or(|c| c.contains(&n.id)) && matches_query(&n.title, &n.body, &n.tags, q)))
             .cloned()
             .collect();
         if opts.reminders {
-            out.sort_by_key(|n| n.remind_at.unwrap_or(0));
+            out.sort_by_key(|n| n.reminds_at().unwrap_or(0));
             return out;
         }
         if let Some(Some(fid)) = folder
@@ -798,7 +798,7 @@ impl Store {
             sticky: n.sticky.is_some(),
             file_kind: n.file_kind.clone(),
             file_path: n.file_path.clone(),
-            remind_at: n.remind_at.filter(|at| *at != 0),
+            remind_at: n.reminds_at(),
             live: n.live.clone(),
             created_at: n.created_at,
             updated_at: n.updated_at,
@@ -832,7 +832,7 @@ impl Store {
     pub fn tags(&self) -> Vec<TagCount> {
         let mut counts: Vec<TagCount> = Vec::new();
         let mut at: HashMap<&str, usize> = HashMap::new();
-        for tag in self.library.notes.iter().filter(|n| n.trashed_at.is_none()).flat_map(|n| n.tags.iter()) {
+        for tag in self.library.notes.iter().filter(|n| !n.is_trashed()).flat_map(|n| n.tags.iter()) {
             match at.get(tag.as_str()) {
                 Some(&i) => counts[i].count += 1,
                 None => {
@@ -848,12 +848,12 @@ impl Store {
     pub fn counts(&self) -> Counts {
         let now = self.now();
         self.library.notes.iter().fold(Counts::default(), |mut c, n| {
-            if n.trashed_at.is_some() {
+            if n.is_trashed() {
                 c.trash += 1;
             } else {
                 c.all += 1;
                 c.pinned += usize::from(n.pinned);
-                if let Some(at) = n.remind_at.filter(|at| *at != 0) {
+                if let Some(at) = n.reminds_at() {
                     c.reminders += 1;
                     c.overdue += usize::from(at <= now);
                 }
@@ -881,7 +881,7 @@ impl Store {
 
     pub fn folder_tree(&self) -> Vec<FolderNode> {
         let mut direct: HashMap<&str, usize> = HashMap::new();
-        for fid in self.library.notes.iter().filter(|n| n.trashed_at.is_none()).filter_map(|n| n.folder_id.as_deref()) {
+        for fid in self.library.notes.iter().filter(|n| !n.is_trashed()).filter_map(|n| n.folder_id.as_deref()) {
             *direct.entry(fid).or_default() += 1;
         }
         let mut by_parent: HashMap<Option<&str>, Vec<&Folder>> = HashMap::new();
@@ -1089,7 +1089,7 @@ impl Store {
             .library
             .notes
             .iter()
-            .filter(|n| n.trashed_at.is_none())
+            .filter(|n| !n.is_trashed())
             .map(|n| {
                 let mut v = serde_json::to_value(&**n).expect("a note serializes to JSON");
                 if let Some(fields) = v.as_object_mut() {

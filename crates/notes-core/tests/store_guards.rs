@@ -210,6 +210,20 @@ fn a_leftover_temp_file_that_cannot_be_kept_aside_pauses_saving_so_it_is_never_o
 }
 
 #[test]
+fn a_trashed_time_of_zero_reads_as_not_trashed_everywhere_as_in_notes_app() {
+    let bench = Bench::new();
+    write_library(&bench, &library_doc(json!([{ "id": "z", "title": "Zero", "tags": ["t"], "trashedAt": 0 }])));
+    let mut store = bench.open();
+    assert_eq!(store.list(&ListOpts::default(), None).len(), 1, "listed with the live notes");
+    assert!(store.list(&ListOpts { trashed: true, ..ListOpts::default() }, None).is_empty());
+    assert_eq!(store.counts(), Counts { all: 1, pinned: 0, trash: 0, reminders: 0, overdue: 0 });
+    assert_eq!(store.tags().len(), 1);
+    assert_eq!(store.empty_trash().expect("empty"), 0, "never deleted by emptying the trash");
+    assert!(store.restore("z").expect("restore").is_some());
+    assert!(store.trash("z").expect("trash").expect("z").trashed_at.is_some_and(|at| at > 0), "it can be trashed for real");
+}
+
+#[test]
 fn a_backup_stamped_in_the_future_does_not_stop_new_backups() {
     let bench = Bench::new();
     let backups = bench.dir.path().join("backups");
