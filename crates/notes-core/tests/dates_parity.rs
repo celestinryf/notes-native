@@ -104,7 +104,13 @@ fn notes_sort_as_notes_app_sorts_them_by_every_key() {
 const STYLES: [(&str, DateStyle); 4] =
     [("monthDay", DateStyle::MonthDay), ("fullDate", DateStyle::FullDate), ("weekdayMonthDay", DateStyle::WeekdayMonthDay), ("clock", DateStyle::Clock)];
 
-fn locale_differences(fixture: &Value) -> BTreeMap<String, Vec<String>> {
+struct Miss {
+    style: &'static str,
+    sample: i64,
+    text: String,
+}
+
+fn locale_differences(fixture: &Value) -> BTreeMap<String, Vec<Miss>> {
     let samples: Vec<i64> = fixture["sampleDates"].as_array().expect("samples").iter().map(int).collect();
     let mut out = BTreeMap::new();
     for entry in fixture["locales"].as_array().expect("locales") {
@@ -116,7 +122,7 @@ fn locale_differences(fixture: &Value) -> BTreeMap<String, Vec<String>> {
                 let want = formats[name].as_str().expect("text");
                 let got = dates.format_date(style, *sample);
                 if got != want {
-                    differs.push(format!("{name}: js {want:?} rust {got:?}"));
+                    differs.push(Miss { style: name, sample: *sample, text: format!("{name} at {sample}: js {want:?} rust {got:?}") });
                 }
             }
         }
@@ -125,46 +131,66 @@ fn locale_differences(fixture: &Value) -> BTreeMap<String, Vec<String>> {
     out
 }
 
+const GREGORIAN_REFORM_MS: i64 = -12_219_292_800_000;
+
 struct LocaleDifference {
     tags: &'static [&'static str],
     styles: &'static [&'static str],
+    only_before: Option<i64>,
     reason: &'static str,
 }
 
-const LOCALE_DIFFERENCES: [LocaleDifference; 2] = [
+const LOCALE_DIFFERENCES: [LocaleDifference; 5] = [
     LocaleDifference {
         tags: &["ar-EG", "de-DE", "ja-JP", "ko-KR"],
         styles: &["fullDate"],
+        only_before: None,
         reason: "ICU4X formats a year date as its medium field set, which these languages write with a numeric month; JavaScript's yMMMd skeleton names the month",
     },
     LocaleDifference {
         tags: &["en-AU", "es-AR"],
         styles: &["monthDay", "fullDate", "weekdayMonthDay", "clock"],
+        only_before: None,
         reason: "ICU4X ships newer Unicode locale data than notes-app's Node and Chromium",
+    },
+    LocaleDifference {
+        tags: &["th-TH", "ja-JP-u-ca-japanese", "zh-TW-u-ca-roc", "en-US-u-ca-buddhist"],
+        styles: &["monthDay", "fullDate", "weekdayMonthDay"],
+        only_before: Some(GREGORIAN_REFORM_MS),
+        reason: "before October 1582 JavaScript counts days in these calendars on the Julian calendar; ICU4X keeps the Gregorian count, as both do for the Gregorian calendar itself",
+    },
+    LocaleDifference {
+        tags: &["th-TH"],
+        styles: &["weekdayMonthDay"],
+        only_before: None,
+        reason: "ICU4X spells out the Thai weekday in a medium weekday date; JavaScript abbreviates it",
+    },
+    LocaleDifference {
+        tags: &["zh-TW-u-ca-roc"],
+        styles: &["clock"],
+        only_before: None,
+        reason: "ICU4X's Traditional Chinese clock names the part of the day (early morning) where JavaScript writes AM",
     },
 ];
 
-fn styles_that_differ(differs: &[String]) -> Vec<&str> {
-    let mut styles: Vec<&str> = differs.iter().filter_map(|d| d.split(':').next()).collect();
-    styles.dedup();
-    styles
+impl LocaleDifference {
+    fn explains(&self, tag: &str, miss: &Miss) -> bool {
+        self.tags.contains(&tag) && self.styles.contains(&miss.style) && self.only_before.is_none_or(|limit| miss.sample < limit)
+    }
 }
 
 #[test]
 fn every_language_formats_dates_as_notes_app_does_or_differs_only_in_a_named_way() {
     let fixture = fixture();
     let differences = locale_differences(&fixture);
-    assert_eq!(differences.len(), 20);
+    assert_eq!(differences.len(), 24);
     let matching = differences.values().filter(|d| d.is_empty()).count();
     assert!(matching >= 14, "only {matching} languages match");
     for (tag, differs) in &differences {
-        let known = LOCALE_DIFFERENCES.iter().find(|d| d.tags.contains(&tag.as_str()));
-        match known {
-            None => assert!(differs.is_empty(), "{tag} differs: {differs:?}"),
-            Some(d) => {
-                assert!(!differs.is_empty(), "{tag} now matches; drop it from: {}", d.reason);
-                assert!(styles_that_differ(differs).iter().all(|s| d.styles.contains(s)), "{tag}: {differs:?} is not explained by: {}", d.reason);
-            }
+        let unexplained: Vec<&str> = differs.iter().filter(|miss| !LOCALE_DIFFERENCES.iter().any(|d| d.explains(tag, miss))).map(|miss| miss.text.as_str()).collect();
+        assert!(unexplained.is_empty(), "{tag}: not named differences: {unexplained:#?}");
+        for d in LOCALE_DIFFERENCES.iter().filter(|d| d.tags.contains(&tag.as_str())) {
+            assert!(differs.iter().any(|miss| d.explains(tag, miss)), "{tag} now matches; drop it from: {}", d.reason);
         }
     }
     for tag in ["en-US", "en-GB", "en-CA", "fr-FR", "es-ES", "it-IT", "zh-CN"] {

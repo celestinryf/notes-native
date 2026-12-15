@@ -100,6 +100,17 @@ fn a_year_before_1000_prints_without_an_era_as_javascript_does() {
 }
 
 #[test]
+fn a_calendar_whose_years_count_from_an_era_keeps_the_era_as_javascript_does() {
+    let sep_1_2026 = 1_788_278_700_000;
+    for (tag, want) in
+        [("ja-JP-u-ca-japanese", "令和8年9月1日"), ("zh-TW-u-ca-roc", "民國115年9月1日"), ("en-US-u-ca-buddhist", "Sep 1, 2569 BE"), ("en-US-u-ca-japanese", "Sep 1, 8 Reiwa")]
+    {
+        let dates = Dates::new(&tag.parse().expect("locale"), TimeZone::UTC);
+        assert_eq!(dates.format_date(DateStyle::FullDate, sep_1_2026), want, "{tag}");
+    }
+}
+
+#[test]
 fn a_time_past_the_calendar_library_still_reads_as_minutes_hours_and_days_ago() {
     let far = 8_000_000_000_000_000;
     let dates = la();

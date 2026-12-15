@@ -1,6 +1,6 @@
 use std::fmt;
 
-use icu_calendar::Iso;
+use icu_calendar::{AnyCalendarKind, Iso};
 use icu_datetime::fieldsets::{MD, MDE, T, YMD};
 use icu_datetime::input::{Date, DateTime, Time};
 use icu_datetime::options::{Alignment, YearStyle};
@@ -30,6 +30,7 @@ pub struct Dates {
     full_date: DateTimeFormatter<YMD>,
     weekday_month_day: DateTimeFormatter<MDE>,
     clock: NoCalendarFormatter<T>,
+    gregorian_years: bool,
 }
 
 fn formatter<F, E>(locale: &Locale, make: impl Fn(&Locale) -> Result<F, E>) -> F {
@@ -93,12 +94,15 @@ fn iso_date_time(z: &ZonedDateTime) -> Option<DateTime<Iso>> {
 impl Dates {
     pub fn new(locale: &Locale, zone: TimeZone) -> Self {
         let locale = &supported(locale);
+        let full_date = formatter(locale, |l| DateTimeFormatter::try_new(l.into(), YMD::medium().with_year_style(YearStyle::Full)));
+        let gregorian_years = matches!(full_date.calendar().kind(), AnyCalendarKind::Gregorian | AnyCalendarKind::Iso);
         Self {
             zone,
             month_day: formatter(locale, |l| DateTimeFormatter::try_new(l.into(), MD::medium())),
-            full_date: formatter(locale, |l| DateTimeFormatter::try_new(l.into(), YMD::medium().with_year_style(YearStyle::Full))),
+            full_date,
             weekday_month_day: formatter(locale, |l| DateTimeFormatter::try_new(l.into(), MDE::medium())),
             clock: formatter(locale, |l| NoCalendarFormatter::try_new(l.into(), T::hm().with_alignment(Alignment::Column))),
+            gregorian_years,
         }
     }
 
@@ -116,10 +120,11 @@ impl Dates {
     fn styled(&self, style: DateStyle, z: &ZonedDateTime) -> String {
         let Some(dt) = iso_date_time(z) else { return String::new() };
         let text = match style {
-            DateStyle::MonthDay => WithoutEra::of(&self.month_day.format(&dt)),
-            DateStyle::FullDate => WithoutEra::of(&self.full_date.format(&dt)),
-            DateStyle::WeekdayMonthDay => WithoutEra::of(&self.weekday_month_day.format(&dt)),
-            DateStyle::Clock => WithoutEra::of(&self.clock.format(&dt.time)),
+            DateStyle::MonthDay => self.month_day.format(&dt).to_string(),
+            DateStyle::FullDate if self.gregorian_years => WithoutEra::of(&self.full_date.format(&dt)),
+            DateStyle::FullDate => self.full_date.format(&dt).to_string(),
+            DateStyle::WeekdayMonthDay => self.weekday_month_day.format(&dt).to_string(),
+            DateStyle::Clock => self.clock.format(&dt.time).to_string(),
         };
         text.replace(NARROW_NO_BREAK_SPACE, " ")
     }

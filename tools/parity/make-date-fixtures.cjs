@@ -54,7 +54,7 @@ const sorts = Array.from({ length: 300 }, () => {
   return { notes, updated: order('updated'), created: order('created'), title: order('title'), bogus: order('bogus') };
 });
 
-const LOCALES = ['en-US', 'en-GB', 'en-CA', 'en-AU', 'fr-FR', 'de-DE', 'es-ES', 'es-AR', 'it-IT', 'nl-NL', 'pt-BR', 'ja-JP', 'zh-CN', 'ko-KR', 'ru-RU', 'ar-EG', 'he-IL', 'hi-IN', 'tr-TR', 'pl-PL'];
+const LOCALES = ['en-US', 'en-GB', 'en-CA', 'en-AU', 'fr-FR', 'de-DE', 'es-ES', 'es-AR', 'it-IT', 'nl-NL', 'pt-BR', 'ja-JP', 'zh-CN', 'ko-KR', 'ru-RU', 'ar-EG', 'he-IL', 'hi-IN', 'tr-TR', 'pl-PL', 'th-TH', 'ja-JP-u-ca-japanese', 'zh-TW-u-ca-roc', 'en-US-u-ca-buddhist'];
 const inYear = (year) => { const d = new Date(Date.UTC(2000, 5, 1, 9, 30)); d.setUTCFullYear(year); return d; };
 const SAMPLE_DATES = [new Date(Date.UTC(2026, 8, 1, 16, 5)), new Date(Date.UTC(2025, 0, 31, 4, 45)), inYear(-1), inYear(0), inYear(77), inYear(999)];
 const STYLES = {
