@@ -8,7 +8,14 @@ publish.workspace = true
 regex.workspace = true
 url.workspace = true
 serde_json.workspace = true
+icu_datetime.workspace = true
+icu_collator.workspace = true
+icu_locale_core.workspace = true
+sys-locale.workspace = true
+jiff.workspace = true
+icu_calendar.workspace = true
 
 [dev-dependencies]
 serde.workspace = true
+jiff = { workspace = true, features = ["tzdb-bundle-always"] }
 proptest.workspace = true

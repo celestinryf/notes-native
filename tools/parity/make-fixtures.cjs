@@ -1,12 +1,10 @@
 'use strict';
-const fs = require('fs');
-const path = require('path');
+const { notesAppSource, seeded, wellFormed, writeFixture } = require('./source.cjs');
 
-const notesApp = process.argv[2] || path.join(require('os').homedir(), 'notes-app');
-const out = process.argv[3] || path.join(__dirname, '..', '..', 'crates', 'notes-core', 'tests', 'fixtures', 'parity.json');
-const H = require(path.join(notesApp, 'src', 'shared', 'helpers.mts'));
-const M = require(path.join(notesApp, 'src', 'shared', 'math.mts'));
-const FM = require(path.join(notesApp, 'src', 'shared', 'front-matter.mts'));
+const { commit: source, shared } = notesAppSource(process.argv[2]);
+const H = shared('helpers.mts');
+const M = shared('math.mts');
+const FM = shared('front-matter.mts');
 
 const TOKENS = [
   'a', 'b', 'Z', 'word', '5', '10', ' ', '  ', '\t', '\n', '\n\n', '\r\n', '\r', '$', '$$', '\\', '\\$', '`', '```', '~~~', '~~',
@@ -17,9 +15,7 @@ const TOKENS = [
   'Authentication failed', 'push failed', '.md', 'con', '.', '!', '?', ',', 'Introduction', 'x^2', '\\frac{1}{2}', '"', "'",
 ];
 
-let seed = 20261214;
-const rand = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
-const pick = (list) => list[Math.floor(rand() * list.length)];
+const { rand, pick } = seeded(20261214);
 const COUNT = 700;
 const inputs = [];
 for (let i = 0; i < COUNT; i++) {
@@ -27,7 +23,6 @@ for (let i = 0; i < COUNT; i++) {
   inputs.push(Array.from({ length: n }, () => pick(TOKENS)).join(''));
 }
 
-const wellFormed = (v) => JSON.parse(JSON.stringify(v, (_, x) => (typeof x === 'string' ? x.toWellFormed() : x)));
 const accel = (r) => (r.ok ? { ok: r.value } : { err: r.reason });
 
 function outputs(s) {
@@ -101,9 +96,6 @@ function outputs(s) {
   };
 }
 
-const source = require('child_process').execFileSync('git', ['-C', notesApp, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-const dirty = require('child_process').execFileSync('git', ['-C', notesApp, 'status', '--porcelain', 'src/shared'], { encoding: 'utf8' }).trim() !== '';
-if (dirty) throw new Error('notes-app has uncommitted changes in src/shared; generate from a committed state');
 const MULTILINE = ['plainTex', 'plainSkip', 'snippetUntitled', 'snippetTitled', 'matchExcerpt', 'matchExcerptWord'];
 const SEPARATOR = /[\u2028\u2029]/;
 const separatorFree = (input) => {
@@ -112,7 +104,6 @@ const separatorFree = (input) => {
   return { input: replaced, out: Object.fromEntries(MULTILINE.map((name) => [name, all[name]])) };
 };
 const cases = inputs.map((input) => wellFormed(SEPARATOR.test(input) ? { input, out: outputs(input), separatorFree: separatorFree(input) } : { input, out: outputs(input) }));
-fs.mkdirSync(path.dirname(out), { recursive: true });
 const EMPHASIS_TOKENS = ['_', '__', '*', '**', '~~', 'a', 'b', 'c', ' ', '(', ')', '\\_', '\\*', '`', '.', '\n', '#', '# ', '- ', '🎉', 'é'];
 const FOCUSED_COUNT = 2000;
 const focused = Array.from({ length: FOCUSED_COUNT }, () => {
@@ -135,5 +126,5 @@ for (const mark of MARKS) {
     }
   }
 }
-fs.writeFileSync(out, JSON.stringify({ source, seed: 20261214, count: COUNT, cases, focused }));
+const out = writeFixture('parity.json', { source, seed: 20261214, count: COUNT, cases, focused });
 console.log('wrote ' + cases.length + ' cases from notes-app ' + source + ' to ' + out);

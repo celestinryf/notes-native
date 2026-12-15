@@ -188,8 +188,12 @@ pub fn size_text(bytes: u64) -> String {
 
 pub const MAX_TIME_MS: i64 = 8_640_000_000_000_000;
 
+pub(crate) fn is_valid_time(ms: i64) -> bool {
+    (-MAX_TIME_MS..=MAX_TIME_MS).contains(&ms)
+}
+
 pub fn iso_time(ms: i64) -> Option<String> {
-    if ms.abs() > MAX_TIME_MS {
+    if !is_valid_time(ms) {
         return None;
     }
     let days = ms.div_euclid(86_400_000);
