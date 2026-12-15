@@ -410,8 +410,7 @@ impl Store {
         let mut backups: Vec<PathBuf> =
             self.disk.file_names(&self.backup_dir).unwrap_or_default().into_iter().filter(|n| n.ends_with(".json")).map(|n| self.backup_dir.join(n)).collect();
         backups.sort_unstable();
-        let kept_prefix = format!("{LIBRARY_FILE}{KEPT_BEFORE_INFIX}");
-        let kept = self.disk.file_names(&self.dir).unwrap_or_default().into_iter().filter(|n| n.starts_with(&kept_prefix)).map(|n| self.dir.join(n));
+        let kept = self.kept_copies();
         backups.into_iter().chain(kept).filter_map(|path| self.library_in(&path)).max_by(|a, b| Self::saved_at(a).total_cmp(&Self::saved_at(b)))
     }
 
@@ -427,13 +426,25 @@ impl Store {
         self.disk.create_dir_all(&self.dir)?;
         let text = serde_json::to_string_pretty(&self.serialize()).expect("the library serializes to JSON");
         self.disk.write_atomic(&self.file, &text)?;
+        self.forget_kept_copies();
         self.maybe_backup();
         Ok(())
     }
 
-    fn newest_backup_time(&self) -> i64 {
+    fn newest_backup_time(&self, now: i64) -> i64 {
         let names = self.disk.file_names(&self.backup_dir).unwrap_or_default();
-        names.iter().filter_map(|n| n.strip_prefix("notes-")?.strip_suffix(".json").and_then(parse_file_stamp)).max().unwrap_or(0)
+        names.iter().filter_map(|n| n.strip_prefix("notes-")?.strip_suffix(".json").and_then(parse_file_stamp)).filter(|at| *at <= now).max().unwrap_or(0)
+    }
+
+    fn kept_copies(&self) -> Vec<PathBuf> {
+        let prefix = format!("{LIBRARY_FILE}{KEPT_BEFORE_INFIX}");
+        self.disk.file_names(&self.dir).unwrap_or_default().into_iter().filter(|n| n.starts_with(&prefix)).map(|n| self.dir.join(n)).collect()
+    }
+
+    fn forget_kept_copies(&self) {
+        for kept in self.kept_copies() {
+            let _ = self.disk.remove(&kept);
+        }
     }
 
     fn maybe_backup(&mut self) {
@@ -441,7 +452,7 @@ impl Store {
         let last = match self.last_backup_at {
             Some(at) => at,
             None => {
-                let at = self.newest_backup_time();
+                let at = self.newest_backup_time(now);
                 self.last_backup_at = Some(at);
                 at
             }

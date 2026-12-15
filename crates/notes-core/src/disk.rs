@@ -1,4 +1,4 @@
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -45,11 +45,13 @@ fn replace_with(rename: impl FnMut() -> io::Result<()>, copy_over: impl FnOnce()
 }
 
 fn overwrite_in_place(
+    open_target: impl FnOnce() -> io::Result<()>,
     keep_old: impl FnOnce() -> io::Result<()>,
     copy_new: impl FnOnce() -> io::Result<()>,
     restore_old: impl FnOnce() -> io::Result<()>,
     forget_old: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
+    open_target()?;
     keep_old()?;
     if let Err(err) = copy_new() {
         if restore_old().is_ok() {
@@ -140,7 +142,8 @@ impl Disk for RealDisk {
             return Err(err);
         }
         let before = kept_before_path(file);
-        let in_place = || overwrite_in_place(|| copy_synced(file, &before), || copy_synced(&tmp, file), || copy_synced(&before, file), || fs::remove_file(&before));
+        let open_target = || OpenOptions::new().write(true).open(file).map(drop);
+        let in_place = || overwrite_in_place(open_target, || copy_synced(file, &before), || copy_synced(&tmp, file), || copy_synced(&before, file), || fs::remove_file(&before));
         replace_with(|| fs::rename(&tmp, file), in_place, || fs::remove_file(&tmp))?;
         let _ = sync_folder_of(file);
         Ok(())
@@ -227,29 +230,40 @@ mod tests {
     #[test]
     fn an_in_place_save_keeps_the_old_file_first_and_forgets_it_once_the_new_one_lands() {
         let log = steps();
-        overwrite_in_place(step(&log, "keep", true), step(&log, "copy", true), step(&log, "restore", true), step(&log, "forget", true)).expect("saved");
-        assert_eq!(*log.borrow(), ["keep", "copy", "forget"]);
+        overwrite_in_place(step(&log, "open", true), step(&log, "keep", true), step(&log, "copy", true), step(&log, "restore", true), step(&log, "forget", true)).expect("saved");
+        assert_eq!(*log.borrow(), ["open", "keep", "copy", "forget"]);
+    }
+
+    #[test]
+    fn an_in_place_save_into_a_file_it_cannot_open_keeps_no_copy() {
+        let log = steps();
+        overwrite_in_place(step(&log, "open", false), step(&log, "keep", true), step(&log, "copy", true), step(&log, "restore", true), step(&log, "forget", true))
+            .expect_err("not saved");
+        assert_eq!(*log.borrow(), ["open"]);
     }
 
     #[test]
     fn an_in_place_save_that_cannot_keep_the_old_file_never_touches_it() {
         let log = steps();
-        overwrite_in_place(step(&log, "keep", false), step(&log, "copy", true), step(&log, "restore", true), step(&log, "forget", true)).expect_err("not saved");
-        assert_eq!(*log.borrow(), ["keep"]);
+        overwrite_in_place(step(&log, "open", true), step(&log, "keep", false), step(&log, "copy", true), step(&log, "restore", true), step(&log, "forget", true))
+            .expect_err("not saved");
+        assert_eq!(*log.borrow(), ["open", "keep"]);
     }
 
     #[test]
     fn an_in_place_save_that_fails_puts_the_old_file_back_and_then_forgets_the_copy() {
         let log = steps();
-        overwrite_in_place(step(&log, "keep", true), step(&log, "copy", false), step(&log, "restore", true), step(&log, "forget", true)).expect_err("not saved");
-        assert_eq!(*log.borrow(), ["keep", "copy", "restore", "forget"]);
+        overwrite_in_place(step(&log, "open", true), step(&log, "keep", true), step(&log, "copy", false), step(&log, "restore", true), step(&log, "forget", true))
+            .expect_err("not saved");
+        assert_eq!(*log.borrow(), ["open", "keep", "copy", "restore", "forget"]);
     }
 
     #[test]
     fn an_in_place_save_whose_restore_fails_leaves_the_old_copy_for_recovery() {
         let log = steps();
-        overwrite_in_place(step(&log, "keep", true), step(&log, "copy", false), step(&log, "restore", false), step(&log, "forget", true)).expect_err("not saved");
-        assert_eq!(*log.borrow(), ["keep", "copy", "restore"]);
+        overwrite_in_place(step(&log, "open", true), step(&log, "keep", true), step(&log, "copy", false), step(&log, "restore", false), step(&log, "forget", true))
+            .expect_err("not saved");
+        assert_eq!(*log.borrow(), ["open", "keep", "copy", "restore"]);
     }
 
     #[test]

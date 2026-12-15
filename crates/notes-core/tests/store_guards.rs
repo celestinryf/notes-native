@@ -210,6 +210,28 @@ fn a_leftover_temp_file_that_cannot_be_kept_aside_pauses_saving_so_it_is_never_o
 }
 
 #[test]
+fn a_backup_stamped_in_the_future_does_not_stop_new_backups() {
+    let bench = Bench::new();
+    let backups = bench.dir.path().join("backups");
+    fs::create_dir_all(&backups).expect("backups");
+    fs::write(backups.join("notes-2099-01-01T00-00-00-000Z.json"), "{}").expect("from a clock that ran ahead");
+    let mut store = bench.open();
+    store.create(note("now")).expect("note");
+    assert_eq!(fs::read_dir(&backups).expect("backups").count(), 2, "today's backup is made");
+}
+
+#[test]
+fn a_successful_save_clears_old_in_place_copies() {
+    let bench = Bench::new();
+    let dir = bench.dir.path();
+    fs::write(dir.join("notes.json.before-1-0"), library_saved_at(1, "old")).expect("old copy");
+    fs::write(dir.join("notes.json.before-2-1"), library_saved_at(2, "old")).expect("old copy");
+    let mut store = bench.open();
+    store.create(note("saved")).expect("note");
+    assert_eq!(names_starting(&bench, "notes.json.before-"), 0, "a full good save makes them obsolete");
+}
+
+#[test]
 fn a_new_launch_waits_out_the_backup_interval_instead_of_backing_up_at_once() {
     let bench = Bench::new();
     let mut store = bench.open();
