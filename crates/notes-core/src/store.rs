@@ -1,14 +1,14 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{self, ErrorKind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use icu_locale_core::Locale;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use crate::disk::{Disk, RealDisk};
+use crate::disk::{Disk, RealDisk, temp_path};
 use crate::files::{file_stamp, safe_filename};
 use crate::locale::system_locale;
 use crate::model::{Folder, Live, Note, Settings, Vault, clean_folder_name, folder_from, note_from, sanitize_folder, sanitize_note, sanitize_settings, sanitize_vault};
@@ -72,6 +72,7 @@ const SAVE_PAUSED: &str =
     "Your notes file could not be read when Notes started (it may be locked by another program). Saving is paused so nothing is overwritten; restart Notes once the file is free.";
 const JOURNAL_PENDING: &str = "Your notes have changes Notes has not folded into notes.json yet. Saving is paused here so none are lost; open Notes once, then try again.";
 const NEWER_FILE: &str = "This notes file was saved by a newer Notes. Saving is paused here so nothing it keeps is lost; update this app to edit it.";
+const DAMAGED_NOT_KEPT: &str = "Your notes file is damaged and Notes could not keep a copy of it, so it shows your newest backup and pauses saving to keep the damaged file. Restart Notes once nothing else has the file open.";
 const NOT_A_LIBRARY: &str = "notes.json does not hold a notes library.";
 const OLD_FILE_NOTES: &str = "This notes file is from an older Notes that kept file notes' tags outside their files. Saving is paused here; open Notes once to update it.";
 
@@ -271,7 +272,6 @@ pub struct Store {
     titles: TitleOrder,
     words: TextOrder,
     last_backup_at: i64,
-    backup_suspended: bool,
 }
 
 fn folder_rank(f: &Folder) -> f64 {
@@ -296,7 +296,6 @@ impl Store {
             titles: TitleOrder::new(&locale),
             words: TextOrder::new(&locale),
             last_backup_at: 0,
-            backup_suspended: false,
         }
     }
 
@@ -327,7 +326,6 @@ impl Store {
         self.load_error = None;
         self.save_blocked = None;
         self.recovered_from_backup = false;
-        self.backup_suspended = false;
         if let Err(err) = self.disk.create_dir_all(&self.dir) {
             self.load_error = Some(err.to_string());
         }
@@ -344,14 +342,10 @@ impl Store {
                     self.load_error = Some(parsed.map_or_else(|err| err.to_string(), |_| NOT_A_LIBRARY.to_owned()));
                     let set_aside = PathBuf::from(format!("{}.corrupt-{}", self.file.display(), self.now()));
                     if self.disk.copy(&self.file, &set_aside).is_err() {
-                        self.backup_suspended = true;
+                        self.save_blocked = Some(DAMAGED_NOT_KEPT);
                     }
                     self.recovered_from_backup = true;
-                    let backup = self.newest_backup();
-                    if backup.is_none() && self.backup_suspended {
-                        self.save_blocked = Some(SAVE_PAUSED);
-                    }
-                    backup
+                    self.newest_good_copy()
                 }
             },
         };
@@ -388,13 +382,15 @@ impl Store {
         self
     }
 
-    fn newest_backup(&self) -> Option<Value> {
-        let mut names: Vec<String> = self.disk.file_names(&self.backup_dir).ok()?.into_iter().filter(|n| n.ends_with(".json")).collect();
-        names.sort_unstable_by(|a, b| b.cmp(a));
-        names.iter().find_map(|name| {
-            let text = self.disk.read(&self.backup_dir.join(name)).ok()??;
-            serde_json::from_str::<Value>(&text).ok().filter(Value::is_object)
-        })
+    fn library_in(&self, file: &Path) -> Option<Value> {
+        let text = self.disk.read(file).ok()??;
+        serde_json::from_str::<Value>(&text).ok().filter(Value::is_object)
+    }
+
+    fn newest_good_copy(&self) -> Option<Value> {
+        let mut backups: Vec<String> = self.disk.file_names(&self.backup_dir).unwrap_or_default().into_iter().filter(|n| n.ends_with(".json")).collect();
+        backups.sort_unstable_by(|a, b| b.cmp(a));
+        self.library_in(&temp_path(&self.file)).or_else(|| backups.iter().find_map(|name| self.library_in(&self.backup_dir.join(name))))
     }
 
     pub fn serialize(&self) -> Value {
@@ -407,13 +403,9 @@ impl Store {
             return Err(StoreError::new("ESAVEBLOCKED", reason));
         }
         self.disk.create_dir_all(&self.dir)?;
-        let overwrites_unmoved_corrupt_file = self.backup_suspended;
         let text = serde_json::to_string_pretty(&self.serialize()).expect("the library serializes to JSON");
         self.disk.write_atomic(&self.file, &text)?;
-        self.backup_suspended = false;
-        if !overwrites_unmoved_corrupt_file {
-            self.maybe_backup();
-        }
+        self.maybe_backup();
         Ok(())
     }
 

@@ -1,0 +1,31 @@
+use std::fs;
+
+use notes_core::disk::{Disk, RealDisk, temp_path};
+
+#[test]
+fn a_save_that_cannot_replace_the_file_keeps_the_finished_temp_file() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let target = dir.path().join("notes.json");
+    fs::create_dir(&target).expect("a folder in the way");
+    RealDisk.write_atomic(&target, "the newest library").expect_err("cannot replace a folder");
+    assert_eq!(fs::read_to_string(temp_path(&target)).expect("kept"), "the newest library");
+}
+
+#[test]
+fn an_atomic_write_replaces_the_file_and_leaves_no_temp_file() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let target = dir.path().join("notes.json");
+    fs::write(&target, "old").expect("old");
+    RealDisk.write_atomic(&target, "new").expect("written");
+    assert_eq!(fs::read_to_string(&target).expect("read"), "new");
+    assert!(!temp_path(&target).exists());
+}
+
+#[test]
+fn reading_decodes_invalid_bytes_as_replacement_characters_like_node() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let file = dir.path().join("x.json");
+    fs::write(&file, [b'a', 0xff, b'b']).expect("bytes");
+    assert_eq!(RealDisk.read(&file).expect("read").as_deref(), Some("a\u{fffd}b"));
+    assert_eq!(RealDisk.read(&dir.path().join("missing")).expect("read"), None);
+}

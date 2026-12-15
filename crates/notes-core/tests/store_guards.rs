@@ -74,14 +74,18 @@ fn with_two_backups(bench: &Bench) -> String {
     kept.id.clone()
 }
 
-fn set_aside(bench: &Bench) -> Vec<String> {
+fn set_aside_bytes(bench: &Bench) -> Vec<Vec<u8>> {
     let dir = bench.dir.path();
     fs::read_dir(dir)
         .expect("dir")
         .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
         .filter(|n| n.starts_with("notes.json.corrupt-"))
-        .map(|n| fs::read_to_string(dir.join(n)).expect("copy"))
+        .map(|n| fs::read(dir.join(n)).expect("copy"))
         .collect()
+}
+
+fn set_aside(bench: &Bench) -> Vec<String> {
+    set_aside_bytes(bench).into_iter().map(|bytes| String::from_utf8(bytes).expect("text")).collect()
 }
 
 #[test]
@@ -131,6 +135,43 @@ fn a_library_from_a_newer_notes_app_is_read_but_never_saved_over() {
 }
 
 #[test]
+fn a_corrupt_file_that_cannot_be_kept_is_never_overwritten_even_with_a_backup_at_hand() {
+    let bench = Bench::new();
+    let kept = with_two_backups(&bench);
+    let file = bench.dir.path().join("notes.json");
+    fs::write(&file, r#"{"notes": [{"id": "newer edits""#).expect("truncated");
+    bench.fail_quarantine(true);
+    let mut store = bench.open();
+    assert!(store.get(&kept).is_some(), "the backup is shown");
+    assert_eq!(store.create(note("x")).expect_err("paused").code, "ESAVEBLOCKED");
+    assert!(fs::read_to_string(&file).expect("still there").contains("newer edits"), "the damaged file keeps what the backup lacks");
+}
+
+#[test]
+fn a_library_file_with_invalid_text_bytes_is_recovered_like_any_corrupt_file() {
+    let bench = Bench::new();
+    let kept = with_two_backups(&bench);
+    fs::write(bench.dir.path().join("notes.json"), [0x7b, 0xff, 0xfe, 0x22]).expect("bad bytes");
+    let store = bench.open();
+    assert_eq!(store.save_blocked, None);
+    assert!(store.load_error.is_some());
+    assert!(store.get(&kept).is_some(), "recovered from the backup");
+    assert_eq!(set_aside_bytes(&bench), [vec![0x7b, 0xff, 0xfe, 0x22]], "the damaged file is kept byte for byte");
+}
+
+#[test]
+fn a_finished_temp_file_beside_a_corrupt_library_is_the_first_place_to_recover_from() {
+    let bench = Bench::new();
+    with_two_backups(&bench);
+    let dir = bench.dir.path();
+    fs::write(dir.join("notes.json"), "{broken").expect("corrupt");
+    fs::write(dir.join("notes.json.tmp"), library_doc(json!([{ "id": "t", "title": "newest" }])).to_string()).expect("temp");
+    let store = bench.open();
+    assert_eq!(store.get("t").expect("from the temp file").title, "newest");
+    assert!(!dir.join("notes.json.tmp").exists(), "the next save replaces it");
+}
+
+#[test]
 fn settings_this_version_does_not_know_survive_a_save() {
     let bench = Bench::new();
     write_library(&bench, &json!({ "schemaVersion": 2, "settings": { "futureOption": [1, 2] } }));
@@ -166,6 +207,7 @@ fn with_home_vault(bench: &Bench) {
                 { "id": "file", "title": "On disk", "body": "text", "filePath": "C:/Vault/a.md", "vaultId": "v", "folderId": "vf" },
                 { "id": "linked", "title": "Linked", "filePath": "C:/elsewhere/b.pdf", "fileKind": "pdf" },
                 { "id": "loose", "title": "Loose" },
+                { "id": "binned", "title": "Binned", "filePath": "C:/Vault/.trash/c.md", "vaultId": "v", "trashedAt": 5 },
             ],
         }),
     );
@@ -187,6 +229,8 @@ fn anything_that_would_touch_files_on_disk_is_refused_and_changes_nothing() {
     refused(store.trash("file").expect_err("trash"));
     refused(store.destroy("file").expect_err("destroy"));
     refused(store.duplicate("file").expect_err("duplicate"));
+    refused(store.restore("binned").expect_err("restore"));
+    refused(store.empty_trash().expect_err("empty trash"));
     refused(store.rename_folder("vf", "New").expect_err("rename"));
     assert!(matches!(store.delete_folder("vf"), Ok(Some(Err(_)))), "a vault root is removed in Settings");
     assert!(store.move_folder("plain", Some("vf")).expect("move").is_err());

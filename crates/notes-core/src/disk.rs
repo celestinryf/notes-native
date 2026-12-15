@@ -1,4 +1,4 @@
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::thread::sleep;
@@ -31,6 +31,11 @@ fn replace_with(rename: impl FnMut() -> io::Result<()>, copy_over: impl FnOnce()
         }
         done => done,
     }
+}
+
+fn copy_synced(from: &Path, to: &Path) -> io::Result<()> {
+    fs::copy(from, to)?;
+    OpenOptions::new().write(true).open(to)?.sync_all()
 }
 
 fn write_synced(file: &Path, text: &str) -> io::Result<()> {
@@ -75,8 +80,8 @@ impl Disk for RealDisk {
     fn read(&self, file: &Path) -> io::Result<Option<String>> {
         let mut attempt = 0;
         loop {
-            match fs::read_to_string(file) {
-                Ok(text) => return Ok(Some(text)),
+            match fs::read(file) {
+                Ok(bytes) => return Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
                 Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
                 Err(err) if attempt + 1 >= READ_ATTEMPTS => return Err(err),
                 Err(_) => {
@@ -89,17 +94,13 @@ impl Disk for RealDisk {
 
     fn write_atomic(&self, file: &Path, text: &str) -> io::Result<()> {
         let tmp = temp_path(file);
-        let written = write_synced(&tmp, text).and_then(|()| replace_with(|| fs::rename(&tmp, file), || fs::copy(&tmp, file).map(|_| ()), || fs::remove_file(&tmp)));
-        match written {
-            Ok(()) => {
-                let _ = sync_folder_of(file);
-                Ok(())
-            }
-            Err(err) => {
-                let _ = fs::remove_file(&tmp);
-                Err(err)
-            }
+        if let Err(err) = write_synced(&tmp, text) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
         }
+        replace_with(|| fs::rename(&tmp, file), || copy_synced(&tmp, file), || fs::remove_file(&tmp))?;
+        let _ = sync_folder_of(file);
+        Ok(())
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
