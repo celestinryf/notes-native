@@ -33,15 +33,33 @@ pub trait Sortable {
     fn updated_at(&self) -> i64;
 }
 
+fn collator(locale: &Locale, strength: Option<Strength>) -> CollatorBorrowed<'static> {
+    let mut options = CollatorOptions::default();
+    options.strength = strength;
+    Collator::try_new((&supported(locale)).into(), options).or_else(|_| Collator::try_new((&en_us()).into(), options)).expect("compiled collation data covers en-US")
+}
+
+pub struct TextOrder(CollatorBorrowed<'static>);
+
+impl TextOrder {
+    pub fn new(locale: &Locale) -> Self {
+        Self(collator(locale, None))
+    }
+
+    pub fn system() -> Self {
+        Self::new(&system_locale())
+    }
+
+    pub fn compare(&self, a: &str, b: &str) -> Ordering {
+        self.0.compare(a, b)
+    }
+}
+
 pub struct TitleOrder(CollatorBorrowed<'static>);
 
 impl TitleOrder {
     pub fn new(locale: &Locale) -> Self {
-        let mut options = CollatorOptions::default();
-        options.strength = Some(Strength::Primary);
-        let collator =
-            Collator::try_new((&supported(locale)).into(), options).or_else(|_| Collator::try_new((&en_us()).into(), options)).expect("compiled collation data covers en-US");
-        Self(collator)
+        Self(collator(locale, Some(Strength::Primary)))
     }
 
     pub fn system() -> Self {

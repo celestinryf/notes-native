@@ -16,8 +16,11 @@ sys-locale.workspace = true
 jiff.workspace = true
 icu_calendar.workspace = true
 writeable.workspace = true
+serde.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 serde.workspace = true
 jiff = { workspace = true, features = ["tzdb-bundle-always"] }
 proptest.workspace = true

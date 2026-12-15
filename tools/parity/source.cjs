@@ -3,12 +3,12 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
-function notesAppSource(dir) {
+function notesAppSource(dir, reads = ['src/shared']) {
   const notesApp = dir || path.join(require('os').homedir(), 'notes-app');
   const git = (...args) => execFileSync('git', ['-C', notesApp, ...args], { encoding: 'utf8' }).trim();
-  if (git('status', '--porcelain', 'src/shared') !== '') throw new Error('notes-app has uncommitted changes in src/shared; generate from a committed state');
-  const shared = (name) => require(path.join(notesApp, 'src', 'shared', name));
-  return { commit: git('rev-parse', 'HEAD'), shared };
+  if (git('status', '--porcelain', '--', ...reads) !== '') throw new Error('notes-app has uncommitted changes in ' + reads.join(', ') + '; generate from a committed state');
+  const load = (rel) => require(path.join(notesApp, 'src', rel));
+  return { commit: git('rev-parse', 'HEAD'), shared: (name) => load(path.join('shared', name)), load };
 }
 
 function seeded(start) {

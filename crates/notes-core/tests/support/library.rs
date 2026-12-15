@@ -1,0 +1,99 @@
+use std::io;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use notes_core::disk::{Disk, RealDisk};
+use notes_core::store::Store;
+use tempfile::TempDir;
+
+pub struct Clock(Arc<AtomicI64>);
+
+impl Clock {
+    pub fn tick(&self, ms: i64) {
+        self.0.fetch_add(ms, Ordering::SeqCst);
+    }
+}
+
+#[derive(Default)]
+pub struct Faults {
+    pub writes: AtomicBool,
+    pub refused_moves: Mutex<Option<&'static str>>,
+}
+
+pub struct FaultyDisk(pub Arc<Faults>);
+
+impl Faults {
+    fn refuses(&self, to: &Path) -> bool {
+        self.refused_moves.lock().expect("faults").is_some_and(|part| to.to_string_lossy().contains(part))
+    }
+}
+
+fn refused() -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, "EPERM: locked")
+}
+
+impl Disk for FaultyDisk {
+    fn read(&self, file: &Path) -> io::Result<Option<String>> {
+        RealDisk.read(file)
+    }
+
+    fn write_atomic(&self, file: &Path, text: &str) -> io::Result<()> {
+        if self.0.writes.load(Ordering::SeqCst) { Err(refused()) } else { RealDisk.write_atomic(file, text) }
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if self.0.refuses(to) { Err(refused()) } else { RealDisk.rename(from, to) }
+    }
+
+    fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if self.0.refuses(to) { Err(refused()) } else { RealDisk.copy(from, to) }
+    }
+
+    fn remove(&self, file: &Path) -> io::Result<()> {
+        RealDisk.remove(file)
+    }
+
+    fn create_dir_all(&self, dir: &Path) -> io::Result<()> {
+        RealDisk.create_dir_all(dir)
+    }
+
+    fn file_names(&self, dir: &Path) -> io::Result<Vec<String>> {
+        RealDisk.file_names(dir)
+    }
+
+    fn may_exist(&self, path: &Path) -> bool {
+        RealDisk.may_exist(path)
+    }
+}
+
+pub struct Bench {
+    pub dir: TempDir,
+    pub clock: Clock,
+    pub faults: Arc<Faults>,
+    time: Arc<AtomicI64>,
+}
+
+impl Bench {
+    pub fn new() -> Self {
+        let time = Arc::new(AtomicI64::new(1_000_000));
+        Self { dir: tempfile::Builder::new().prefix("notes-store-").tempdir().expect("a temp dir"), clock: Clock(Arc::clone(&time)), faults: Arc::default(), time }
+    }
+
+    pub fn open(&self) -> Store {
+        let time = Arc::clone(&self.time);
+        Store::new(self.dir.path())
+            .with_clock(Arc::new(move || time.load(Ordering::SeqCst)))
+            .with_disk(Arc::new(FaultyDisk(Arc::clone(&self.faults))))
+            .with_locale(&"en-US".parse().expect("locale"))
+            .load()
+    }
+
+    pub fn fail_writes(&self, on: bool) {
+        self.faults.writes.store(on, Ordering::SeqCst);
+    }
+
+    pub fn refuse_moves_to(&self, name_part: Option<&'static str>) {
+        *self.faults.refused_moves.lock().expect("faults") = name_part;
+    }
+}
