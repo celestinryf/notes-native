@@ -1,1 +1,2 @@
 * text=auto eol=lf
+crates/notes-core/tests/fixtures/*.json -diff linguist-generated
