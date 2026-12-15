@@ -173,4 +173,18 @@ proptest! {
         prop_assert!(s.panes.as_ref().is_none_or(|p| (0.2..=0.8).contains(&p.ratio) && p.right.ids.iter().all(|id| !p.left.ids.contains(id))));
         prop_assert!(s.window.as_ref().is_none_or(|w| w.width > 100 && w.height > 100));
     }
+
+    #[test]
+    fn a_backup_name_reads_back_as_the_time_it_was_made(ms in -62_135_596_800_000_i64..253_402_300_799_999) {
+        let stamp = notes_core::files::file_stamp(ms).expect("a stamp");
+        prop_assert_eq!(notes_core::files::parse_file_stamp(&stamp), Some(ms));
+    }
+}
+
+#[test]
+fn a_name_that_is_not_a_backup_stamp_reads_as_no_time() {
+    for bad in ["", "2026-12-15T10-11-12-123", "2026-12-15T10-11-12-123Z.json", "2026-13-15T10-11-12-123Z", "é026-12-15T10-11-12-123Z", "notes"] {
+        assert_eq!(notes_core::files::parse_file_stamp(bad), None, "{bad}");
+    }
+    assert_eq!(notes_core::files::parse_file_stamp("2025-12-14T09-05-02-123Z"), Some(1_765_703_102_123));
 }

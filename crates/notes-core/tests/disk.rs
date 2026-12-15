@@ -66,3 +66,17 @@ fn every_in_place_save_keeps_its_old_file_under_its_own_name() {
     assert_eq!(names.len(), 50, "a later save never overwrites an earlier kept copy");
     assert!(names.iter().all(|p| p.to_string_lossy().starts_with("notes.json.before-")));
 }
+
+#[test]
+fn a_copy_of_a_read_only_file_lands_complete_and_writable() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let from = dir.path().join("notes.json");
+    fs::write(&from, "library").expect("file");
+    let mut read_only = fs::metadata(&from).expect("meta").permissions();
+    read_only.set_readonly(true);
+    fs::set_permissions(&from, read_only).expect("read-only");
+    let to = dir.path().join("notes.json.corrupt-1");
+    RealDisk.copy(&from, &to).expect("copied");
+    assert_eq!(fs::read_to_string(&to).expect("read"), "library");
+    assert!(!fs::metadata(&to).expect("meta").permissions().readonly(), "the copy can be replaced and pruned later");
+}

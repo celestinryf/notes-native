@@ -209,6 +209,15 @@ pub fn iso_time(ms: i64) -> Option<String> {
     Some(format!("{year}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z", in_day / 3_600_000, in_day / 60_000 % 60, in_day / 1000 % 60, in_day % 1000))
 }
 
+pub fn parse_file_stamp(stamp: &str) -> Option<i64> {
+    let b = stamp.as_bytes();
+    if b.len() != 24 || !stamp.is_ascii() || b[10] != b'T' || b[23] != b'Z' {
+        return None;
+    }
+    let iso = format!("{}:{}:{}.{}", &stamp[..13], &stamp[14..16], &stamp[17..19], &stamp[20..]);
+    iso.parse::<jiff::Timestamp>().ok().map(|t| t.as_millisecond())
+}
+
 pub fn file_stamp(ms: i64) -> Option<String> {
     iso_time(ms).map(|iso| iso.replace([':', '.'], "-"))
 }

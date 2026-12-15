@@ -1,4 +1,4 @@
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -62,15 +62,14 @@ fn overwrite_in_place(
 }
 
 fn copy_synced(from: &Path, to: &Path) -> io::Result<()> {
-    fs::copy(from, to)?;
-    OpenOptions::new().write(true).open(to)?.sync_all()?;
+    write_synced(to, &fs::read(from)?)?;
     let _ = sync_folder_of(to);
     Ok(())
 }
 
-fn write_synced(file: &Path, text: &str) -> io::Result<()> {
+fn write_synced(file: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut out = File::create(file)?;
-    out.write_all(text.as_bytes())?;
+    out.write_all(bytes)?;
     out.sync_all()
 }
 
@@ -136,7 +135,7 @@ impl Disk for RealDisk {
 
     fn write_atomic(&self, file: &Path, text: &str) -> io::Result<()> {
         let tmp = temp_path(file);
-        if let Err(err) = write_synced(&tmp, text) {
+        if let Err(err) = write_synced(&tmp, text.as_bytes()) {
             let _ = fs::remove_file(&tmp);
             return Err(err);
         }

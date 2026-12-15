@@ -209,6 +209,23 @@ fn a_leftover_temp_file_that_cannot_be_kept_aside_pauses_saving_so_it_is_never_o
     assert_eq!(fs::read_to_string(&temp).expect("kept"), "unapplied text");
 }
 
+#[test]
+fn a_new_launch_waits_out_the_backup_interval_instead_of_backing_up_at_once() {
+    let bench = Bench::new();
+    let mut store = bench.open();
+    store.create(note("first")).expect("a");
+    assert_eq!(fs::read_dir(&store.backup_dir).expect("backups").count(), 1);
+    for launch in 0..5 {
+        bench.clock.tick(60_000);
+        let mut again = bench.open();
+        again.create(note(&format!("launch {launch}"))).expect("note");
+    }
+    assert_eq!(fs::read_dir(&store.backup_dir).expect("backups").count(), 1, "five quick launches cannot rotate good backups out");
+    bench.clock.tick(10 * 60 * 1000);
+    bench.open().create(note("later")).expect("note");
+    assert_eq!(fs::read_dir(&store.backup_dir).expect("backups").count(), 2);
+}
+
 fn library_saved_at(saved_at: i64, title: &str) -> String {
     json!({ "schemaVersion": 2, "savedAt": saved_at, "notes": [{ "id": title, "title": title }] }).to_string()
 }

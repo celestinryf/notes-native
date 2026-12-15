@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::disk::{Disk, KEPT_BEFORE_INFIX, RealDisk, is_sharing_violation, temp_path};
-use crate::files::{file_stamp, safe_filename};
+use crate::files::{file_stamp, parse_file_stamp, safe_filename};
 use crate::locale::system_locale;
 use crate::model::{Folder, Live, Note, Settings, Vault, clean_folder_name, folder_from, note_from, sanitize_folder, sanitize_note, sanitize_settings, sanitize_vault};
 use crate::search::{match_excerpt, matches_query};
@@ -274,7 +274,7 @@ pub struct Store {
     disk: Arc<dyn Disk>,
     titles: TitleOrder,
     words: TextOrder,
-    last_backup_at: i64,
+    last_backup_at: Option<i64>,
 }
 
 fn folder_rank(f: &Folder) -> f64 {
@@ -298,7 +298,7 @@ impl Store {
             disk: Arc::new(RealDisk),
             titles: TitleOrder::new(&locale),
             words: TextOrder::new(&locale),
-            last_backup_at: 0,
+            last_backup_at: None,
         }
     }
 
@@ -431,9 +431,22 @@ impl Store {
         Ok(())
     }
 
+    fn newest_backup_time(&self) -> i64 {
+        let names = self.disk.file_names(&self.backup_dir).unwrap_or_default();
+        names.iter().filter_map(|n| n.strip_prefix("notes-")?.strip_suffix(".json").and_then(parse_file_stamp)).max().unwrap_or(0)
+    }
+
     fn maybe_backup(&mut self) {
         let now = self.now();
-        if !self.disk.may_exist(&self.file) || now - self.last_backup_at < BACKUP_MIN_INTERVAL_MS {
+        let last = match self.last_backup_at {
+            Some(at) => at,
+            None => {
+                let at = self.newest_backup_time();
+                self.last_backup_at = Some(at);
+                at
+            }
+        };
+        if !self.disk.may_exist(&self.file) || now - last < BACKUP_MIN_INTERVAL_MS {
             return;
         }
         let Some(stamp) = file_stamp(now) else { return };
@@ -441,7 +454,7 @@ impl Store {
         if copied.is_err() {
             return;
         }
-        self.last_backup_at = now;
+        self.last_backup_at = Some(now);
         let Ok(mut names) = self.disk.file_names(&self.backup_dir) else { return };
         names.retain(|n| n.ends_with(".json"));
         names.sort_unstable();
