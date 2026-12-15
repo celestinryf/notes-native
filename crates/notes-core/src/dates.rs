@@ -8,6 +8,7 @@ use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 
 use crate::files::is_valid_time;
+use crate::locale::{en_us, supported, system_locale};
 
 const NARROW_NO_BREAK_SPACE: char = '\u{202F}';
 
@@ -27,14 +28,6 @@ pub struct Dates {
     clock: NoCalendarFormatter<T>,
 }
 
-fn en_us() -> Locale {
-    "en-US".parse().expect("en-US is a locale")
-}
-
-pub fn system_locale() -> Locale {
-    sys_locale::get_locale().and_then(|tag| tag.parse().ok()).unwrap_or_else(en_us)
-}
-
 fn formatter<F, E>(locale: &Locale, make: impl Fn(&Locale) -> Result<F, E>) -> F {
     make(locale).or_else(|_| make(&en_us())).unwrap_or_else(|_| panic!("compiled locale data covers en-US"))
 }
@@ -50,6 +43,7 @@ fn iso_date_time(z: &ZonedDateTime) -> Option<DateTime<Iso>> {
 
 impl Dates {
     pub fn new(locale: &Locale, zone: TimeZone) -> Self {
+        let locale = &supported(locale);
         Self {
             zone,
             month_day: formatter(locale, |l| DateTimeFormatter::try_new(l.into(), MD::medium())),
@@ -86,7 +80,9 @@ impl Dates {
     }
 
     pub fn relative_time(&self, ts: i64, now: i64) -> String {
-        let Some(then) = self.zoned(ts) else { return String::new() };
+        if !is_valid_time(ts) {
+            return String::new();
+        }
         let seconds = now.saturating_sub(ts).max(0) / 1000;
         if seconds < 45 {
             return "just now".to_owned();
@@ -103,6 +99,7 @@ impl Dates {
         if days < 7 {
             return if days == 1 { "1 day ago".to_owned() } else { format!("{days} days ago") };
         }
+        let Some(then) = self.zoned(ts) else { return String::new() };
         let same_year = self.zoned(now).is_some_and(|n| n.year() == then.year());
         self.styled(if same_year { DateStyle::MonthDay } else { DateStyle::FullDate }, &then)
     }

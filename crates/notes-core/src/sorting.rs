@@ -4,7 +4,7 @@ use icu_collator::options::{CollatorOptions, Strength};
 use icu_collator::{Collator, CollatorBorrowed};
 use icu_locale_core::Locale;
 
-use crate::dates::system_locale;
+use crate::locale::{en_us, supported, system_locale};
 use crate::text::derive_title;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -39,9 +39,8 @@ impl TitleOrder {
     pub fn new(locale: &Locale) -> Self {
         let mut options = CollatorOptions::default();
         options.strength = Some(Strength::Primary);
-        let collator = Collator::try_new(locale.into(), options)
-            .or_else(|_| Collator::try_new((&"en-US".parse::<Locale>().expect("en-US is a locale")).into(), options))
-            .expect("compiled collation data covers en-US");
+        let collator =
+            Collator::try_new((&supported(locale)).into(), options).or_else(|_| Collator::try_new((&en_us()).into(), options)).expect("compiled collation data covers en-US");
         Self(collator)
     }
 

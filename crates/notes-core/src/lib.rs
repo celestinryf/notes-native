@@ -6,6 +6,7 @@ pub mod front_matter;
 pub mod github;
 pub mod js;
 pub mod links;
+pub mod locale;
 pub mod math;
 pub mod panes;
 pub mod search;

@@ -126,5 +126,5 @@ for (const mark of MARKS) {
     }
   }
 }
-const out = writeFixture('parity.json', { source, seed: 20261214, count: COUNT, cases, focused });
+const out = writeFixture('parity.json', { source, seed: 20261214, count: COUNT, cases, focused }, process.argv[3]);
 console.log('wrote ' + cases.length + ' cases from notes-app ' + source + ' to ' + out);

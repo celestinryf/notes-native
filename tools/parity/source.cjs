@@ -20,8 +20,8 @@ function seeded(start) {
 
 const wellFormed = (v) => JSON.parse(JSON.stringify(v, (_, x) => (typeof x === 'string' ? x.toWellFormed() : x)));
 
-function writeFixture(name, data) {
-  const out = path.join(__dirname, '..', '..', 'crates', 'notes-core', 'tests', 'fixtures', name);
+function writeFixture(name, data, outPath) {
+  const out = outPath || path.join(__dirname, '..', '..', 'crates', 'notes-core', 'tests', 'fixtures', name);
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.writeFileSync(out, JSON.stringify(data));
   return out;

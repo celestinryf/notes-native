@@ -618,6 +618,7 @@ dependencies = [
  "icu_collator",
  "icu_datetime",
  "icu_locale_core",
+ "icu_provider",
  "jiff",
  "proptest",
  "regex",

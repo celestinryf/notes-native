@@ -79,14 +79,30 @@ fn a_time_that_is_out_of_range_prints_nothing() {
 fn a_year_outside_the_calendar_library_prints_nothing_rather_than_a_wrong_date() {
     let far = 8_000_000_000_000_000;
     assert_eq!(la().format_date(DateStyle::FullDate, far), "", "notes-app prints a year past 250,000 here");
+    assert_eq!(la().format_when(far, far + 10_000), "", "notes-app prints \"today 06:13 AM\" here");
+    assert_eq!(la().relative_time(far, far + 30 * 86_400_000), "", "notes-app prints \"Nov 28\" here");
+}
+
+#[test]
+fn a_time_past_the_calendar_library_still_reads_as_minutes_hours_and_days_ago() {
+    let far = 8_000_000_000_000_000;
+    let dates = la();
+    assert_eq!(dates.relative_time(far, far + 10_000), "just now");
+    assert_eq!(dates.relative_time(far, far + 5 * 60_000), "5 min ago");
+    assert_eq!(dates.relative_time(far, far + 3 * 3_600_000), "3 hours ago");
+    assert_eq!(dates.relative_time(far, far + 2 * 86_400_000), "2 days ago");
+    assert_eq!(dates.relative_time(-far, -far + 10_000), "just now");
 }
 
 #[test]
 fn an_unknown_language_falls_back_to_its_parent_and_then_to_english() {
     let fallback = Dates::new(&"en-ZZ".parse().expect("locale"), TimeZone::UTC);
     assert_eq!(fallback.format_date(DateStyle::MonthDay, 1_788_278_700_000), "Sep 1");
-    let made_up = Dates::new(&"qaa".parse().expect("locale"), TimeZone::UTC);
-    assert!(!made_up.format_date(DateStyle::FullDate, 1_788_278_700_000).is_empty());
+    for unknown in ["qaa", "zz", "tlh", "xx-YY", "und"] {
+        let dates = Dates::new(&unknown.parse().expect("locale"), TimeZone::UTC);
+        assert_eq!(dates.format_date(DateStyle::FullDate, 1_788_278_700_000), "Sep 1, 2026", "{unknown} reads as en-US, as JavaScript's Intl does");
+        assert_eq!(dates.format_date(DateStyle::Clock, 1_788_278_700_000), "04:05 PM", "{unknown}");
+    }
 }
 
 #[derive(Debug, Clone)]

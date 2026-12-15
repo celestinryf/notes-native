@@ -67,5 +67,5 @@ const locales = LOCALES.map((tag) => ({
   formats: SAMPLE_DATES.map((d) => Object.fromEntries(Object.entries(STYLES).map(([name, options]) => [name, new Intl.DateTimeFormat(tag, { ...options, timeZone: 'UTC' }).format(d)]))),
 }));
 
-const out = writeFixture('dates.json', { source, node: process.versions.node, icu: process.versions.icu, cldr: process.versions.cldr, locale, when, sorts, sampleDates: SAMPLE_DATES.map((d) => d.getTime()), locales });
+const out = writeFixture('dates.json', { source, node: process.versions.node, icu: process.versions.icu, cldr: process.versions.cldr, locale, when, sorts, sampleDates: SAMPLE_DATES.map((d) => d.getTime()), locales }, process.argv[3]);
 console.log('wrote ' + when.length + ' times, ' + sorts.length + ' sorts and ' + locales.length + ' locales from notes-app ' + source + ' to ' + out);
