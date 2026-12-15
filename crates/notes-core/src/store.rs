@@ -8,7 +8,7 @@ use icu_locale_core::Locale;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use crate::disk::{Disk, RealDisk, is_sharing_violation, temp_path};
+use crate::disk::{Disk, RealDisk, is_sharing_violation, kept_before_path, temp_path};
 use crate::files::{file_stamp, safe_filename};
 use crate::locale::system_locale;
 use crate::model::{Folder, Live, Note, Settings, Vault, clean_folder_name, folder_from, note_from, sanitize_folder, sanitize_note, sanitize_settings, sanitize_vault};
@@ -347,11 +347,11 @@ impl Store {
                         self.save_blocked = Some(DAMAGED_NOT_KEPT);
                     }
                     self.recovered_from_backup = true;
-                    self.newest_backup()
+                    self.newest_good_copy()
                 }
             },
         };
-        if self.save_blocked.is_none() && self.disk.exists(&self.journal_file) {
+        if self.save_blocked.is_none() && self.disk.may_exist(&self.journal_file) {
             self.save_blocked = Some(JOURNAL_PENDING);
         }
         let now = self.now();
@@ -397,8 +397,21 @@ impl Store {
 
     fn keep_unsaved_temp_file(&self) {
         let temp = temp_path(&self.file);
-        if self.disk.exists(&temp) {
-            let _ = self.disk.copy(&temp, &PathBuf::from(format!("{}.unsaved-{}", self.file.display(), self.now())));
+        if self.disk.may_exist(&temp) {
+            let _ = self.disk.rename(&temp, &PathBuf::from(format!("{}.unsaved-{}", self.file.display(), self.now())));
+        }
+    }
+
+    fn saved_at(doc: &Value) -> f64 {
+        doc.get("savedAt").and_then(finite).unwrap_or(f64::NEG_INFINITY)
+    }
+
+    fn newest_good_copy(&self) -> Option<Value> {
+        let kept_before = self.library_in(&kept_before_path(&self.file));
+        let backup = self.newest_backup();
+        match (kept_before, backup) {
+            (Some(before), Some(backup)) => Some(if Self::saved_at(&before) > Self::saved_at(&backup) { before } else { backup }),
+            (before, backup) => before.or(backup),
         }
     }
 
@@ -420,7 +433,7 @@ impl Store {
 
     fn maybe_backup(&mut self) {
         let now = self.now();
-        if !self.disk.exists(&self.file) || now - self.last_backup_at < BACKUP_MIN_INTERVAL_MS {
+        if !self.disk.may_exist(&self.file) || now - self.last_backup_at < BACKUP_MIN_INTERVAL_MS {
             return;
         }
         let Some(stamp) = file_stamp(now) else { return };

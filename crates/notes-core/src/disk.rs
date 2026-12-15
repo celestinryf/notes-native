@@ -12,7 +12,7 @@ pub trait Disk: Send + Sync {
     fn remove(&self, file: &Path) -> io::Result<()>;
     fn create_dir_all(&self, dir: &Path) -> io::Result<()>;
     fn file_names(&self, dir: &Path) -> io::Result<Vec<String>>;
-    fn exists(&self, path: &Path) -> bool;
+    fn may_exist(&self, path: &Path) -> bool;
 }
 
 const BUSY_RETRIES: u64 = 4;
@@ -43,9 +43,30 @@ fn replace_with(rename: impl FnMut() -> io::Result<()>, copy_over: impl FnOnce()
     }
 }
 
+fn overwrite_in_place(
+    keep_old: impl FnOnce() -> io::Result<()>,
+    copy_new: impl FnOnce() -> io::Result<()>,
+    restore_old: impl FnOnce() -> io::Result<()>,
+    forget_old: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    keep_old()?;
+    if let Err(err) = copy_new() {
+        if restore_old().is_ok() {
+            let _ = forget_old();
+        }
+        return Err(err);
+    }
+    let _ = forget_old();
+    Ok(())
+}
+
 fn copy_synced(from: &Path, to: &Path) -> io::Result<()> {
     fs::copy(from, to)?;
-    OpenOptions::new().write(true).open(to)?.sync_all()
+    if let Ok(copy) = OpenOptions::new().write(true).open(to) {
+        let _ = copy.sync_all();
+    }
+    let _ = sync_folder_of(to);
+    Ok(())
 }
 
 fn write_synced(file: &Path, text: &str) -> io::Result<()> {
@@ -77,10 +98,18 @@ fn retry_while_busy<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     }
 }
 
-pub fn temp_path(file: &Path) -> PathBuf {
+fn with_suffix(file: &Path, suffix: &str) -> PathBuf {
     let mut name = file.as_os_str().to_owned();
-    name.push(".tmp");
+    name.push(suffix);
     PathBuf::from(name)
+}
+
+pub fn temp_path(file: &Path) -> PathBuf {
+    with_suffix(file, ".tmp")
+}
+
+pub fn kept_before_path(file: &Path) -> PathBuf {
+    with_suffix(file, ".before")
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -108,7 +137,9 @@ impl Disk for RealDisk {
             let _ = fs::remove_file(&tmp);
             return Err(err);
         }
-        replace_with(|| fs::rename(&tmp, file), || copy_synced(&tmp, file), || fs::remove_file(&tmp))?;
+        let before = kept_before_path(file);
+        let in_place = || overwrite_in_place(|| copy_synced(file, &before), || copy_synced(&tmp, file), || copy_synced(&before, file), || fs::remove_file(&before));
+        replace_with(|| fs::rename(&tmp, file), in_place, || fs::remove_file(&tmp))?;
         let _ = sync_folder_of(file);
         Ok(())
     }
@@ -118,7 +149,7 @@ impl Disk for RealDisk {
     }
 
     fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
-        fs::copy(from, to).map(|_| ())
+        copy_synced(from, to)
     }
 
     fn remove(&self, file: &Path) -> io::Result<()> {
@@ -133,17 +164,17 @@ impl Disk for RealDisk {
         fs::read_dir(dir)?.map(|entry| entry.map(|e| e.file_name().to_string_lossy().into_owned())).collect()
     }
 
-    fn exists(&self, path: &Path) -> bool {
-        path.exists()
+    fn may_exist(&self, path: &Path) -> bool {
+        path.try_exists().unwrap_or(true)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::io::{self, ErrorKind};
 
-    use super::replace_with;
+    use super::{overwrite_in_place, replace_with};
 
     fn busy() -> io::Result<()> {
         Err(io::Error::new(ErrorKind::PermissionDenied, "locked"))
@@ -178,6 +209,45 @@ mod tests {
         );
         assert!(saved.is_ok());
         assert!(copied.get());
+    }
+
+    fn steps() -> RefCell<Vec<&'static str>> {
+        RefCell::new(Vec::new())
+    }
+
+    fn step<'a>(log: &'a RefCell<Vec<&'static str>>, name: &'static str, ok: bool) -> impl FnOnce() -> io::Result<()> + 'a {
+        move || {
+            log.borrow_mut().push(name);
+            if ok { Ok(()) } else { Err(io::Error::other(name)) }
+        }
+    }
+
+    #[test]
+    fn an_in_place_save_keeps_the_old_file_first_and_forgets_it_once_the_new_one_lands() {
+        let log = steps();
+        overwrite_in_place(step(&log, "keep", true), step(&log, "copy", true), step(&log, "restore", true), step(&log, "forget", true)).expect("saved");
+        assert_eq!(*log.borrow(), ["keep", "copy", "forget"]);
+    }
+
+    #[test]
+    fn an_in_place_save_that_cannot_keep_the_old_file_never_touches_it() {
+        let log = steps();
+        overwrite_in_place(step(&log, "keep", false), step(&log, "copy", true), step(&log, "restore", true), step(&log, "forget", true)).expect_err("not saved");
+        assert_eq!(*log.borrow(), ["keep"]);
+    }
+
+    #[test]
+    fn an_in_place_save_that_fails_puts_the_old_file_back_and_then_forgets_the_copy() {
+        let log = steps();
+        overwrite_in_place(step(&log, "keep", true), step(&log, "copy", false), step(&log, "restore", true), step(&log, "forget", true)).expect_err("not saved");
+        assert_eq!(*log.borrow(), ["keep", "copy", "restore", "forget"]);
+    }
+
+    #[test]
+    fn an_in_place_save_whose_restore_fails_leaves_the_old_copy_for_recovery() {
+        let log = steps();
+        overwrite_in_place(step(&log, "keep", true), step(&log, "copy", false), step(&log, "restore", false), step(&log, "forget", true)).expect_err("not saved");
+        assert_eq!(*log.borrow(), ["keep", "copy", "restore"]);
     }
 
     #[test]

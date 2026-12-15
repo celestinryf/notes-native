@@ -179,6 +179,47 @@ fn a_temp_file_left_by_a_failed_save_is_kept_aside_but_never_applied() {
     assert_eq!(copies, [unsaved], "its text is kept beside the library for a person to look at");
 }
 
+fn names_starting(bench: &Bench, prefix: &str) -> usize {
+    fs::read_dir(bench.dir.path()).expect("dir").filter(|e| e.as_ref().expect("entry").file_name().to_string_lossy().starts_with(prefix)).count()
+}
+
+#[test]
+fn a_leftover_temp_file_is_moved_aside_once_not_copied_on_every_launch() {
+    let bench = Bench::new();
+    write_library(&bench, &json!({ "schemaVersion": 3, "notes": [] }));
+    fs::write(bench.dir.path().join("notes.json.tmp"), "{}").expect("temp");
+    for _ in 0..3 {
+        let store = bench.open();
+        assert!(store.save_blocked.is_some(), "saving stays paused, so no save would clear it");
+        bench.clock.tick(1);
+    }
+    assert_eq!(names_starting(&bench, "notes.json.unsaved-"), 1);
+    assert!(!bench.dir.path().join("notes.json.tmp").exists());
+}
+
+fn library_saved_at(saved_at: i64, title: &str) -> String {
+    json!({ "schemaVersion": 2, "savedAt": saved_at, "notes": [{ "id": title, "title": title }] }).to_string()
+}
+
+#[test]
+fn recovery_takes_the_newest_good_copy_whether_a_backup_or_the_file_kept_before_an_in_place_save() {
+    let bench = Bench::new();
+    let dir = bench.dir.path();
+    fs::create_dir_all(dir.join("backups")).expect("backups");
+    fs::write(dir.join("backups").join("notes-2026-01-01T00-00-00-000Z.json"), library_saved_at(100, "backup")).expect("backup");
+    fs::write(dir.join("notes.json.before"), library_saved_at(200, "before")).expect("before");
+    fs::write(dir.join("notes.json"), "{broken").expect("corrupt");
+    assert!(bench.open().get("before").is_some(), "the newer pre-image wins");
+
+    let stale = Bench::new();
+    let dir = stale.dir.path();
+    fs::create_dir_all(dir.join("backups")).expect("backups");
+    fs::write(dir.join("backups").join("notes-2026-01-01T00-00-00-000Z.json"), library_saved_at(300, "backup")).expect("backup");
+    fs::write(dir.join("notes.json.before"), library_saved_at(200, "before")).expect("before");
+    fs::write(dir.join("notes.json"), "{broken").expect("corrupt");
+    assert!(stale.open().get("backup").is_some(), "a stale pre-image loses to a newer backup");
+}
+
 #[test]
 fn settings_this_version_does_not_know_survive_a_save() {
     let bench = Bench::new();

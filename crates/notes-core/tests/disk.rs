@@ -39,3 +39,22 @@ fn a_windows_sharing_or_lock_violation_reads_as_a_busy_file() {
     }
     assert_eq!(StoreError::from(std::io::Error::from_raw_os_error(5)).code, "EPERM");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_path_whose_existence_cannot_be_checked_may_exist() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let file = dir.path().join("plain");
+    fs::write(&file, "x").expect("file");
+    assert!(RealDisk.may_exist(&file.join("child")), "a stat error is not proof the file is missing");
+    assert!(!RealDisk.may_exist(&dir.path().join("missing")));
+}
+
+#[test]
+fn every_copy_lands_complete() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let from = dir.path().join("a");
+    fs::write(&from, "library").expect("file");
+    RealDisk.copy(&from, &dir.path().join("b")).expect("copied");
+    assert_eq!(fs::read_to_string(dir.path().join("b")).expect("read"), "library");
+}
