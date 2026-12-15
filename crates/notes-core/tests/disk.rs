@@ -58,3 +58,11 @@ fn every_copy_lands_complete() {
     RealDisk.copy(&from, &dir.path().join("b")).expect("copied");
     assert_eq!(fs::read_to_string(dir.path().join("b")).expect("read"), "library");
 }
+
+#[test]
+fn every_in_place_save_keeps_its_old_file_under_its_own_name() {
+    let file = std::path::Path::new("notes.json");
+    let names: std::collections::HashSet<_> = (0..50).map(|_| notes_core::disk::kept_before_path(file)).collect();
+    assert_eq!(names.len(), 50, "a later save never overwrites an earlier kept copy");
+    assert!(names.iter().all(|p| p.to_string_lossy().starts_with("notes.json.before-")));
+}

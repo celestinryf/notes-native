@@ -58,7 +58,7 @@ fn an_old_file_is_upgraded_on_load_unless_it_has_file_notes_whose_tags_must_move
 fn a_corrupt_file_that_cannot_be_moved_aside_and_has_no_backup_pauses_saving() {
     let bench = Bench::new();
     fs::write(bench.dir.path().join("notes.json"), "{broken").expect("corrupt");
-    bench.fail_quarantine(true);
+    bench.refuse_moves_to(Some(".corrupt-"));
     let mut store = bench.open();
     assert!(store.load_error.is_some());
     assert!(store.library.notes.is_empty());
@@ -140,7 +140,7 @@ fn a_corrupt_file_that_cannot_be_kept_is_never_overwritten_even_with_a_backup_at
     let kept = with_two_backups(&bench);
     let file = bench.dir.path().join("notes.json");
     fs::write(&file, r#"{"notes": [{"id": "newer edits""#).expect("truncated");
-    bench.fail_quarantine(true);
+    bench.refuse_moves_to(Some(".corrupt-"));
     let mut store = bench.open();
     assert!(store.get(&kept).is_some(), "the backup is shown");
     assert_eq!(store.create(note("x")).expect_err("paused").code, "ESAVEBLOCKED");
@@ -197,6 +197,18 @@ fn a_leftover_temp_file_is_moved_aside_once_not_copied_on_every_launch() {
     assert!(!bench.dir.path().join("notes.json.tmp").exists());
 }
 
+#[test]
+fn a_leftover_temp_file_that_cannot_be_kept_aside_pauses_saving_so_it_is_never_overwritten() {
+    let bench = Bench::new();
+    write_library(&bench, &library_doc(json!([])));
+    let temp = bench.dir.path().join("notes.json.tmp");
+    fs::write(&temp, "unapplied text").expect("temp");
+    bench.refuse_moves_to(Some(".unsaved-"));
+    let mut store = bench.open();
+    assert_eq!(store.create(note("x")).expect_err("paused").code, "ESAVEBLOCKED");
+    assert_eq!(fs::read_to_string(&temp).expect("kept"), "unapplied text");
+}
+
 fn library_saved_at(saved_at: i64, title: &str) -> String {
     json!({ "schemaVersion": 2, "savedAt": saved_at, "notes": [{ "id": title, "title": title }] }).to_string()
 }
@@ -207,15 +219,17 @@ fn recovery_takes_the_newest_good_copy_whether_a_backup_or_the_file_kept_before_
     let dir = bench.dir.path();
     fs::create_dir_all(dir.join("backups")).expect("backups");
     fs::write(dir.join("backups").join("notes-2026-01-01T00-00-00-000Z.json"), library_saved_at(100, "backup")).expect("backup");
-    fs::write(dir.join("notes.json.before"), library_saved_at(200, "before")).expect("before");
+    fs::write(dir.join("notes.json.before-1"), library_saved_at(200, "before")).expect("before");
+    fs::write(dir.join("notes.json.before-2"), library_saved_at(150, "older before")).expect("older before");
+    fs::write(dir.join("notes.json.before-3"), "{damaged").expect("damaged before");
     fs::write(dir.join("notes.json"), "{broken").expect("corrupt");
-    assert!(bench.open().get("before").is_some(), "the newer pre-image wins");
+    assert!(bench.open().get("before").is_some(), "the newest good pre-image wins");
 
     let stale = Bench::new();
     let dir = stale.dir.path();
     fs::create_dir_all(dir.join("backups")).expect("backups");
     fs::write(dir.join("backups").join("notes-2026-01-01T00-00-00-000Z.json"), library_saved_at(300, "backup")).expect("backup");
-    fs::write(dir.join("notes.json.before"), library_saved_at(200, "before")).expect("before");
+    fs::write(dir.join("notes.json.before-1"), library_saved_at(200, "before")).expect("before");
     fs::write(dir.join("notes.json"), "{broken").expect("corrupt");
     assert!(stale.open().get("backup").is_some(), "a stale pre-image loses to a newer backup");
 }

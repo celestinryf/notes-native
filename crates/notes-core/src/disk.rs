@@ -1,8 +1,9 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub trait Disk: Send + Sync {
     fn read(&self, file: &Path) -> io::Result<Option<String>>;
@@ -62,9 +63,7 @@ fn overwrite_in_place(
 
 fn copy_synced(from: &Path, to: &Path) -> io::Result<()> {
     fs::copy(from, to)?;
-    if let Ok(copy) = OpenOptions::new().write(true).open(to) {
-        let _ = copy.sync_all();
-    }
+    OpenOptions::new().write(true).open(to)?.sync_all()?;
     let _ = sync_folder_of(to);
     Ok(())
 }
@@ -108,8 +107,12 @@ pub fn temp_path(file: &Path) -> PathBuf {
     with_suffix(file, ".tmp")
 }
 
+pub const KEPT_BEFORE_INFIX: &str = ".before-";
+
 pub fn kept_before_path(file: &Path) -> PathBuf {
-    with_suffix(file, ".before")
+    static SAVES: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    with_suffix(file, &format!("{KEPT_BEFORE_INFIX}{nanos}-{}", SAVES.fetch_add(1, Ordering::Relaxed)))
 }
 
 #[derive(Debug, Default, Clone, Copy)]

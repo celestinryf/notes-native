@@ -225,13 +225,13 @@ fn a_corrupt_file_that_cannot_be_moved_aside_is_never_backed_up_and_prunes_nothi
     let good = backups(&store);
     assert_eq!(good.len(), 2);
     fs::write(&store.file, "{broken").expect("corrupt");
-    bench.fail_quarantine(true);
+    bench.refuse_moves_to(Some(".corrupt-"));
     for launch in 0..3 {
         let s = bench.open();
         assert!(s.get(&a.id).is_some(), "recovered from the good backup on launch {launch}");
         fs::write(&store.file, "{broken").expect("corrupt");
     }
-    bench.fail_quarantine(false);
+    bench.refuse_moves_to(None);
     let after = backups(&store);
     assert_eq!(after, good, "no corrupt copy added, no good backup pruned");
     for name in &after {

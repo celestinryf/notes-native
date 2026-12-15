@@ -8,7 +8,7 @@ use icu_locale_core::Locale;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use crate::disk::{Disk, RealDisk, is_sharing_violation, kept_before_path, temp_path};
+use crate::disk::{Disk, KEPT_BEFORE_INFIX, RealDisk, is_sharing_violation, temp_path};
 use crate::files::{file_stamp, safe_filename};
 use crate::locale::system_locale;
 use crate::model::{Folder, Live, Note, Settings, Vault, clean_folder_name, folder_from, note_from, sanitize_folder, sanitize_note, sanitize_settings, sanitize_vault};
@@ -74,6 +74,8 @@ const SAVE_PAUSED: &str =
 const JOURNAL_PENDING: &str = "Your notes have changes Notes has not folded into notes.json yet. Saving is paused here so none are lost; open Notes once, then try again.";
 const NEWER_FILE: &str = "This notes file was saved by a newer Notes. Saving is paused here so nothing it keeps is lost; update this app to edit it.";
 const DAMAGED_NOT_KEPT: &str = "Your notes file is damaged and Notes could not keep a copy of it, so it shows your newest backup and pauses saving to keep the damaged file. Restart Notes once nothing else has the file open.";
+const UNSAVED_NOT_KEPT: &str =
+    "Notes found text from a save that failed last time and could not move it aside, so saving is paused to keep it. Restart Notes once nothing else has notes.json.tmp open.";
 const NOT_A_LIBRARY: &str = "notes.json does not hold a notes library.";
 const OLD_FILE_NOTES: &str = "This notes file is from an older Notes that kept file notes' tags outside their files. Saving is paused here; open Notes once to update it.";
 
@@ -330,7 +332,9 @@ impl Store {
         if let Err(err) = self.disk.create_dir_all(&self.dir) {
             self.load_error = Some(err.to_string());
         }
-        self.keep_unsaved_temp_file();
+        if !self.keep_unsaved_temp_file() {
+            self.save_blocked = Some(UNSAVED_NOT_KEPT);
+        }
         let raw = match self.disk.read(&self.file) {
             Err(err) => {
                 self.load_error = Some(err.to_string());
@@ -389,17 +393,13 @@ impl Store {
         serde_json::from_str::<Value>(&text).ok().filter(Value::is_object)
     }
 
-    fn newest_backup(&self) -> Option<Value> {
-        let mut backups: Vec<String> = self.disk.file_names(&self.backup_dir).unwrap_or_default().into_iter().filter(|n| n.ends_with(".json")).collect();
-        backups.sort_unstable_by(|a, b| b.cmp(a));
-        backups.iter().find_map(|name| self.library_in(&self.backup_dir.join(name)))
-    }
-
-    fn keep_unsaved_temp_file(&self) {
+    fn keep_unsaved_temp_file(&self) -> bool {
         let temp = temp_path(&self.file);
-        if self.disk.may_exist(&temp) {
-            let _ = self.disk.rename(&temp, &PathBuf::from(format!("{}.unsaved-{}", self.file.display(), self.now())));
+        if !self.disk.may_exist(&temp) {
+            return true;
         }
+        let aside = PathBuf::from(format!("{}.unsaved-{}", self.file.display(), self.now()));
+        self.disk.rename(&temp, &aside).is_ok() || self.disk.copy(&temp, &aside).is_ok_and(|()| self.disk.remove(&temp).is_ok())
     }
 
     fn saved_at(doc: &Value) -> f64 {
@@ -407,12 +407,12 @@ impl Store {
     }
 
     fn newest_good_copy(&self) -> Option<Value> {
-        let kept_before = self.library_in(&kept_before_path(&self.file));
-        let backup = self.newest_backup();
-        match (kept_before, backup) {
-            (Some(before), Some(backup)) => Some(if Self::saved_at(&before) > Self::saved_at(&backup) { before } else { backup }),
-            (before, backup) => before.or(backup),
-        }
+        let mut backups: Vec<PathBuf> =
+            self.disk.file_names(&self.backup_dir).unwrap_or_default().into_iter().filter(|n| n.ends_with(".json")).map(|n| self.backup_dir.join(n)).collect();
+        backups.sort_unstable();
+        let kept_prefix = format!("{LIBRARY_FILE}{KEPT_BEFORE_INFIX}");
+        let kept = self.disk.file_names(&self.dir).unwrap_or_default().into_iter().filter(|n| n.starts_with(&kept_prefix)).map(|n| self.dir.join(n));
+        backups.into_iter().chain(kept).filter_map(|path| self.library_in(&path)).max_by(|a, b| Self::saved_at(a).total_cmp(&Self::saved_at(b)))
     }
 
     pub fn serialize(&self) -> Value {

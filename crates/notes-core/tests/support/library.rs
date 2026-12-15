@@ -1,7 +1,7 @@
 use std::io;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use notes_core::disk::{Disk, RealDisk};
 use notes_core::store::Store;
@@ -18,10 +18,16 @@ impl Clock {
 #[derive(Default)]
 pub struct Faults {
     pub writes: AtomicBool,
-    pub quarantine: AtomicBool,
+    pub refused_moves: Mutex<Option<&'static str>>,
 }
 
 pub struct FaultyDisk(pub Arc<Faults>);
+
+impl Faults {
+    fn refuses(&self, to: &Path) -> bool {
+        self.refused_moves.lock().expect("faults").is_some_and(|part| to.to_string_lossy().contains(part))
+    }
+}
 
 fn refused() -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, "EPERM: locked")
@@ -37,11 +43,11 @@ impl Disk for FaultyDisk {
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        if self.0.quarantine.load(Ordering::SeqCst) && to.to_string_lossy().contains(".corrupt-") { Err(refused()) } else { RealDisk.rename(from, to) }
+        if self.0.refuses(to) { Err(refused()) } else { RealDisk.rename(from, to) }
     }
 
     fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
-        if self.0.quarantine.load(Ordering::SeqCst) && to.to_string_lossy().contains(".corrupt-") { Err(refused()) } else { RealDisk.copy(from, to) }
+        if self.0.refuses(to) { Err(refused()) } else { RealDisk.copy(from, to) }
     }
 
     fn remove(&self, file: &Path) -> io::Result<()> {
@@ -87,7 +93,7 @@ impl Bench {
         self.faults.writes.store(on, Ordering::SeqCst);
     }
 
-    pub fn fail_quarantine(&self, on: bool) {
-        self.faults.quarantine.store(on, Ordering::SeqCst);
+    pub fn refuse_moves_to(&self, name_part: Option<&'static str>) {
+        *self.faults.refused_moves.lock().expect("faults") = name_part;
     }
 }
