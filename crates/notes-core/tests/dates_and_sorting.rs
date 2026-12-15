@@ -84,6 +84,22 @@ fn a_year_outside_the_calendar_library_prints_nothing_rather_than_a_wrong_date()
 }
 
 #[test]
+fn a_year_before_1000_prints_without_an_era_as_javascript_does() {
+    let cases = [
+        ("en-US", [(-1, "Jun 1, 2"), (0, "Jun 1, 1"), (1, "Jun 1, 1"), (77, "Jun 1, 77"), (999, "Jun 1, 999"), (1000, "Jun 1, 1000")]),
+        ("fr-FR", [(-1, "1 juin 2"), (0, "1 juin 1"), (1, "1 juin 1"), (77, "1 juin 77"), (999, "1 juin 999"), (1000, "1 juin 1000")]),
+        ("zh-CN", [(-1, "2年6月1日"), (0, "1年6月1日"), (1, "1年6月1日"), (77, "77年6月1日"), (999, "999年6月1日"), (1000, "1000年6月1日")]),
+    ];
+    for (tag, years) in cases {
+        let dates = Dates::new(&tag.parse().expect("locale"), TimeZone::UTC);
+        for (year, want) in years {
+            let ms = date(year, 6, 1).at(0, 0, 0, 0).to_zoned_datetime(TimeZone::UTC).expect("a time").timestamp().as_millisecond();
+            assert_eq!(dates.format_date(DateStyle::FullDate, ms), want, "{tag} year {year}");
+        }
+    }
+}
+
+#[test]
 fn a_time_past_the_calendar_library_still_reads_as_minutes_hours_and_days_ago() {
     let far = 8_000_000_000_000_000;
     let dates = la();

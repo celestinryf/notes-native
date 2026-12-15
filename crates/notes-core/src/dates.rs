@@ -1,11 +1,15 @@
+use std::fmt;
+
 use icu_calendar::Iso;
 use icu_datetime::fieldsets::{MD, MDE, T, YMD};
 use icu_datetime::input::{Date, DateTime, Time};
 use icu_datetime::options::{Alignment, YearStyle};
+use icu_datetime::parts::ERA;
 use icu_datetime::{DateTimeFormatter, NoCalendarFormatter};
 use icu_locale_core::Locale;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
+use writeable::{Part, PartsWrite, Writeable};
 
 use crate::files::is_valid_time;
 use crate::locale::{en_us, supported, system_locale};
@@ -30,6 +34,51 @@ pub struct Dates {
 
 fn formatter<F, E>(locale: &Locale, make: impl Fn(&Locale) -> Result<F, E>) -> F {
     make(locale).or_else(|_| make(&en_us())).unwrap_or_else(|_| panic!("compiled locale data covers en-US"))
+}
+
+#[derive(Default)]
+struct WithoutEra {
+    text: String,
+    era_at: Option<usize>,
+    in_era: bool,
+}
+
+impl fmt::Write for WithoutEra {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        if !self.in_era {
+            self.text.push_str(s);
+        }
+        Ok(())
+    }
+}
+
+impl PartsWrite for WithoutEra {
+    type SubPartsWrite = Self;
+
+    fn with_part(&mut self, part: Part, mut f: impl FnMut(&mut Self) -> fmt::Result) -> fmt::Result {
+        if part != ERA || self.in_era {
+            return f(self);
+        }
+        self.era_at = Some(self.text.len());
+        self.in_era = true;
+        let written = f(self);
+        self.in_era = false;
+        written
+    }
+}
+
+impl WithoutEra {
+    fn of(formatted: &impl Writeable) -> String {
+        let mut sink = Self::default();
+        let Ok(()) = formatted.write_to_parts(&mut sink) else { return String::new() };
+        let Some(at) = sink.era_at else { return sink.text };
+        let (before, after) = sink.text.split_at(at);
+        match (before.chars().next_back(), after.chars().next()) {
+            (Some(c), _) if c.is_whitespace() => format!("{}{after}", &before[..before.len() - c.len_utf8()]),
+            (_, Some(c)) if c.is_whitespace() => format!("{before}{}", &after[c.len_utf8()..]),
+            _ => sink.text,
+        }
+    }
 }
 
 fn iso_time(z: &ZonedDateTime) -> Option<Time> {
@@ -67,10 +116,10 @@ impl Dates {
     fn styled(&self, style: DateStyle, z: &ZonedDateTime) -> String {
         let Some(dt) = iso_date_time(z) else { return String::new() };
         let text = match style {
-            DateStyle::MonthDay => self.month_day.format(&dt).to_string(),
-            DateStyle::FullDate => self.full_date.format(&dt).to_string(),
-            DateStyle::WeekdayMonthDay => self.weekday_month_day.format(&dt).to_string(),
-            DateStyle::Clock => self.clock.format(&dt.time).to_string(),
+            DateStyle::MonthDay => WithoutEra::of(&self.month_day.format(&dt)),
+            DateStyle::FullDate => WithoutEra::of(&self.full_date.format(&dt)),
+            DateStyle::WeekdayMonthDay => WithoutEra::of(&self.weekday_month_day.format(&dt)),
+            DateStyle::Clock => WithoutEra::of(&self.clock.format(&dt.time)),
         };
         text.replace(NARROW_NO_BREAK_SPACE, " ")
     }

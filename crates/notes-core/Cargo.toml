@@ -15,6 +15,7 @@ icu_provider.workspace = true
 sys-locale.workspace = true
 jiff.workspace = true
 icu_calendar.workspace = true
+writeable.workspace = true
 
 [dev-dependencies]
 serde.workspace = true
