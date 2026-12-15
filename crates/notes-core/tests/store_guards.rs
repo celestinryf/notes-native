@@ -1,0 +1,291 @@
+use std::fs;
+
+use notes_core::store::{Counts, ListOpts, NoteInput, NotePatch, Store};
+use proptest::prelude::*;
+use proptest::test_runner::{Config, RngSeed};
+use serde_json::{Value, json};
+
+#[path = "support/library.rs"]
+mod library;
+use library::Bench;
+
+fn note(title: &str) -> NoteInput {
+    NoteInput { title: Some(title.to_owned()), ..NoteInput::default() }
+}
+
+fn write_library(bench: &Bench, doc: &Value) {
+    fs::write(bench.dir.path().join("notes.json"), doc.to_string()).expect("write notes.json");
+}
+
+fn saved(store: &Store) -> Value {
+    serde_json::from_str(&fs::read_to_string(&store.file).expect("notes.json")).expect("json")
+}
+
+fn library_doc(notes: Value) -> Value {
+    json!({ "schemaVersion": 2, "notes": notes, "folders": [], "settings": {} })
+}
+
+#[test]
+fn a_pending_journal_pauses_saving_but_the_notes_still_load() {
+    let bench = Bench::new();
+    write_library(&bench, &library_doc(json!([{ "id": "n", "title": "kept" }])));
+    fs::write(bench.dir.path().join("notes.journal"), "{\"journalId\":\"j\"}\n{\"op\":\"x\"}\n").expect("journal");
+    let mut store = bench.open();
+    assert_eq!(store.get("n").expect("n").title, "kept");
+    let refused = store.create(note("new")).expect_err("saving is paused");
+    assert_eq!(refused.code, "ESAVEBLOCKED");
+    assert!(refused.message.contains("open Notes once"), "{refused}");
+    assert_eq!(store.library.notes.len(), 1);
+}
+
+#[test]
+fn an_old_file_is_upgraded_on_load_unless_it_has_file_notes_whose_tags_must_move_first() {
+    let bench = Bench::new();
+    write_library(&bench, &json!({ "notes": [{ "id": "n", "title": "plain" }] }));
+    let store = bench.open();
+    assert_eq!(store.save_blocked, None);
+    assert_eq!(saved(&store)["schemaVersion"], json!(2), "upgraded and written back");
+
+    let old = Bench::new();
+    write_library(&old, &json!({ "notes": [{ "id": "f", "title": "file", "filePath": "C:/v/a.md", "vaultId": "v" }], "vaults": [{ "id": "v", "path": "C:/v" }] }));
+    let mut store = old.open();
+    assert!(store.save_blocked.is_some());
+    assert_eq!(store.save().expect_err("paused").code, "ESAVEBLOCKED");
+    assert!(saved(&store).get("schemaVersion").is_none(), "the old file is left as it was");
+}
+
+#[test]
+fn a_corrupt_file_that_cannot_be_moved_aside_and_has_no_backup_pauses_saving() {
+    let bench = Bench::new();
+    fs::write(bench.dir.path().join("notes.json"), "{broken").expect("corrupt");
+    bench.fail_quarantine(true);
+    let mut store = bench.open();
+    assert!(store.load_error.is_some());
+    assert!(store.library.notes.is_empty());
+    assert_eq!(store.create(note("x")).expect_err("paused").code, "ESAVEBLOCKED");
+    assert_eq!(fs::read_to_string(&store.file).expect("still there"), "{broken", "the unreadable file is never overwritten");
+}
+
+#[test]
+fn settings_this_version_does_not_know_survive_a_save() {
+    let bench = Bench::new();
+    write_library(&bench, &json!({ "schemaVersion": 2, "settings": { "futureOption": [1, 2] } }));
+    let mut store = bench.open();
+    store.set_settings(&json!({ "theme": "dark" })).expect("set");
+    assert_eq!(saved(&store)["settings"]["futureOption"], json!([1, 2]));
+    assert_eq!(bench.open().settings().extra.get("futureOption"), Some(&json!([1, 2])));
+}
+
+#[test]
+fn the_saved_file_has_the_notes_app_shape_and_no_journal() {
+    let bench = Bench::new();
+    let mut store = bench.open();
+    store.create(note("a")).expect("a");
+    let doc = saved(&store);
+    let keys: Vec<&str> = doc.as_object().expect("object").keys().map(String::as_str).collect();
+    for key in ["schemaVersion", "savedAt", "journalId", "settings", "vaults", "folders", "notes"] {
+        assert!(keys.contains(&key), "{key} missing from {keys:?}");
+    }
+    assert_eq!(doc["journalId"], Value::Null);
+    assert_eq!(doc["savedAt"], json!(store.now()));
+    assert!(!store.journal_file.exists());
+}
+
+fn with_home_vault(bench: &Bench) {
+    write_library(
+        bench,
+        &json!({
+            "schemaVersion": 2,
+            "vaults": [{ "id": "home", "path": "C:/Notes", "home": true }, { "id": "v", "path": "C:/Vault" }],
+            "folders": [{ "id": "vf", "name": "Vault", "vaultId": "v", "dirPath": "C:/Vault" }, { "id": "plain", "name": "Plain" }],
+            "notes": [
+                { "id": "file", "title": "On disk", "body": "text", "filePath": "C:/Vault/a.md", "vaultId": "v", "folderId": "vf" },
+                { "id": "linked", "title": "Linked", "filePath": "C:/elsewhere/b.pdf", "fileKind": "pdf" },
+                { "id": "loose", "title": "Loose" },
+            ],
+        }),
+    );
+}
+
+#[test]
+fn anything_that_would_touch_files_on_disk_is_refused_and_changes_nothing() {
+    let bench = Bench::new();
+    with_home_vault(&bench);
+    let mut store = bench.open();
+    let before = store.serialize();
+    let refused = |err: notes_core::store::StoreError| assert_eq!(err.code, "ENOTPORTED", "{err}");
+    refused(store.create(note("x")).expect_err("create"));
+    refused(store.create_folder("x", None).expect_err("folder at the top of the home vault"));
+    refused(store.create_folder("x", Some("vf")).expect_err("folder in a vault folder"));
+    refused(store.update("file", NotePatch { body: Some("new".to_owned()), ..NotePatch::default() }).expect_err("file body"));
+    refused(store.update("linked", NotePatch { title: Some("new".to_owned()), ..NotePatch::default() }).expect_err("linked title"));
+    refused(store.update("loose", NotePatch { folder_id: Some(Some("vf".to_owned())), ..NotePatch::default() }).expect_err("into a vault folder"));
+    refused(store.trash("file").expect_err("trash"));
+    refused(store.destroy("file").expect_err("destroy"));
+    refused(store.duplicate("file").expect_err("duplicate"));
+    refused(store.rename_folder("vf", "New").expect_err("rename"));
+    assert!(matches!(store.delete_folder("vf"), Ok(Some(Err(_)))), "a vault root is removed in Settings");
+    assert!(store.move_folder("plain", Some("vf")).expect("move").is_err());
+    assert_eq!(store.serialize()["notes"], before["notes"]);
+    assert_eq!(store.serialize()["folders"], before["folders"]);
+}
+
+#[test]
+fn library_only_changes_still_work_beside_files_on_disk() {
+    let bench = Bench::new();
+    with_home_vault(&bench);
+    let mut store = bench.open();
+    assert!(store.toggle_pin("file").expect("pin").expect("found").pinned);
+    store.update("linked", NotePatch { remind_at: Some(Some(5.0)), ..NotePatch::default() }).expect("remind");
+    store.update("loose", NotePatch { folder_id: Some(Some("plain".to_owned())), ..NotePatch::default() }).expect("move into a plain folder");
+    store.trash("linked").expect("a linked file is only forgotten, not moved");
+    assert_eq!(store.get("loose").expect("loose").folder_id.as_deref(), Some("plain"));
+    assert!(store.folder_tree().iter().any(|f| f.id == "vf" && f.is_vault_root));
+}
+
+#[test]
+fn a_locked_note_keeps_its_text_out_of_rows_exports_and_edits() {
+    let bench = Bench::new();
+    write_library(&bench, &library_doc(json!([{ "id": "l", "title": "Secret", "body": "leaked?", "lock": { "salt": "s", "iv": "i", "tag": "t", "ct": "c" } }])));
+    let mut store = bench.open();
+    assert_eq!(store.get("l").expect("l").body, "", "a locked note never holds plain text");
+    let row = &store.rows_for(&["l".to_owned()], None)[0];
+    assert!(row.locked && !row.unlocked);
+    assert_eq!(row.snippet.as_deref(), Some(""));
+    assert_eq!(store.update("l", NotePatch { body: Some("plain".to_owned()), ..NotePatch::default() }).expect_err("locked").code, "ELOCKED");
+    assert_eq!(
+        store.update("l", NotePatch { body: Some(String::new()), title: Some("Renamed".to_owned()), ..NotePatch::default() }).expect("update").expect("found").title,
+        "Renamed"
+    );
+    assert_eq!(store.export_note("l").expect_err("locked").code, "ELOCKED");
+    assert_eq!(store.duplicate("l").expect_err("locked").code, "ELOCKED");
+    assert!(saved(&store)["notes"][0]["lock"].is_object(), "the lock is kept on save");
+}
+
+#[test]
+fn reminders_list_soonest_first_and_count_the_overdue_ones() {
+    let bench = Bench::new();
+    let mut store = bench.open();
+    let now = store.now();
+    for (title, at) in [("later", now + 50), ("past", now - 10), ("soon", now + 5)] {
+        store.create(NoteInput { remind_at: Some(at as f64), ..note(title) }).expect("note");
+    }
+    store.create(note("none")).expect("none");
+    let order: Vec<String> = store.list(&ListOpts { reminders: true, ..ListOpts::default() }, None).iter().map(|n| n.title.clone()).collect();
+    assert_eq!(order, ["past", "soon", "later"]);
+    assert_eq!(store.counts(), Counts { all: 4, pinned: 0, trash: 0, reminders: 3, overdue: 1 });
+    let soon = store.list(&ListOpts::default(), None).into_iter().find(|n| n.title == "soon").expect("soon");
+    let moved = store.update(&soon.id, NotePatch { remind_at: Some(Some(now as f64 + 99.4)), ..NotePatch::default() }).expect("update").expect("found");
+    assert_eq!((moved.remind_at, moved.reminded_at), (Some(now + 99), None));
+    let cleared = store.update(&soon.id, NotePatch { remind_at: Some(None), ..NotePatch::default() }).expect("update").expect("found");
+    assert_eq!(cleared.remind_at, None);
+}
+
+#[test]
+fn a_book_folder_lists_its_pages_in_their_saved_order() {
+    let bench = Bench::new();
+    write_library(
+        &bench,
+        &json!({
+            "schemaVersion": 2,
+            "folders": [{ "id": "b", "name": "Book", "book": true, "pageOrder": ["p3", "p1"] }],
+            "notes": [
+                { "id": "p1", "title": "One", "folderId": "b", "createdAt": 1, "updatedAt": 9 },
+                { "id": "p2", "title": "Two", "folderId": "b", "createdAt": 2, "updatedAt": 8 },
+                { "id": "p3", "title": "Three", "folderId": "b", "createdAt": 3, "updatedAt": 7 },
+                { "id": "p0", "title": "Zero", "folderId": "b", "createdAt": 2, "updatedAt": 6 },
+            ],
+        }),
+    );
+    let store = bench.open();
+    let in_book = ListOpts { folder_id: Some(Some("b".to_owned())), ..ListOpts::default() };
+    let ids: Vec<String> = store.list(&in_book, None).iter().map(|n| n.id.clone()).collect();
+    assert_eq!(ids, ["p3", "p1", "p0", "p2"], "ranked pages first, then by creation, then by id");
+    let searched: Vec<String> = store.list(&ListOpts { query: Some("t".to_owned()), ..in_book }, None).iter().map(|n| n.id.clone()).collect();
+    assert_eq!(searched, ["p2", "p3"], "a search lists by the usual sort");
+}
+
+#[derive(Debug, Clone)]
+enum Op {
+    Create(u8, bool),
+    Edit(usize, u8),
+    Pin(usize),
+    Trash(usize),
+    Restore(usize),
+    Destroy(usize),
+    Folder(u8),
+    Move(usize, usize),
+    DeleteFolder(usize),
+    Settings(u8),
+    Tick,
+    FailWrites(bool),
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        (any::<u8>(), any::<bool>()).prop_map(|(t, p)| Op::Create(t, p)),
+        (any::<usize>(), any::<u8>()).prop_map(|(i, t)| Op::Edit(i, t)),
+        any::<usize>().prop_map(Op::Pin),
+        any::<usize>().prop_map(Op::Trash),
+        any::<usize>().prop_map(Op::Restore),
+        any::<usize>().prop_map(Op::Destroy),
+        any::<u8>().prop_map(Op::Folder),
+        (any::<usize>(), any::<usize>()).prop_map(|(n, f)| Op::Move(n, f)),
+        any::<usize>().prop_map(Op::DeleteFolder),
+        any::<u8>().prop_map(Op::Settings),
+        Just(Op::Tick),
+        any::<bool>().prop_map(Op::FailWrites),
+    ]
+}
+
+fn pick(ids: &[String], i: usize) -> Option<String> {
+    (!ids.is_empty()).then(|| ids[i % ids.len()].clone())
+}
+
+fn apply(store: &mut Store, bench: &Bench, op: &Op) {
+    let notes: Vec<String> = store.library.notes.iter().map(|n| n.id.clone()).collect();
+    let folders: Vec<String> = store.library.folders.iter().map(|f| f.id.clone()).collect();
+    match op {
+        Op::Create(t, pinned) => drop(store.create(NoteInput {
+            body: Some(format!("body {t}")),
+            pinned: Some(*pinned),
+            tags: Some(format!("t{} t{}", t % 3, t % 5).as_str().into()),
+            ..note(&format!("n{t}"))
+        })),
+        Op::Edit(i, t) => drop(
+            pick(&notes, *i).map(|id| store.update(&id, NotePatch { title: Some(format!("e{t}")), tags: Some(format!("x{}", t % 4).as_str().into()), ..NotePatch::default() })),
+        ),
+        Op::Pin(i) => drop(pick(&notes, *i).map(|id| store.toggle_pin(&id))),
+        Op::Trash(i) => drop(pick(&notes, *i).map(|id| store.trash(&id))),
+        Op::Restore(i) => drop(pick(&notes, *i).map(|id| store.restore(&id))),
+        Op::Destroy(i) => drop(pick(&notes, *i).map(|id| store.destroy(&id))),
+        Op::Folder(t) => drop(store.create_folder(&format!("F{t}"), pick(&folders, usize::from(*t)).as_deref().filter(|_| t % 2 == 0))),
+        Op::Move(n, f) => drop(pick(&notes, *n).map(|id| store.update(&id, NotePatch { folder_id: Some(pick(&folders, *f)), ..NotePatch::default() }))),
+        Op::DeleteFolder(f) => drop(pick(&folders, *f).map(|id| store.delete_folder(&id))),
+        Op::Settings(t) => {
+            let theme = ["light", "dark", "system"][usize::from(t % 3)];
+            drop(store.set_settings(&json!({ "theme": theme, "fontSize": t })));
+        }
+        Op::Tick => bench.clock.tick(61_000),
+        Op::FailWrites(on) => bench.fail_writes(*on),
+    }
+}
+
+proptest! {
+    #![proptest_config(Config { cases: 60, rng_seed: RngSeed::Fixed(0x2026_1217), failure_persistence: None, ..Config::default() })]
+
+    #[test]
+    fn whatever_happens_the_library_reads_back_exactly_as_it_was_kept(ops in prop::collection::vec(op(), 1..40)) {
+        let bench = Bench::new();
+        let mut store = bench.open();
+        for op in &ops {
+            apply(&mut store, &bench, op);
+        }
+        bench.fail_writes(false);
+        let reloaded = bench.open();
+        prop_assert_eq!(&reloaded.library, &store.library, "a failed save leaves memory as the disk has it");
+        let ids: std::collections::HashSet<&str> = store.library.folders.iter().map(|f| f.id.as_str()).collect();
+        prop_assert!(store.library.notes.iter().all(|n| n.folder_id.as_deref().is_none_or(|f| ids.contains(f))), "no note points at a deleted folder");
+        prop_assert!(store.library.folders.iter().all(|f| f.parent_id.as_deref().is_none_or(|p| ids.contains(p))));
+    }
+}
