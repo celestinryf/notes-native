@@ -224,6 +224,25 @@ fn a_trashed_time_of_zero_reads_as_not_trashed_everywhere_as_in_notes_app() {
 }
 
 #[test]
+fn recovery_trusts_a_copy_saved_by_a_clock_that_ran_ahead_only_when_nothing_else_is_left() {
+    let bench = Bench::new();
+    let dir = bench.dir.path();
+    let backups = dir.join("backups");
+    fs::create_dir_all(&backups).expect("backups");
+    fs::write(backups.join("notes-1970-01-01T00-15-00-000Z.json"), library_saved_at(900_000, "current")).expect("good backup");
+    fs::write(backups.join("notes-2099-01-01T00-00-00-000Z.json"), library_saved_at(4_070_908_800_000, "from 2099")).expect("future backup");
+    fs::write(dir.join("notes.json"), "{broken").expect("corrupt");
+    assert!(bench.open().get("current").is_some(), "the newest copy from before now wins");
+
+    let only_future = Bench::new();
+    let dir = only_future.dir.path();
+    fs::create_dir_all(dir.join("backups")).expect("backups");
+    fs::write(dir.join("backups").join("notes-2099-01-01T00-00-00-000Z.json"), library_saved_at(4_070_908_800_000, "from 2099")).expect("future backup");
+    fs::write(dir.join("notes.json"), "{broken").expect("corrupt");
+    assert!(only_future.open().get("from 2099").is_some(), "better than nothing");
+}
+
+#[test]
 fn a_backup_stamped_in_the_future_does_not_stop_new_backups() {
     let bench = Bench::new();
     let backups = bench.dir.path().join("backups");

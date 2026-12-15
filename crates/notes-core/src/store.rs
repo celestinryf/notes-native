@@ -411,7 +411,10 @@ impl Store {
             self.disk.file_names(&self.backup_dir).unwrap_or_default().into_iter().filter(|n| n.ends_with(".json")).map(|n| self.backup_dir.join(n)).collect();
         backups.sort_unstable();
         let kept = self.kept_copies();
-        backups.into_iter().chain(kept).filter_map(|path| self.library_in(&path)).max_by(|a, b| Self::saved_at(a).total_cmp(&Self::saved_at(b)))
+        let now = self.now() as f64;
+        let newest = |docs: Vec<Value>| docs.into_iter().max_by(|a, b| Self::saved_at(a).total_cmp(&Self::saved_at(b)));
+        let (past, ahead): (Vec<Value>, Vec<Value>) = backups.into_iter().chain(kept).filter_map(|path| self.library_in(&path)).partition(|doc| Self::saved_at(doc) <= now);
+        newest(past).or_else(|| newest(ahead))
     }
 
     pub fn serialize(&self) -> Value {
