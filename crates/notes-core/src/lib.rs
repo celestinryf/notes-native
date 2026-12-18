@@ -5,6 +5,7 @@ pub mod disk;
 pub mod files;
 pub mod front_matter;
 pub mod github;
+pub mod journal;
 pub mod js;
 pub mod links;
 pub mod locale;

@@ -8,8 +8,9 @@ use icu_locale_core::Locale;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use crate::disk::{Disk, KEPT_BEFORE_INFIX, RealDisk, is_sharing_violation, temp_path};
+use crate::disk::{Disk, KEPT_BEFORE_INFIX, RealDisk, Stamp, is_sharing_violation, temp_path};
 use crate::files::{file_stamp, parse_file_stamp, safe_filename};
+use crate::journal::{self, Journal};
 use crate::locale::system_locale;
 use crate::model::{Folder, Live, Note, Settings, Vault, clean_folder_name, folder_from, note_from, sanitize_folder, sanitize_note, sanitize_settings, sanitize_vault};
 use crate::search::{match_excerpt, matches_query};
@@ -24,6 +25,11 @@ const SNIPPET_LENGTH: usize = 120;
 const LIBRARY_FILE: &str = "notes.json";
 const JOURNAL_FILE: &str = "notes.journal";
 const BACKUP_DIR: &str = "backups";
+const JOURNAL_MIN_BYTES: u64 = 1024 * 1024;
+const SET_ASIDE_KEPT: usize = 3;
+const SET_ASIDE_MAX_AGE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+const STALE_JOURNAL_INFIX: &str = ".stale-";
+const OUTSIDE_COPY_INFIX: &str = ".outside-";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreError {
@@ -71,7 +77,9 @@ pub type StoreResult<T> = Result<T, StoreError>;
 
 const SAVE_PAUSED: &str =
     "Your notes file could not be read when Notes started (it may be locked by another program). Saving is paused so nothing is overwritten; restart Notes once the file is free.";
-const JOURNAL_PENDING: &str = "Your notes have changes Notes has not folded into notes.json yet. Saving is paused here so none are lost; open Notes once, then try again.";
+const JOURNAL_UNREADABLE: &str =
+    "Notes could not read your latest edits in notes.journal (it may be locked by another program). Saving is paused so they are not lost; restart Notes once the file is free.";
+const JOURNAL_NOT_KEPT: &str = "Notes found edits in notes.journal that belong to another copy of your notes and could not move them aside. Saving is paused so they are not lost; restart Notes once nothing else has the file open.";
 const NEWER_FILE: &str = "This notes file was saved by a newer Notes. Saving is paused here so nothing it keeps is lost; update this app to edit it.";
 const DAMAGED_NOT_KEPT: &str = "Your notes file is damaged and Notes could not keep a copy of it, so it shows your newest backup and pauses saving to keep the damaged file. Restart Notes once nothing else has the file open.";
 const UNSAVED_NOT_KEPT: &str =
@@ -275,6 +283,47 @@ pub struct Store {
     titles: TitleOrder,
     words: TextOrder,
     last_backup_at: Option<i64>,
+    journal: JournalState,
+}
+
+#[derive(Debug, Clone, Default)]
+struct JournalState {
+    id: Option<String>,
+    ready: bool,
+    bytes: u64,
+    records: usize,
+    base_bytes: u64,
+    base_stamp: Option<Stamp>,
+    last_compacted_at: Option<i64>,
+    stale: bool,
+    kept_as: Option<PathBuf>,
+}
+
+#[derive(Debug, Default)]
+struct Change {
+    notes: Vec<usize>,
+    dropped: Vec<String>,
+    folders: bool,
+    vaults: bool,
+    settings: bool,
+}
+
+impl Change {
+    fn between(before: &Library, after: &Library) -> Self {
+        let old: HashMap<&str, &Arc<Note>> = before.notes.iter().map(|n| (n.id.as_str(), n)).collect();
+        let kept: HashSet<&str> = after.notes.iter().map(|n| n.id.as_str()).collect();
+        Self {
+            notes: after.notes.iter().enumerate().filter(|(_, n)| old.get(n.id.as_str()).is_none_or(|o| !Arc::ptr_eq(o, n) && **o != **n)).map(|(i, _)| i).collect(),
+            dropped: before.notes.iter().filter(|n| !kept.contains(n.id.as_str())).map(|n| n.id.clone()).collect(),
+            folders: before.folders != after.folders,
+            vaults: before.vaults != after.vaults,
+            settings: before.settings != after.settings,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.notes.is_empty() && self.dropped.is_empty() && !self.folders && !self.vaults && !self.settings
+    }
 }
 
 fn folder_rank(f: &Folder) -> f64 {
@@ -299,6 +348,7 @@ impl Store {
             titles: TitleOrder::new(&locale),
             words: TextOrder::new(&locale),
             last_backup_at: None,
+            journal: JournalState::default(),
         }
     }
 
@@ -329,20 +379,22 @@ impl Store {
         self.load_error = None;
         self.save_blocked = None;
         self.recovered_from_backup = false;
+        self.journal = JournalState::default();
         if let Err(err) = self.disk.create_dir_all(&self.dir) {
             self.load_error = Some(err.to_string());
         }
         if !self.keep_unsaved_temp_file() {
             self.save_blocked = Some(UNSAVED_NOT_KEPT);
         }
-        let raw = match self.disk.read(&self.file) {
+        let stamp_before = self.disk.stamp(&self.file);
+        let mut raw = match self.disk.read(&self.file) {
             Err(err) => {
                 self.load_error = Some(err.to_string());
                 self.save_blocked = Some(SAVE_PAUSED);
                 None
             }
             Ok(None) => None,
-            Ok(Some(text)) => match serde_json::from_str::<Value>(&text) {
+            Ok(Some(text)) => match self.base_read(stamp_before, &text) {
                 Ok(raw) if raw.is_object() => Some(raw),
                 parsed => {
                     self.load_error = Some(parsed.map_or_else(|err| err.to_string(), |_| NOT_A_LIBRARY.to_owned()));
@@ -355,8 +407,15 @@ impl Store {
                 }
             },
         };
-        if self.save_blocked.is_none() && self.disk.may_exist(&self.journal_file) {
-            self.save_blocked = Some(JOURNAL_PENDING);
+        if self.save_blocked.is_none() || self.recovered_from_backup {
+            raw = self.replay_journal(raw);
+        }
+        if self.journal.stale && self.save_blocked.is_none() {
+            let kept = self.unique_aside(&self.journal_file, STALE_JOURNAL_INFIX);
+            match self.disk.copy(&self.journal_file, &kept) {
+                Ok(()) => self.journal.kept_as = Some(kept),
+                Err(_) => self.save_blocked = Some(JOURNAL_NOT_KEPT),
+            }
         }
         let now = self.now();
         let empty = Map::new();
@@ -386,6 +445,79 @@ impl Store {
             let _ = self.save();
         }
         self
+    }
+
+    fn base_read(&mut self, stamp: Option<Stamp>, text: &str) -> serde_json::Result<Value> {
+        self.journal.base_stamp = stamp;
+        self.journal.base_bytes = text.len() as u64;
+        serde_json::from_str::<Value>(text)
+    }
+
+    fn replay_journal(&mut self, mut raw: Option<Value>) -> Option<Value> {
+        let text = match self.disk.read(&self.journal_file) {
+            Err(err) => {
+                self.load_error = Some(err.to_string());
+                self.save_blocked.get_or_insert(JOURNAL_UNREADABLE);
+                return raw;
+            }
+            Ok(None) => return raw,
+            Ok(Some(text)) => text,
+        };
+        let found = Journal::parse(&text);
+        let base_id = raw.as_ref().and_then(|r| r.get("journalId")).and_then(Value::as_str);
+        if found.header.is_none() || found.journal_id.is_none() || base_id != found.journal_id.as_deref() {
+            if found.records.is_empty() {
+                return raw;
+            }
+            if self.recovered_from_backup {
+                self.journal.stale = true;
+            } else if !self.move_aside(&self.journal_file, STALE_JOURNAL_INFIX) {
+                self.save_blocked.get_or_insert(JOURNAL_NOT_KEPT);
+            }
+            let saved_at = raw.as_ref().and_then(|r| r.get("savedAt")).and_then(Value::as_f64);
+            let newer = matches!((found.header_number("baseMtime"), saved_at), (Some(edited), Some(saved)) if edited > saved);
+            if self.recovered_from_backup
+                && newer
+                && let Some(doc) = raw.as_mut().and_then(Value::as_object_mut)
+            {
+                self.journal.records = found.records.len();
+                journal::replay(doc, &found.records, true);
+            }
+            return raw;
+        }
+        let base_was_edited = !self.base_matches(&found);
+        self.journal.id = found.journal_id.clone();
+        self.journal.ready = !base_was_edited;
+        self.journal.bytes = text.len() as u64;
+        self.journal.records = found.records.len();
+        if let Some(doc) = raw.as_mut().and_then(Value::as_object_mut) {
+            journal::replay(doc, &found.records, base_was_edited);
+        }
+        raw
+    }
+
+    fn base_matches(&self, found: &Journal) -> bool {
+        self.disk.stamp(&self.file).is_some_and(|s| Some(s.size as f64) == found.header_number("baseSize") && Some(s.mtime_ms) == found.header_number("baseMtime"))
+    }
+
+    fn unique_aside(&self, file: &Path, infix: &str) -> PathBuf {
+        let mut at = self.now();
+        loop {
+            let path = PathBuf::from(format!("{}{infix}{at}", file.display()));
+            if !self.disk.may_exist(&path) {
+                return path;
+            }
+            at = at.saturating_add(1);
+        }
+    }
+
+    fn move_aside(&self, file: &Path, infix: &str) -> bool {
+        let to = self.unique_aside(file, infix);
+        self.disk.rename(file, &to).is_ok() || self.disk.copy(file, &to).is_ok_and(|()| self.disk.remove(file).is_ok())
+    }
+
+    pub fn journal_records(&self) -> usize {
+        self.journal.records
     }
 
     fn library_in(&self, file: &Path) -> Option<Value> {
@@ -418,20 +550,139 @@ impl Store {
     }
 
     pub fn serialize(&self) -> Value {
+        self.serialize_with(self.journal.id.as_deref())
+    }
+
+    fn serialize_with(&self, journal_id: Option<&str>) -> Value {
         let lib = &self.library;
-        json!({ "schemaVersion": SCHEMA_VERSION, "savedAt": self.now(), "journalId": null, "settings": lib.settings, "vaults": lib.vaults, "folders": lib.folders, "notes": lib.notes })
+        json!({ "schemaVersion": SCHEMA_VERSION, "savedAt": self.now(), "journalId": journal_id, "settings": lib.settings, "vaults": lib.vaults, "folders": lib.folders, "notes": lib.notes })
     }
 
     pub fn save(&mut self) -> StoreResult<()> {
+        self.commit(None)
+    }
+
+    pub fn flush(&mut self) -> StoreResult<()> {
+        if self.journal.records > 0 { self.save() } else { Ok(()) }
+    }
+
+    fn commit(&mut self, change: Option<&Change>) -> StoreResult<()> {
         if let Some(reason) = self.save_blocked {
             return Err(StoreError::new("ESAVEBLOCKED", reason));
         }
+        if let Some(change) = change {
+            if change.is_empty() {
+                return Ok(());
+            }
+            if self.can_append() {
+                let budget = JOURNAL_MIN_BYTES.max(self.journal.base_bytes / 4).saturating_sub(self.journal.bytes);
+                if let Some(text) = self.records(change, budget) {
+                    return self.append(&text);
+                }
+            }
+        }
+        self.compact()
+    }
+
+    fn can_append(&self) -> bool {
+        self.journal.ready && self.journal_intact() && !self.compaction_due() && self.disk.stamp(&self.file) == self.journal.base_stamp
+    }
+
+    fn journal_intact(&self) -> bool {
+        self.disk.stamp(&self.journal_file).is_some_and(|s| s.size == self.journal.bytes)
+    }
+
+    fn compaction_due(&self) -> bool {
+        let now = self.now();
+        self.journal.last_compacted_at.is_none_or(|at| !(0..BACKUP_MIN_INTERVAL_MS).contains(&now.saturating_sub(at)))
+    }
+
+    fn records(&self, change: &Change, budget: u64) -> Option<String> {
+        let lib = &self.library;
+        let notes = change.notes.iter().rev().map(|&i| json!({ "note": &*lib.notes[i] }));
+        let drops = change.dropped.iter().map(|id| json!({ "drop": id }));
+        let rest = [(change.folders, json!({ "folders": lib.folders })), (change.vaults, json!({ "vaults": lib.vaults })), (change.settings, json!({ "settings": lib.settings }))];
+        let mut parts = Vec::new();
+        let mut bytes = 0u64;
+        for record in notes.chain(drops).chain(rest.into_iter().filter(|(on, _)| *on).map(|(_, r)| r)) {
+            let part = record.to_string();
+            bytes += part.len() as u64 + 1;
+            if bytes > budget {
+                return None;
+            }
+            parts.push(part);
+        }
+        Some(journal::record_text(&parts))
+    }
+
+    fn append(&mut self, text: &str) -> StoreResult<()> {
+        let before = self.journal.bytes;
+        if let Err(err) = self.disk.append(&self.journal_file, text) {
+            if self.disk.truncate(&self.journal_file, before).is_err() {
+                self.journal.ready = false;
+            }
+            return Err(err.into());
+        }
+        self.journal.bytes = before + text.len() as u64;
+        self.journal.records += 1;
+        Ok(())
+    }
+
+    fn compact(&mut self) -> StoreResult<()> {
         self.disk.create_dir_all(&self.dir)?;
-        let text = serde_json::to_string_pretty(&self.serialize()).expect("the library serializes to JSON");
+        self.keep_outside_edit()?;
+        let journal_id = uuid::Uuid::new_v4().to_string();
+        let text = serde_json::to_string_pretty(&self.serialize_with(Some(&journal_id))).expect("the library serializes to JSON");
         self.disk.write_atomic(&self.file, &text)?;
+        let stamp = self.disk.stamp(&self.file);
+        self.journal.base_stamp = stamp;
+        self.journal.id = Some(journal_id.clone());
+        self.journal.base_bytes = text.len() as u64;
+        self.journal.last_compacted_at = Some(self.now());
         self.forget_kept_copies();
         self.maybe_backup();
+        self.journal.records = 0;
+        self.journal.ready = stamp.is_some_and(|s| self.start_journal(&journal_id, s));
+        self.remove_set_aside_copies();
         Ok(())
+    }
+
+    fn keep_outside_edit(&self) -> StoreResult<()> {
+        match self.disk.stamp(&self.file) {
+            Some(stamp) if Some(stamp) != self.journal.base_stamp => {
+                let to = self.unique_aside(&self.file, OUTSIDE_COPY_INFIX);
+                Ok(self.disk.copy(&self.file, &to)?)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn start_journal(&mut self, journal_id: &str, base: Stamp) -> bool {
+        let header = Journal::header_text(journal_id, base.size, base.mtime_ms);
+        if self.disk.write_atomic(&self.journal_file, &header).is_err() {
+            return false;
+        }
+        self.journal.bytes = header.len() as u64;
+        true
+    }
+
+    fn remove_set_aside_copies(&self) {
+        let Ok(names) = self.disk.file_names(&self.dir) else { return };
+        let now = self.now();
+        for prefix in [format!("{JOURNAL_FILE}{STALE_JOURNAL_INFIX}"), format!("{LIBRARY_FILE}{OUTSIDE_COPY_INFIX}")] {
+            let mut copies: Vec<(i64, &String)> = names
+                .iter()
+                .filter(|n| n.starts_with(&prefix) && self.journal.kept_as.as_ref() != Some(&self.dir.join(n)))
+                .map(|n| (set_aside_time(&n[prefix.len()..]), n))
+                .collect();
+            copies.sort_by_key(|c| std::cmp::Reverse(c.0));
+            for (i, (at, name)) in copies.iter().enumerate() {
+                if i < SET_ASIDE_KEPT && now.saturating_sub(*at) <= SET_ASIDE_MAX_AGE_MS {
+                    continue;
+                }
+                let _ = self.disk.remove(&self.dir.join(name));
+            }
+        }
     }
 
     fn newest_backup_time(&self, now: i64) -> i64 {
@@ -489,10 +740,15 @@ impl Store {
     }
 
     fn change<T>(&mut self, mutate: impl FnOnce(&mut Library, i64) -> T) -> StoreResult<T> {
+        self.change_with(true, mutate)
+    }
+
+    fn change_with<T>(&mut self, journalled: bool, mutate: impl FnOnce(&mut Library, i64) -> T) -> StoreResult<T> {
         let before = self.library.clone();
         let now = self.now();
         let result = mutate(&mut self.library, now);
-        if let Err(err) = self.save() {
+        let change = journalled.then(|| Change::between(&before, &self.library));
+        if let Err(err) = self.commit(change.as_ref()) {
             self.library = before;
             return Err(err);
         }
@@ -704,7 +960,7 @@ impl Store {
     }
 
     fn drop_notes(&mut self, ids: &HashSet<String>) -> StoreResult<usize> {
-        self.change(|lib, _| {
+        self.change_with(false, |lib, _| {
             let before = lib.notes.len();
             lib.notes.retain(|n| !ids.contains(&n.id));
             before - lib.notes.len()
@@ -1116,6 +1372,16 @@ impl Store {
         let parsed = markdown_to_note(filename, content);
         self.create(NoteInput { title: Some(parsed.title), body: Some(parsed.body), tags: Some(Tags::List(parsed.tags)), ..NoteInput::default() })
     }
+}
+
+fn set_aside_time(suffix: &str) -> i64 {
+    let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    let stamp = match suffix.split_once('-') {
+        Some((at, n)) if digits(n) => at,
+        Some(_) => "",
+        None => suffix,
+    };
+    if digits(stamp) { stamp.parse().unwrap_or(i64::MAX) } else { 0 }
 }
 
 fn backup_stamp(name: &str) -> Option<i64> {

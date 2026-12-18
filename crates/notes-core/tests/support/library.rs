@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use notes_core::disk::{Disk, RealDisk};
+use notes_core::disk::{Disk, RealDisk, Stamp};
 use notes_core::store::Store;
 use tempfile::TempDir;
 
@@ -18,6 +18,8 @@ impl Clock {
 #[derive(Default)]
 pub struct Faults {
     pub writes: AtomicBool,
+    pub appends: AtomicBool,
+    pub truncates: AtomicBool,
     pub refused_moves: Mutex<Option<&'static str>>,
 }
 
@@ -64,6 +66,25 @@ impl Disk for FaultyDisk {
 
     fn may_exist(&self, path: &Path) -> bool {
         RealDisk.may_exist(path)
+    }
+
+    fn stamp(&self, file: &Path) -> Option<Stamp> {
+        RealDisk.stamp(file)
+    }
+
+    fn append(&self, file: &Path, text: &str) -> io::Result<()> {
+        if self.0.writes.load(Ordering::SeqCst) {
+            return Err(refused());
+        }
+        if self.0.appends.load(Ordering::SeqCst) {
+            RealDisk.append(file, &text[..text.len() / 2])?;
+            return Err(refused());
+        }
+        RealDisk.append(file, text)
+    }
+
+    fn truncate(&self, file: &Path, len: u64) -> io::Result<()> {
+        if self.0.truncates.load(Ordering::SeqCst) { Err(refused()) } else { RealDisk.truncate(file, len) }
     }
 }
 
