@@ -19,6 +19,7 @@ impl Clock {
 pub struct Faults {
     pub writes: AtomicBool,
     pub appends: AtomicBool,
+    pub appends_land: AtomicBool,
     pub truncates: AtomicBool,
     pub refused_moves: Mutex<Option<&'static str>>,
 }
@@ -77,7 +78,8 @@ impl Disk for FaultyDisk {
             return Err(refused());
         }
         if self.0.appends.load(Ordering::SeqCst) {
-            RealDisk.append(file, &text[..text.len() / 2])?;
+            let landed = if self.0.appends_land.load(Ordering::SeqCst) { text } else { &text[..text.len() / 2] };
+            RealDisk.append(file, landed)?;
             return Err(refused());
         }
         RealDisk.append(file, text)

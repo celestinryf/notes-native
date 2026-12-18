@@ -297,6 +297,7 @@ struct JournalState {
     last_compacted_at: Option<i64>,
     stale: bool,
     kept_as: Option<PathBuf>,
+    torn: bool,
 }
 
 #[derive(Debug, Default)]
@@ -620,6 +621,8 @@ impl Store {
         if let Err(err) = self.disk.append(&self.journal_file, text) {
             if self.disk.truncate(&self.journal_file, before).is_err() {
                 self.journal.ready = false;
+                self.journal.torn = true;
+                self.journal.bytes = self.disk.stamp(&self.journal_file).map_or(before, |s| s.size);
             }
             return Err(err.into());
         }
@@ -631,6 +634,7 @@ impl Store {
     fn compact(&mut self) -> StoreResult<()> {
         self.disk.create_dir_all(&self.dir)?;
         self.keep_outside_edit()?;
+        self.keep_journal_grown_outside()?;
         let journal_id = uuid::Uuid::new_v4().to_string();
         let text = serde_json::to_string_pretty(&self.serialize_with(Some(&journal_id))).expect("the library serializes to JSON");
         self.disk.write_atomic(&self.file, &text)?;
@@ -643,6 +647,9 @@ impl Store {
         self.maybe_backup();
         self.journal.records = 0;
         self.journal.ready = stamp.is_some_and(|s| self.start_journal(&journal_id, s));
+        if !self.journal.ready {
+            self.journal.bytes = self.disk.stamp(&self.journal_file).map_or(0, |s| s.size);
+        }
         self.remove_set_aside_copies();
         Ok(())
     }
@@ -655,6 +662,15 @@ impl Store {
             }
             _ => Ok(()),
         }
+    }
+
+    fn keep_journal_grown_outside(&self) -> StoreResult<()> {
+        let grown = self.journal.id.is_some() && self.disk.stamp(&self.journal_file).is_some_and(|s| s.size > 0 && s.size != self.journal.bytes);
+        if grown {
+            let to = self.unique_aside(&self.journal_file, STALE_JOURNAL_INFIX);
+            self.disk.copy(&self.journal_file, &to)?;
+        }
+        Ok(())
     }
 
     fn start_journal(&mut self, journal_id: &str, base: Stamp) -> bool {
@@ -750,6 +766,9 @@ impl Store {
         let change = journalled.then(|| Change::between(&before, &self.library));
         if let Err(err) = self.commit(change.as_ref()) {
             self.library = before;
+            if std::mem::take(&mut self.journal.torn) {
+                let _ = self.compact();
+            }
             return Err(err);
         }
         Ok(result)

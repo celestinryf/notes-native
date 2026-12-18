@@ -177,17 +177,62 @@ fn a_half_written_record_is_cut_off_and_the_change_rolls_back() {
 }
 
 #[test]
-fn a_half_written_record_that_cannot_be_cut_off_makes_the_next_save_a_full_one() {
+fn a_half_written_record_that_can_be_neither_cut_off_nor_folded_away_makes_the_next_save_a_full_one() {
     let bench = Bench::new();
     let mut store = compacted(&bench);
+    let base = read(&store.file);
     bench.faults.appends.store(true, Ordering::SeqCst);
     bench.faults.truncates.store(true, Ordering::SeqCst);
+    bench.fail_writes(true);
     store.create(note("lost")).expect_err("append failed");
+    assert_eq!(read(&store.file), base, "the full save tried at once failed too");
+    bench.fail_writes(false);
     bench.faults.appends.store(false, Ordering::SeqCst);
     bench.faults.truncates.store(false, Ordering::SeqCst);
     store.create(note("second")).expect("second");
     assert_eq!(store.journal_records(), 0, "never appended after a torn record");
     assert_eq!(titles(&bench.open()), ["second", "first"]);
+}
+
+#[test]
+fn a_record_that_landed_before_its_append_failed_is_folded_away_at_once_so_a_restart_cannot_replay_it() {
+    let bench = Bench::new();
+    let mut store = compacted(&bench);
+    bench.faults.appends.store(true, Ordering::SeqCst);
+    bench.faults.appends_land.store(true, Ordering::SeqCst);
+    bench.faults.truncates.store(true, Ordering::SeqCst);
+    assert_eq!(store.create(note("ghost")).expect_err("reported as failed").code, "EPERM");
+    assert_eq!(titles(&store), ["first"]);
+    assert_eq!(titles(&bench.open()), ["first"], "the change the user was told failed never comes back");
+    assert!(!read(&store.journal_file).contains("ghost"));
+}
+
+#[test]
+fn records_another_program_appended_are_kept_aside_before_a_full_save_replaces_the_journal() {
+    let bench = Bench::new();
+    let mut store = compacted(&bench);
+    store.create(note("second")).expect("journalled");
+    let foreign = "\n{\"change\":[{\"note\":{\"id\":\"o\",\"title\":\"from another instance\"}}]}";
+    fs::OpenOptions::new().append(true).open(&store.journal_file).and_then(|mut f| std::io::Write::write_all(&mut f, foreign.as_bytes())).expect("outside append");
+    let grown = read(&store.journal_file);
+    bench.clock.tick(TEN_MINUTES);
+    store.create(note("third")).expect("a full save");
+    let kept = names_starting(&bench, "notes.journal.stale-");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(read(&bench.dir.path().join(&kept[0])), grown);
+    assert_eq!(titles(&bench.open()), ["third", "second", "first"]);
+}
+
+#[test]
+fn a_journal_grown_outside_that_cannot_be_kept_aside_is_not_replaced() {
+    let bench = Bench::new();
+    let mut store = compacted(&bench);
+    fs::OpenOptions::new().append(true).open(&store.journal_file).and_then(|mut f| std::io::Write::write_all(&mut f, b"\n{\"change\":[]}")).expect("outside append");
+    let grown = read(&store.journal_file);
+    bench.clock.tick(TEN_MINUTES);
+    bench.refuse_moves_to(Some(".stale-"));
+    assert_eq!(store.create(note("second")).expect_err("not saved").code, "EPERM");
+    assert_eq!(read(&store.journal_file), grown);
 }
 
 #[test]
