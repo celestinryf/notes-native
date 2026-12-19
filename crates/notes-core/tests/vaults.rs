@@ -853,14 +853,12 @@ fn a_case_only_rename_never_replaces_a_different_file_or_folder_of_that_name() {
     fs::write(p.join("plan.md"), "lower\n").expect("lower");
     fs::create_dir(p.join("drafts")).expect("drafts");
     fs::write(p.join("drafts").join("one.md"), "one\n").expect("one");
-    if sensitive {
-        fs::write(p.join("Plan.md"), "upper\n").expect("upper");
-    }
     let bench = Bench::new();
     let mut store = bench.open();
     let v = add(&mut store, p);
     scan(&mut store, &v);
     if sensitive {
+        fs::write(p.join("Plan.md"), "upper\n").expect("upper");
         fs::create_dir(p.join("Drafts")).expect("Drafts");
     }
     let lower = by_path(&store, &p.join("plan.md"));
