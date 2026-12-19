@@ -690,7 +690,7 @@ impl Store {
             let mut copies: Vec<(i64, &String)> = names
                 .iter()
                 .filter(|n| n.starts_with(&prefix) && self.journal.kept_as.as_ref() != Some(&self.dir.join(n)))
-                .map(|n| (set_aside_time(&n[prefix.len()..]), n))
+                .filter_map(|n| Some((set_aside_time(&n[prefix.len()..])?, n)))
                 .collect();
             copies.sort_by_key(|c| std::cmp::Reverse(c.0));
             for (i, (at, name)) in copies.iter().enumerate() {
@@ -1394,14 +1394,14 @@ impl Store {
     }
 }
 
-fn set_aside_time(suffix: &str) -> i64 {
+fn set_aside_time(suffix: &str) -> Option<i64> {
     let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
     let stamp = match suffix.split_once('-') {
         Some((at, n)) if digits(n) => at,
         Some(_) => "",
         None => suffix,
     };
-    if digits(stamp) { stamp.parse().unwrap_or(i64::MAX) } else { 0 }
+    digits(stamp).then(|| stamp.parse().unwrap_or(i64::MAX))
 }
 
 fn backup_stamp(name: &str) -> Option<i64> {

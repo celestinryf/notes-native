@@ -379,14 +379,21 @@ fn copies_set_aside_are_pruned_to_the_three_newest_under_thirty_days_old() {
     }
     stale(format!("notes.json.outside-{}-1", now - 31 * day));
     stale(format!("notes.json.outside-{}", now - 1));
-    stale("notes.journal.stale-garbage".to_owned());
+    stale("notes.journal.stale-before-merge".to_owned());
+    stale("notes.json.outside-mine".to_owned());
     bench.clock.tick(TEN_MINUTES);
     store.create(note("compacts")).expect("save");
     assert_eq!(
         names_starting(&bench, "notes.journal.stale-"),
-        [format!("notes.journal.stale-{}", now - 3), format!("notes.journal.stale-{}", now - 2), format!("notes.journal.stale-{}", now - 1)]
+        [
+            format!("notes.journal.stale-{}", now - 3),
+            format!("notes.journal.stale-{}", now - 2),
+            format!("notes.journal.stale-{}", now - 1),
+            "notes.journal.stale-before-merge".to_owned()
+        ],
+        "a copy someone renamed is theirs and never pruned"
     );
-    assert_eq!(names_starting(&bench, "notes.json.outside-"), [format!("notes.json.outside-{}", now - 1)]);
+    assert_eq!(names_starting(&bench, "notes.json.outside-"), [format!("notes.json.outside-{}", now - 1), "notes.json.outside-mine".to_owned()]);
 }
 
 fn doc(notes: Value) -> Map<String, Value> {
