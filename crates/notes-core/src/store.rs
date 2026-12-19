@@ -20,10 +20,12 @@ use crate::text::{derive_title, markdown_to_note, note_to_markdown, snippet};
 use crate::value::{finite, object_like};
 
 mod file_steps;
+mod linked;
 mod scan;
 mod vaults;
 
 use file_steps::FileSteps;
+pub use linked::{FileRow, FileText, LinkOpts, NoFileText};
 pub use scan::{ScanOpts, VaultScan};
 use vaults::ONLY_WITHIN_VAULT;
 
@@ -290,6 +292,7 @@ pub struct Store {
     pub recovered_from_backup: bool,
     now: Clock,
     disk: Arc<dyn Disk>,
+    file_text: Arc<dyn FileText>,
     titles: TitleOrder,
     words: TextOrder,
     last_backup_at: Option<i64>,
@@ -430,6 +433,7 @@ impl Store {
             recovered_from_backup: false,
             now: Arc::new(system_clock),
             disk: Arc::new(RealDisk),
+            file_text: Arc::new(NoFileText),
             titles: TitleOrder::new(&locale),
             words: TextOrder::new(&locale),
             last_backup_at: None,
@@ -451,6 +455,12 @@ impl Store {
     #[must_use]
     pub fn with_disk(mut self, disk: Arc<dyn Disk>) -> Self {
         self.disk = disk;
+        self
+    }
+
+    #[must_use]
+    pub fn with_file_text(mut self, file_text: Arc<dyn FileText>) -> Self {
+        self.file_text = file_text;
         self
     }
 

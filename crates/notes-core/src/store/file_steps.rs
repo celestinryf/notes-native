@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::{StoreError, StoreResult};
-use crate::disk::Disk;
+use crate::disk::{Disk, Stamp};
 use crate::vault_files::{MAX_TEXT_BYTES, crlf_file, decode_text, encode_text, has_bom};
 
 pub(crate) struct TextFile {
@@ -11,8 +11,12 @@ pub(crate) struct TextFile {
     pub mtime: f64,
 }
 
+pub(crate) fn stamp_of(disk: &dyn Disk, file: &Path) -> StoreResult<Stamp> {
+    disk.stamp(file).ok_or_else(|| StoreError::from(io::Error::new(ErrorKind::NotFound, format!("{} is not a file", file.display()))))
+}
+
 pub(crate) fn read_text(disk: &dyn Disk, file: &Path) -> StoreResult<TextFile> {
-    let stamp = disk.stamp(file).ok_or_else(|| StoreError::from(io::Error::new(ErrorKind::NotFound, format!("{} is not a file", file.display()))))?;
+    let stamp = stamp_of(disk, file)?;
     if stamp.size > MAX_TEXT_BYTES {
         return Err(StoreError::new("ETOOBIG", "File is larger than 4 MB"));
     }

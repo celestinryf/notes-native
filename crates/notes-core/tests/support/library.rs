@@ -109,6 +109,10 @@ impl Disk for FaultyDisk {
         if self.0.byte_reads.load(Ordering::SeqCst) { Err(refused()) } else { RealDisk.read_bytes(file) }
     }
 
+    fn read_start(&self, file: &Path, max: usize) -> io::Result<Vec<u8>> {
+        if self.0.byte_reads.load(Ordering::SeqCst) { Err(refused()) } else { RealDisk.read_start(file, max) }
+    }
+
     fn write_in_place(&self, file: &Path, bytes: &[u8]) -> io::Result<()> {
         if self.0.partial_file_writes.swap(false, Ordering::SeqCst) {
             RealDisk.write_in_place(file, &bytes[..bytes.len() / 2])?;
