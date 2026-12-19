@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use notes_core::disk::{Disk, RealDisk, Stamp};
+use notes_core::disk::{Disk, Entry, EntryKind, RealDisk, Stamp};
 use notes_core::store::Store;
 use tempfile::TempDir;
 
@@ -22,6 +22,9 @@ pub struct Faults {
     pub appends_land: AtomicBool,
     pub reads: AtomicBool,
     pub truncates: AtomicBool,
+    pub file_writes: AtomicBool,
+    pub partial_file_writes: AtomicBool,
+    pub byte_reads: AtomicBool,
     pub refused_moves: Mutex<Option<&'static str>>,
 }
 
@@ -88,6 +91,42 @@ impl Disk for FaultyDisk {
 
     fn truncate(&self, file: &Path, len: u64) -> io::Result<()> {
         if self.0.truncates.load(Ordering::SeqCst) { Err(refused()) } else { RealDisk.truncate(file, len) }
+    }
+
+    fn entries(&self, dir: &Path) -> io::Result<Vec<Entry>> {
+        RealDisk.entries(dir)
+    }
+
+    fn kind(&self, path: &Path) -> Option<EntryKind> {
+        RealDisk.kind(path)
+    }
+
+    fn is_dir(&self, path: &Path) -> bool {
+        RealDisk.is_dir(path)
+    }
+
+    fn read_bytes(&self, file: &Path) -> io::Result<Vec<u8>> {
+        if self.0.byte_reads.load(Ordering::SeqCst) { Err(refused()) } else { RealDisk.read_bytes(file) }
+    }
+
+    fn write_in_place(&self, file: &Path, bytes: &[u8]) -> io::Result<()> {
+        if self.0.partial_file_writes.swap(false, Ordering::SeqCst) {
+            RealDisk.write_in_place(file, &bytes[..bytes.len() / 2])?;
+            return Err(refused());
+        }
+        if self.0.file_writes.load(Ordering::SeqCst) { Err(refused()) } else { RealDisk.write_in_place(file, bytes) }
+    }
+
+    fn create_new(&self, file: &Path, bytes: &[u8]) -> io::Result<()> {
+        if self.0.file_writes.load(Ordering::SeqCst) { Err(refused()) } else { RealDisk.create_new(file, bytes) }
+    }
+
+    fn remove_dir(&self, dir: &Path) -> io::Result<()> {
+        RealDisk.remove_dir(dir)
+    }
+
+    fn same_entry(&self, a: &Path, b: &Path) -> bool {
+        RealDisk.same_entry(a, b)
     }
 }
 

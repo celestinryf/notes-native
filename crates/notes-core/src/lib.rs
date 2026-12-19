@@ -18,3 +18,4 @@ pub mod store;
 pub mod text;
 mod unique;
 pub mod value;
+pub mod vault_files;

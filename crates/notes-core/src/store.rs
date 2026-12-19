@@ -13,11 +13,19 @@ use crate::files::{FileKind, file_stamp, parse_file_stamp, safe_filename};
 use crate::front_matter::file_keeps_tags;
 use crate::journal::{self, Journal};
 use crate::locale::system_locale;
-use crate::model::{Folder, Live, Note, Settings, Vault, clean_folder_name, folder_from, note_from, sanitize_folder, sanitize_note, sanitize_settings, sanitize_vault};
+use crate::model::{Folder, Live, Note, Settings, Vault, clean_folder_name, folder_from, sanitize_folder, sanitize_note, sanitize_settings, sanitize_vault};
 use crate::search::{match_excerpt, matches_query};
 use crate::sorting::{SortKey, Sortable, TextOrder, TitleOrder, sort_notes};
 use crate::text::{derive_title, markdown_to_note, note_to_markdown, snippet};
 use crate::value::{finite, object_like};
+
+mod file_steps;
+mod scan;
+mod vaults;
+
+use file_steps::FileSteps;
+pub use scan::{ScanOpts, VaultScan};
+use vaults::ONLY_WITHIN_VAULT;
 
 pub const SCHEMA_VERSION: i64 = 2;
 pub const MAX_BACKUPS: usize = 10;
@@ -87,7 +95,6 @@ const DAMAGED_NOT_KEPT: &str = "Your notes file is damaged and Notes could not k
 const UNSAVED_NOT_KEPT: &str =
     "Notes found text from a save that failed last time and could not move it aside, so saving is paused to keep it. Restart Notes once nothing else has notes.json.tmp open.";
 const NOT_A_LIBRARY: &str = "notes.json does not hold a notes library.";
-const OLD_FILE_NOTES: &str = "This notes file is from an older Notes that kept file notes' tags outside their files. Saving is paused here; open Notes once to update it.";
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Library {
@@ -171,6 +178,7 @@ pub struct NotePatch {
     pub folder_id: Option<Option<String>>,
     pub pinned: Option<bool>,
     pub remind_at: Option<Option<f64>>,
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -530,8 +538,8 @@ impl Store {
             self.save_blocked = Some(NEWER_FILE);
         }
         let upgrade = raw.is_some() && self.save_blocked.is_none() && version < SCHEMA_VERSION as f64;
-        if upgrade && self.library.notes.iter().any(|n| n.file_path.is_some()) {
-            self.save_blocked = Some(OLD_FILE_NOTES);
+        if upgrade {
+            self.move_vault_tags_into_files();
         }
         if (self.recovered_from_backup || upgrade) && self.save_blocked.is_none() {
             let _ = self.save();
@@ -1082,16 +1090,31 @@ impl Store {
     }
 
     fn change_with<T>(&mut self, journalled: bool, mutate: impl FnOnce(&mut Library, i64) -> T) -> StoreResult<T> {
+        self.commit_change(journalled, None, mutate)
+    }
+
+    fn change_files<T>(&mut self, files: FileSteps, mutate: impl FnOnce(&mut Library, i64) -> T) -> StoreResult<T> {
+        self.commit_change(true, Some(files), mutate)
+    }
+
+    fn commit_change<T>(&mut self, journalled: bool, mut files: Option<FileSteps>, mutate: impl FnOnce(&mut Library, i64) -> T) -> StoreResult<T> {
         let before = self.library.clone();
         let now = self.now();
         let result = mutate(&mut self.library, now);
         let change = journalled.then(|| Change::between(&before, &self.library));
         if let Err(err) = self.commit(change.as_ref()) {
-            self.library = before;
+            if files.as_mut().is_none_or(FileSteps::undo) {
+                self.library = before;
+            } else {
+                self.journal.ready = false;
+            }
             if self.journal.torn {
                 let _ = self.compact();
             }
             return Err(err);
+        }
+        if let Some(files) = files {
+            files.finish();
         }
         Ok(result)
     }
@@ -1126,30 +1149,17 @@ impl Store {
 
     pub fn create(&mut self, data: NoteInput) -> StoreResult<Arc<Note>> {
         if self.home_vault().is_some() {
-            return Err(StoreError::not_ported("Creating notes in a notes folder on disk"));
+            let folder = data.folder_id.as_deref().and_then(|id| self.get_folder(id)).cloned();
+            match &folder {
+                Some(f) if f.vault_id.is_some() && !self.is_home(f.vault_id.as_deref()) => return self.create_vault_note(&f.id, data),
+                Some(f) if !self.is_home(f.vault_id.as_deref()) => {}
+                _ => return self.create_home_note(data, folder.as_ref()),
+            }
         }
-        let folder_id = data.folder_id.filter(|id| self.get_folder(id).is_some());
-        self.change(move |lib, now| {
-            let mut raw = Map::new();
-            let mut put = |key: &str, value: Option<Value>| {
-                if let Some(value) = value {
-                    raw.insert(key.to_owned(), value);
-                }
-            };
-            put("title", data.title.map(Value::String));
-            put("body", data.body.map(Value::String));
-            put("tags", data.tags.as_ref().map(Tags::to_value));
-            put("folderId", folder_id.map(Value::String));
-            put("pinned", data.pinned.map(Value::Bool));
-            put("remindAt", data.remind_at.map(|at| json!(at)));
-            put("keepOutOfHistory", data.keep_out_of_history.map(Value::Bool));
-            put("id", Some(Value::String(crate::model::new_id())));
-            put("createdAt", Some(json!(now)));
-            put("updatedAt", Some(json!(now)));
-            let note = Arc::new(note_from(&raw, now));
-            lib.notes.insert(0, Arc::clone(&note));
-            note
-        })
+        let folder_id = data.folder_id.clone().filter(|id| self.get_folder(id).is_some());
+        let mut raw = note_fields(&data);
+        raw.insert("folderId".to_owned(), json!(folder_id));
+        self.insert_file_note(self.file_steps(), raw)
     }
 
     pub fn update(&mut self, id: &str, patch: NotePatch) -> StoreResult<Option<Arc<Note>>> {
@@ -1162,27 +1172,88 @@ impl Store {
         {
             return Err(StoreError::locked());
         }
-        let touches_files = patch.title.is_some() || patch.body.is_some() || patch.tags.is_some() || patch.folder_id.is_some();
-        if current.file_path.is_some() && touches_files {
-            return Err(StoreError::not_ported("Changing a file note"));
-        }
-        let target = patch.folder_id.clone().flatten().filter(|fid| !fid.is_empty());
-        if target.as_deref().and_then(|fid| self.get_folder(fid)).is_some_and(|f| f.vault_id.is_some() && f.dir_path.is_some()) {
-            return Err(StoreError::not_ported("Moving a note into a notes folder on disk"));
-        }
-        let folder_id = patch.folder_id.as_ref().map(|_| target.filter(|fid| self.get_folder(fid).is_some()));
         let mut next = (*current).clone();
+        let mut files = self.file_steps();
         let mut changed = false;
-        if let Some(title) = patch.title.filter(|t| *t != next.title) {
-            next.title = title;
+        let home_file = next.file_path.is_some() && next.file_kind.as_deref() == Some("text") && self.is_home(next.vault_id.as_deref());
+        let target = patch.folder_id.clone().map(|fid| fid.filter(|f| !f.is_empty()));
+        if matches!(target, Some(None)) && next.vault_id.is_some() && next.file_path.is_some() && next.folder_id.is_some() && !home_file {
+            return Err(StoreError::new("EVAULT", ONLY_WITHIN_VAULT));
+        }
+        if let Some(Some(fid)) = &target
+            && next.file_path.is_some()
+            && next.vault_id.is_none()
+            && self.get_folder(fid).is_some_and(|t| t.vault_id.is_some() && !self.is_home(t.vault_id.as_deref()))
+        {
+            return Err(StoreError::new("EVAULT", "A linked file cannot be moved into a vault; copy its text into a new note there instead."));
+        }
+        if tags_in_file(&next)
+            && let Some(tags) = patch.tags.take()
+        {
+            let wanted = vaults::tag_list(Some(&tags));
+            if wanted != next.tags {
+                patch.body = Some(crate::front_matter::set_note_tags(patch.body.as_deref().unwrap_or(&next.body), &wanted));
+            }
+        }
+        if let (Some(body), Some(path)) = (patch.body.as_deref(), next.file_path.clone())
+            && body != next.body
+        {
+            if next.file_kind.as_deref() != Some("text") {
+                return Err(StoreError::new("EREADONLY", "This file type is read-only here."));
+            }
+            if !patch.force && next.file_mtime.is_some() {
+                let disk_mtime = file_steps::mtime_of(&*self.disk, Path::new(&path));
+                if disk_mtime.is_some() && disk_mtime != next.file_mtime {
+                    let on_disk = file_steps::read_text(&*self.disk, Path::new(&path)).ok().map(|t| t.body);
+                    if on_disk.as_deref() != Some(next.body.as_str()) && on_disk.as_deref() != Some(body) {
+                        return Err(StoreError::new("ECONFLICT", "This file changed on disk since it was opened."));
+                    }
+                }
+            }
+            next.file_mtime = Some(files.write_text(Path::new(&path), body)?);
+        }
+        if let Some(title) = patch.title.as_deref().filter(|t| *t != next.title && !home_file) {
+            next.title = if next.vault_id.is_some() && next.file_path.is_some() && next.file_kind.as_deref() == Some("text") {
+                self.rename_vault_file(&mut files, &mut next, title)?
+            } else {
+                title.to_owned()
+            };
             changed = true;
         }
-        if let Some(body) = patch.body.filter(|b| *b != next.body) {
+        if let Some(body) = patch.body.take().filter(|b| *b != next.body) {
             next.body = body;
             changed = true;
         }
-        if let Some(tags) = &patch.tags {
-            let tags = crate::text::parse_tags(&crate::value::tag_text(&tags.to_value()));
+        changed |= vaults::sync_file_tags(&mut next);
+        if home_file {
+            let title = patch.title.clone().unwrap_or_else(|| next.title.clone());
+            let body = next.lock.is_none().then(|| next.body.clone());
+            let title = self.home_rename(&mut files, &mut next, &title, body.as_deref())?;
+            if title != next.title {
+                next.title = title;
+                changed = true;
+            }
+        }
+        let mut folder_done = false;
+        if let Some(fid) = &target {
+            if next.vault_id.is_some() && next.file_path.is_some() {
+                if *fid != next.folder_id {
+                    if fid.is_none() && !home_file {
+                        return Err(StoreError::new("EVAULT", ONLY_WITHIN_VAULT));
+                    }
+                    next.file_path = Some(self.move_vault_file(&mut files, &mut next, fid.as_deref())?);
+                    next.folder_id.clone_from(fid);
+                    changed = true;
+                }
+                folder_done = true;
+            } else if let Some(t) = fid.as_deref().and_then(|f| self.get_folder(f)).filter(|t| next.file_path.is_none() && t.vault_id.is_some() && t.dir_path.is_some()).cloned() {
+                self.adopt(&mut files, &mut next, &t)?;
+                changed = true;
+                folder_done = true;
+            }
+        }
+        if let Some(tags) = patch.tags.as_ref().filter(|_| !tags_in_file(&next)) {
+            let tags = vaults::tag_list(Some(tags));
             if tags != next.tags {
                 next.tags = tags;
                 changed = true;
@@ -1200,14 +1271,19 @@ impl Store {
                 changed = true;
             }
         }
-        if let Some(fid) = folder_id.filter(|fid| *fid != next.folder_id) {
-            next.folder_id = fid;
-            changed = true;
+        if let Some(fid) = target.filter(|_| !folder_done) {
+            let fid = fid.filter(|f| self.get_folder(f).is_some());
+            if fid != next.folder_id {
+                next.folder_id = fid;
+                changed = true;
+            }
         }
-        if !changed {
+        if changed {
+            self.write_lock_file(&mut files, &mut next)?;
+        } else if next.file_path == current.file_path {
             return Ok(Some(current));
         }
-        self.change(move |lib, now| {
+        self.change_files(files, move |lib, now| {
             next.updated_at = now;
             let note = Arc::new(next);
             lib.notes[index] = Arc::clone(&note);
@@ -1247,21 +1323,25 @@ impl Store {
         if note.lock.is_some() {
             return Err(StoreError::locked());
         }
-        if note.vault_id.is_some() {
-            return Err(StoreError::not_ported("Copying a note in a notes folder on disk"));
-        }
-        let file_name = note.file_path.as_deref().map(|p| p.rsplit(['/', '\\']).next().unwrap_or(p)).unwrap_or("");
-        let title = if note.title.is_empty() { file_name } else { &note.title };
-        self.create(NoteInput {
-            title: Some(format!("{title} (copy)")),
+        let folder = note.folder_id.as_deref().and_then(|fid| self.get_folder(fid)).cloned();
+        let copy = |title: String, pinned: Option<bool>, folder_id: Option<String>| NoteInput {
+            title: Some(title),
             body: Some(note.body.clone()),
             tags: Some(Tags::List(note.tags.clone())),
-            folder_id: note.folder_id.clone(),
-            pinned: Some(false),
+            folder_id,
+            pinned,
             remind_at: None,
             keep_out_of_history: Some(note.keep_out_of_history),
-        })
-        .map(Some)
+        };
+        if self.is_home(note.vault_id.as_deref()) {
+            return self.create_home_note(copy(format!("{} (copy)", derive_title(&note.title, &note.body)), Some(false), None), folder.as_ref()).map(Some);
+        }
+        if let Some(f) = folder.as_ref().filter(|f| note.vault_id.is_some() && f.vault_id.is_some() && f.dir_path.is_some()) {
+            return self.create_vault_note(&f.id, copy(format!("{} (copy)", note.title), None, None)).map(Some);
+        }
+        let file_name = note.file_path.as_deref().map(crate::vault_files::base_name).unwrap_or("");
+        let title = if note.title.is_empty() { file_name } else { &note.title };
+        self.create(copy(format!("{title} (copy)"), Some(false), note.folder_id.clone())).map(Some)
     }
 
     pub fn trash(&mut self, id: &str) -> StoreResult<Option<Arc<Note>>> {
@@ -1270,12 +1350,15 @@ impl Store {
         if note.is_trashed() {
             return Ok(Some(Arc::clone(note)));
         }
-        if note.vault_id.is_some() && note.file_path.is_some() {
-            return Err(StoreError::not_ported("Trashing a note in a notes folder on disk"));
-        }
-        self.replace_note(index, |n, now| {
-            n.trashed_at = Some(now);
-            n.sticky = None;
+        let mut next = (**note).clone();
+        let mut files = self.file_steps();
+        self.move_to_vault_trash(&mut files, &mut next)?;
+        self.change_files(files, move |lib, now| {
+            next.trashed_at = Some(now);
+            next.sticky = None;
+            let note = Arc::new(next);
+            lib.notes[index] = Arc::clone(&note);
+            note
         })
         .map(Some)
     }
@@ -1286,22 +1369,24 @@ impl Store {
         if !note.is_trashed() {
             return Ok(Some(Arc::clone(note)));
         }
-        if note.vault_id.is_some() && note.file_path.is_some() {
-            return Err(StoreError::not_ported("Restoring a note in a notes folder on disk"));
+        let mut next = (**note).clone();
+        let mut files = self.file_steps();
+        self.move_out_of_vault_trash(&mut files, &mut next)?;
+        if next.folder_id.as_deref().is_some_and(|fid| self.get_folder(fid).is_none()) {
+            next.folder_id = None;
         }
-        let keeps_folder = note.folder_id.as_deref().is_some_and(|fid| self.get_folder(fid).is_some());
-        self.replace_note(index, move |n, now| {
-            n.trashed_at = None;
-            if !keeps_folder {
-                n.folder_id = None;
-            }
-            n.updated_at = now;
+        self.change_files(files, move |lib, now| {
+            next.trashed_at = None;
+            next.updated_at = now;
+            let note = Arc::new(next);
+            lib.notes[index] = Arc::clone(&note);
+            note
         })
         .map(Some)
     }
 
-    fn drop_notes(&mut self, ids: &HashSet<String>) -> StoreResult<usize> {
-        self.change_with(false, |lib, _| {
+    fn drop_notes(&mut self, files: FileSteps, ids: &HashSet<String>) -> StoreResult<usize> {
+        self.commit_change(false, Some(files), |lib, _| {
             let before = lib.notes.len();
             lib.notes.retain(|n| !ids.contains(&n.id));
             before - lib.notes.len()
@@ -1309,22 +1394,24 @@ impl Store {
     }
 
     pub fn destroy(&mut self, id: &str) -> StoreResult<bool> {
-        let Some(note) = self.get(id) else { return Ok(false) };
-        if note.vault_id.is_some() && note.file_path.is_some() {
-            return Err(StoreError::not_ported("Deleting a note in a notes folder on disk"));
-        }
-        self.drop_notes(&HashSet::from([id.to_owned()])).map(|n| n > 0)
+        let Some(note) = self.get(id).cloned() else { return Ok(false) };
+        let mut files = self.file_steps();
+        self.remove_note_file(&mut files, &note)?;
+        self.drop_notes(files, &HashSet::from([id.to_owned()])).map(|n| n > 0)
     }
 
     pub fn empty_trash(&mut self) -> StoreResult<usize> {
-        let trashed: HashSet<String> = self.library.notes.iter().filter(|n| n.is_trashed()).map(|n| n.id.clone()).collect();
+        let trashed: Vec<Arc<Note>> = self.library.notes.iter().filter(|n| n.is_trashed()).cloned().collect();
         if trashed.is_empty() {
             return Ok(0);
         }
-        if self.library.notes.iter().any(|n| trashed.contains(&n.id) && n.vault_id.is_some() && n.file_path.is_some()) {
-            return Err(StoreError::not_ported("Emptying the trash of notes in a notes folder on disk"));
+        let mut files = self.file_steps();
+        for n in &trashed {
+            if self.has_trashed_file(n) {
+                self.remove_note_file(&mut files, n)?;
+            }
         }
-        self.drop_notes(&trashed)
+        self.drop_notes(files, &trashed.iter().map(|n| n.id.clone()).collect())
     }
 
     pub fn descendant_ids(&self, id: &str) -> HashSet<String> {
@@ -1524,22 +1611,16 @@ impl Store {
     }
 
     pub fn create_folder(&mut self, name: &str, parent_id: Option<&str>) -> StoreResult<Folder> {
-        let parent = parent_id.and_then(|pid| self.get_folder(pid));
-        let on_disk = match parent {
-            Some(p) => p.vault_id.is_some() && p.dir_path.is_some(),
-            None => self.home_vault().is_some(),
-        };
-        if on_disk {
-            return Err(StoreError::not_ported("Creating a folder in a notes folder on disk"));
+        let parent = parent_id.and_then(|pid| self.get_folder(pid)).cloned();
+        let mut raw = Map::new();
+        raw.insert("name".to_owned(), Value::String(name.to_owned()));
+        if let Some(p) = &parent {
+            raw.insert("parentId".to_owned(), Value::String(p.id.clone()));
         }
-        let parent_id = parent.map(|p| p.id.clone());
-        self.change(move |lib, now| {
-            let mut raw = Map::new();
-            raw.insert("name".to_owned(), Value::String(name.to_owned()));
-            if let Some(pid) = parent_id {
-                raw.insert("parentId".to_owned(), Value::String(pid));
-            }
-            let folder = folder_from(&raw, now);
+        let mut folder = folder_from(&raw, self.now());
+        let mut files = self.file_steps();
+        self.folder_on_disk(&mut files, &mut folder, parent.as_ref())?;
+        self.change_files(files, move |lib, _| {
             lib.folders.push(folder.clone());
             folder
         })
@@ -1552,14 +1633,21 @@ impl Store {
     pub fn rename_folder(&mut self, id: &str, name: &str) -> StoreResult<Option<Folder>> {
         let Some(index) = self.folder_index(id) else { return Ok(None) };
         let next = clean_folder_name(&Value::String(name.to_owned()));
-        let f = &self.library.folders[index];
+        let f = self.library.folders[index].clone();
         if next == f.name {
-            return Ok(Some(f.clone()));
+            return Ok(Some(f));
         }
-        if f.vault_id.is_some() {
-            return Err(StoreError::not_ported("Renaming a folder on disk"));
-        }
-        self.change(move |lib, _| {
+        let mut files = self.file_steps();
+        let (next, new_dir) = self.rename_folder_dir(&mut files, &f, &next)?;
+        let vault_root = if self.is_vault_root(&f) { f.vault_id.clone() } else { None };
+        self.change_files(files, move |lib, _| {
+            if let (Some(old), Some(new_dir)) = (&f.dir_path, &new_dir) {
+                vaults::retarget(lib, old, new_dir);
+                lib.folders[index].dir_path = Some(new_dir.clone());
+            }
+            if let Some(v) = vault_root.and_then(|vid| lib.vaults.iter_mut().find(|v| v.id == vid)) {
+                v.name.clone_from(&next);
+            }
             lib.folders[index].name = next;
             lib.folders[index].clone()
         })
@@ -1579,11 +1667,27 @@ impl Store {
                 return Err("A folder cannot be moved into one of its own subfolders.".to_owned());
             }
         }
-        let f = &self.library.folders[index];
-        if f.parent_id.as_deref() != parent_id && (f.vault_id.is_some() || parent_id.and_then(|pid| self.get_folder(pid)).is_some_and(|p| p.vault_id.is_some())) {
-            return Err(StoreError::not_ported("Moving folders on disk").message);
-        }
         Ok(index)
+    }
+
+    fn relocate(&self, files: &mut FileSteps, index: usize, parent_id: Option<&str>) -> StoreResult<Result<Option<String>, String>> {
+        let f = &self.library.folders[index];
+        if f.parent_id.as_deref() == parent_id {
+            return Ok(Ok(None));
+        }
+        self.relocate_folder_dir(files, f, parent_id)
+    }
+
+    fn moved_folder(lib: &mut Library, index: usize, from: Option<String>, new_dir: Option<String>, parent_id: Option<String>) {
+        if let (Some(from), Some(new_dir)) = (from, new_dir) {
+            vaults::retarget(lib, &from, &new_dir);
+            lib.folders[index].name = crate::vault_files::base_name(&new_dir).to_owned();
+            lib.folders[index].dir_path = Some(new_dir);
+        }
+        if lib.folders[index].parent_id != parent_id {
+            lib.folders[index].parent_id = parent_id;
+            lib.folders[index].order = None;
+        }
     }
 
     pub fn move_folder(&mut self, id: &str, parent_id: Option<&str>) -> StoreResult<Result<Folder, String>> {
@@ -1595,10 +1699,15 @@ impl Store {
         if self.library.folders[index].parent_id.as_deref() == parent_id {
             return Ok(Ok(self.library.folders[index].clone()));
         }
+        let mut files = self.file_steps();
+        let new_dir = match self.relocate(&mut files, index, parent_id)? {
+            Ok(dir) => dir,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        let from = self.library.folders[index].dir_path.clone();
         let parent_id = parent_id.map(str::to_owned);
-        self.change(move |lib, _| {
-            lib.folders[index].parent_id = parent_id;
-            lib.folders[index].order = None;
+        self.change_files(files, move |lib, _| {
+            Self::moved_folder(lib, index, from, new_dir, parent_id);
             lib.folders[index].clone()
         })
         .map(Ok)
@@ -1621,14 +1730,20 @@ impl Store {
             Ok(index) => index,
             Err(reason) => return Ok(Err(reason)),
         };
+        let mut files = self.file_steps();
+        let new_dir = match self.relocate(&mut files, index, parent_id)? {
+            Ok(dir) => dir,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        let from = self.library.folders[index].dir_path.clone();
         let mut siblings: Vec<&Folder> = self.library.folders.iter().filter(|f| f.parent_id.as_deref() == parent_id && f.id != id).collect();
         siblings.sort_by(|a, b| self.compare_folders(a, b));
         let mut order: Vec<String> = siblings.iter().map(|f| f.id.clone()).collect();
         let at = before_id.and_then(|bid| order.iter().position(|fid| fid == bid)).unwrap_or(order.len());
         order.insert(at, id.to_owned());
         let parent_id = parent_id.map(str::to_owned);
-        self.change(move |lib, _| {
-            lib.folders[index].parent_id = parent_id;
+        self.change_files(files, move |lib, _| {
+            Self::moved_folder(lib, index, from, new_dir, parent_id);
             for (rank, fid) in order.iter().enumerate() {
                 if let Some(f) = lib.folders.iter_mut().find(|f| f.id == *fid) {
                     f.order = Some(rank as f64);
@@ -1640,15 +1755,17 @@ impl Store {
     }
 
     pub fn delete_folder(&mut self, id: &str) -> StoreResult<Option<Result<DeletedFolder, String>>> {
-        let Some(f) = self.get_folder(id) else { return Ok(None) };
-        if self.is_vault_root(f) {
+        let Some(f) = self.get_folder(id).cloned() else { return Ok(None) };
+        if self.is_vault_root(&f) {
             return Ok(Some(Err("Remove a vault in Settings; its files stay on disk.".to_owned())));
         }
-        if f.vault_id.is_some() && f.dir_path.is_some() {
-            return Err(StoreError::not_ported("Deleting a folder on disk"));
-        }
+        let mut files = self.file_steps();
+        let moved = self.empty_folder_dir(&mut files, &f)?;
         let parent = f.parent_id.clone();
-        self.change(move |lib, _| {
+        self.change_files(files, move |lib, _| {
+            if let Some(dir) = f.dir_path.as_deref().filter(|_| f.vault_id.is_some()) {
+                vaults::lift_out_of(lib, dir, &moved);
+            }
             let mut moved_notes = 0;
             for n in &mut lib.notes {
                 if n.folder_id.as_deref() == Some(id) {
@@ -1713,6 +1830,22 @@ impl Store {
         let parsed = markdown_to_note(filename, content);
         self.create(NoteInput { title: Some(parsed.title), body: Some(parsed.body), tags: Some(Tags::List(parsed.tags)), ..NoteInput::default() })
     }
+}
+
+fn note_fields(data: &NoteInput) -> Map<String, Value> {
+    let mut raw = Map::new();
+    let mut put = |key: &str, value: Option<Value>| {
+        if let Some(value) = value {
+            raw.insert(key.to_owned(), value);
+        }
+    };
+    put("title", data.title.clone().map(Value::String));
+    put("body", data.body.clone().map(Value::String));
+    put("tags", data.tags.as_ref().map(Tags::to_value));
+    put("pinned", data.pinned.map(Value::Bool));
+    put("remindAt", data.remind_at.map(|at| json!(at)));
+    put("keepOutOfHistory", data.keep_out_of_history.map(Value::Bool));
+    raw
 }
 
 fn set_aside_time(suffix: &str) -> Option<i64> {

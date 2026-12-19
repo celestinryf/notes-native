@@ -61,7 +61,7 @@ fn titles_of(store: &Store) -> Vec<String> {
 }
 
 #[test]
-fn an_old_file_is_upgraded_on_load_unless_it_has_file_notes_whose_tags_must_move_first() {
+fn an_old_file_is_upgraded_on_load_even_when_a_file_note_cannot_be_read() {
     let bench = Bench::new();
     write_library(&bench, &json!({ "notes": [{ "id": "n", "title": "plain" }] }));
     let store = bench.open();
@@ -69,11 +69,15 @@ fn an_old_file_is_upgraded_on_load_unless_it_has_file_notes_whose_tags_must_move
     assert_eq!(saved(&store)["schemaVersion"], json!(2), "upgraded and written back");
 
     let old = Bench::new();
-    write_library(&old, &json!({ "notes": [{ "id": "f", "title": "file", "filePath": "C:/v/a.md", "vaultId": "v" }], "vaults": [{ "id": "v", "path": "C:/v" }] }));
-    let mut store = old.open();
-    assert!(store.save_blocked.is_some());
-    assert_eq!(store.save().expect_err("paused").code, "ESAVEBLOCKED");
-    assert!(saved(&store).get("schemaVersion").is_none(), "the old file is left as it was");
+    let gone = old.dir.path().join("vault").join("a.md");
+    write_library(
+        &old,
+        &json!({ "notes": [{ "id": "f", "title": "file", "tags": ["kept"], "fileKind": "text", "filePath": gone, "vaultId": "v" }], "vaults": [{ "id": "v", "path": old.dir.path().join("vault") }] }),
+    );
+    let store = old.open();
+    assert_eq!(store.save_blocked, None);
+    assert_eq!(saved(&store)["schemaVersion"], json!(2));
+    assert_eq!(store.get("f").expect("f").tags, ["kept"], "tags stay in the app until the file can be read");
 }
 
 #[test]
@@ -393,30 +397,22 @@ fn with_home_vault(bench: &Bench) {
                 { "id": "linked", "title": "Linked", "filePath": "C:/elsewhere/b.pdf", "fileKind": "pdf" },
                 { "id": "loose", "title": "Loose" },
                 { "id": "binned", "title": "Binned", "filePath": "C:/Vault/.trash/c.md", "vaultId": "v", "trashedAt": 5 },
+                { "id": "recycled", "title": "Recycled", "filePath": "C:/$Recycle.Bin/S-1/$R1.md", "vaultId": "v", "trashedAt": 5 },
             ],
         }),
     );
 }
 
 #[test]
-fn anything_that_would_touch_files_on_disk_is_refused_and_changes_nothing() {
+fn what_slice_5b_still_owes_is_refused_and_changes_nothing() {
     let bench = Bench::new();
     with_home_vault(&bench);
     let mut store = bench.open();
     let before = store.serialize();
     let refused = |err: notes_core::store::StoreError| assert_eq!(err.code, "ENOTPORTED", "{err}");
-    refused(store.create(note("x")).expect_err("create"));
-    refused(store.create_folder("x", None).expect_err("folder at the top of the home vault"));
-    refused(store.create_folder("x", Some("vf")).expect_err("folder in a vault folder"));
-    refused(store.update("file", NotePatch { body: Some("new".to_owned()), ..NotePatch::default() }).expect_err("file body"));
-    refused(store.update("linked", NotePatch { title: Some("new".to_owned()), ..NotePatch::default() }).expect_err("linked title"));
-    refused(store.update("loose", NotePatch { folder_id: Some(Some("vf".to_owned())), ..NotePatch::default() }).expect_err("into a vault folder"));
-    refused(store.trash("file").expect_err("trash"));
-    refused(store.destroy("file").expect_err("destroy"));
-    refused(store.duplicate("file").expect_err("duplicate"));
-    refused(store.restore("binned").expect_err("restore"));
-    refused(store.empty_trash().expect_err("empty trash"));
-    refused(store.rename_folder("vf", "New").expect_err("rename"));
+    refused(store.restore("recycled").expect_err("restore from the Recycle Bin"));
+    assert_eq!(store.refresh_file_note("linked").expect("refresh"), (false, true), "a file that is gone is reported missing");
+    assert_eq!(store.update("linked", NotePatch { body: Some("new".to_owned()), ..NotePatch::default() }).expect_err("pdf body").code, "EREADONLY");
     assert!(matches!(store.delete_folder("vf"), Ok(Some(Err(_)))), "a vault root is removed in Settings");
     assert!(store.move_folder("plain", Some("vf")).expect("move").is_err());
     assert_eq!(store.serialize()["notes"], before["notes"]);
