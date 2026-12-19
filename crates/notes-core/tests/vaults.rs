@@ -820,6 +820,24 @@ fn a_note_file_that_cannot_be_read_before_an_edit_is_never_deleted_by_the_undo()
     assert_eq!(text(h.at(&["Keep.md"])), "before\n");
 }
 
+#[test]
+fn a_failed_save_after_a_case_only_rename_gives_the_file_its_old_name_back() {
+    let dir = temp("notes-vault-case-undo-");
+    let p = dir.path();
+    fs::write(p.join("plan.md"), "lower\n").expect("lower");
+    let bench = Bench::new();
+    let mut store = bench.open();
+    let v = add(&mut store, p);
+    scan(&mut store, &v);
+    let n = by_path(&store, &p.join("plan.md"));
+    bench.fail_writes(true);
+    store.update(&n.id, retitle("Plan")).expect_err("rename");
+    bench.fail_writes(false);
+    let names: Vec<String> = fs::read_dir(p).expect("dir").map(|e| e.expect("entry").file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, ["plan.md"]);
+    assert_eq!(text(p.join("plan.md")), "lower\n");
+}
+
 fn case_sensitive(dir: &Path) -> bool {
     fs::write(dir.join("probe"), "").expect("probe");
     let sensitive = !dir.join("PROBE").exists();

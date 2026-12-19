@@ -144,7 +144,7 @@ impl FileSteps {
         let mut complete = true;
         while let Some(step) = self.undo.pop() {
             let undone = match step {
-                Undo::Moved { from, to } => !self.disk.may_exist(&from) && move_path(&*self.disk, &to, &from).is_ok(),
+                Undo::Moved { from, to } => (!self.disk.may_exist(&from) || self.disk.same_entry(&from, &to)) && move_path(&*self.disk, &to, &from).is_ok(),
                 Undo::Created(file) => self.disk.remove(&file).is_ok(),
                 Undo::CreatedDir(dir) => self.disk.remove_dir(&dir).is_ok(),
                 Undo::RemovedDir(dir) => self.disk.create_dir_all(&dir).is_ok(),
