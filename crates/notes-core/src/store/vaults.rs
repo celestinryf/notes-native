@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
-use super::file_steps::{FileSteps, mtime_of, read_text, renamed_name, unique_name};
+use super::file_steps::{FileSteps, read_text, renamed_name, unique_name};
 use super::{Library, NoteInput, Store, StoreError, StoreResult, Tags, tags_in_file};
 use crate::files::{is_recycle_bin_path, safe_filename};
 use crate::front_matter::note_tags;
@@ -475,30 +475,6 @@ impl Store {
             note.file_mtime = Some(files.replace_file(Path::new(path), &lock_file_text(lock, &note.tags))?);
         }
         Ok(())
-    }
-
-    pub fn refresh_file_note(&mut self, id: &str) -> StoreResult<(bool, bool)> {
-        let Some(index) = self.index_of(id) else { return Ok((false, false)) };
-        let note = Arc::clone(&self.library.notes[index]);
-        let Some(path) = note.file_path.as_deref() else { return Ok((false, false)) };
-        if !self.disk.may_exist(Path::new(path)) {
-            return Ok((false, true));
-        }
-        if note.file_kind.as_deref() != Some("text") {
-            return Err(StoreError::not_ported("Reading this kind of file"));
-        }
-        let mtime = mtime_of(&*self.disk, Path::new(path));
-        if mtime == note.file_mtime {
-            return Ok((false, false));
-        }
-        let body = read_text(&*self.disk, Path::new(path))?.body;
-        let changed = body != note.body;
-        self.replace_note(index, move |n, _| {
-            n.body = body;
-            n.file_mtime = mtime;
-            sync_file_tags(n);
-        })?;
-        Ok((changed, false))
     }
 
     pub(super) fn move_vault_tags_into_files(&mut self) {

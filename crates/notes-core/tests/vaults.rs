@@ -925,14 +925,17 @@ fn a_targeted_scan_picks_up_a_new_file_and_a_removed_one_without_walking_the_tre
 }
 
 #[test]
-fn refreshing_a_file_of_a_kind_the_port_cannot_read_yet_is_refused() {
+fn refreshing_a_pdf_takes_its_time_from_disk_and_reports_a_change_without_reading_text() {
     let dir = make_vault_dir();
     let pdf = dir.path().join("a.pdf");
     fs::write(&pdf, "%PDF").expect("pdf");
     let bench = Bench::new();
     let mut store = bench.open();
     store.library.notes.push(Arc::new(sanitize_note(&json!({ "id": "pdf", "filePath": pdf, "fileKind": "pdf" }), 0).expect("note")));
-    expect_err(store.refresh_file_note("pdf"), "ENOTPORTED", "not in the native app yet");
+    assert_eq!(store.refresh_file_note("pdf").expect("refresh"), (true, false), "notes-app counts every refresh of a file that is not text as a change");
+    let refreshed = store.get("pdf").expect("pdf");
+    assert_eq!((refreshed.body.as_str(), refreshed.file_kind.as_deref(), refreshed.file_mtime.is_some()), ("", Some("pdf"), true));
+    assert_eq!(store.refresh_file_note("pdf").expect("again"), (false, false));
 }
 
 #[test]
