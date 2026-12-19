@@ -655,11 +655,14 @@ impl Store {
     }
 
     pub fn flush(&mut self) -> StoreResult<Vec<OutsideEdit>> {
-        let edits = self.sync_with_disk(false)?;
+        if self.save_blocked.is_some() {
+            return Ok(Vec::new());
+        }
+        let edit = self.take_outside_edit(false)?;
         if self.journal.records > 0 || self.journal.torn {
             self.save()?;
         }
-        Ok(edits)
+        Ok(self.announce(edit))
     }
 
     pub fn sync_with_disk(&mut self, set_aside_unreadable: bool) -> StoreResult<Vec<OutsideEdit>> {
@@ -667,9 +670,13 @@ impl Store {
             return Ok(Vec::new());
         }
         let edit = self.take_outside_edit(set_aside_unreadable)?;
+        Ok(self.announce(edit))
+    }
+
+    fn announce(&mut self, edit: Option<OutsideEdit>) -> Vec<OutsideEdit> {
         let mut edits = std::mem::take(&mut self.unannounced);
         edits.extend(edit);
-        Ok(edits)
+        edits
     }
 
     fn take_outside_edit(&mut self, set_aside_unreadable: bool) -> StoreResult<Option<OutsideEdit>> {
@@ -686,7 +693,8 @@ impl Store {
             return Ok(None);
         }
         if !pending {
-            let edit = if stamp.is_some() && stamp != self.base.stamp { self.read_outside_edit(set_aside_unreadable)? } else { OutsideEdit::Restored };
+            let edit = if stamp.is_some() && stamp != self.base.stamp { self.read_outside_edit(set_aside_unreadable)? } else { Some(OutsideEdit::Restored) };
+            let Some(edit) = edit else { return Ok(Some(OutsideEdit::Unreadable)) };
             if edit == OutsideEdit::Unreadable {
                 self.unreadable = stamp;
                 return Ok(Some(edit));
@@ -704,21 +712,20 @@ impl Store {
         Ok(None)
     }
 
-    fn read_outside_edit(&mut self, set_aside_unreadable: bool) -> StoreResult<OutsideEdit> {
+    fn read_outside_edit(&mut self, set_aside_unreadable: bool) -> StoreResult<Option<OutsideEdit>> {
         let text = match self.disk.read(&self.file) {
-            Ok(None) => return Ok(OutsideEdit::Restored),
-            Ok(Some(text)) => Some(text),
-            Err(_) => None,
+            Ok(None) => return Ok(Some(OutsideEdit::Restored)),
+            Ok(Some(text)) => text,
+            Err(_) => return Ok(None),
         };
-        let doc = text.and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(Value::is_object);
-        let Some(doc) = doc else {
-            return if set_aside_unreadable { Ok(OutsideEdit::SetAside { file: self.set_aside_outside_copy()? }) } else { Ok(OutsideEdit::Unreadable) };
+        let Some(doc) = serde_json::from_str::<Value>(&text).ok().filter(Value::is_object) else {
+            return if set_aside_unreadable { Ok(Some(OutsideEdit::SetAside { file: self.set_aside_outside_copy()? })) } else { Ok(Some(OutsideEdit::Unreadable)) };
         };
         let theirs_id = doc.get("journalId").and_then(Value::as_str);
         if self.base.journal_id.is_none() || theirs_id != self.base.journal_id.as_deref() {
-            return Ok(OutsideEdit::SetAside { file: self.set_aside_outside_copy()? });
+            return Ok(Some(OutsideEdit::SetAside { file: self.set_aside_outside_copy()? }));
         }
-        Ok(self.merge_outside(&doc))
+        Ok(Some(self.merge_outside(&doc)))
     }
 
     fn set_aside_outside_copy(&self) -> StoreResult<PathBuf> {
@@ -829,6 +836,7 @@ impl Store {
             }
         }
         self.library.folders = kept;
+        self.base.folders = theirs;
         changed
     }
 
@@ -837,8 +845,9 @@ impl Store {
         if let Some(fields) = theirs.as_object_mut() {
             fields.extend(raw.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
-        let theirs = sanitize_settings(&theirs).to_value();
-        let base = self.base.settings.to_value();
+        let theirs_settings = sanitize_settings(&theirs);
+        let theirs = theirs_settings.to_value();
+        let base = std::mem::replace(&mut self.base.settings, theirs_settings).to_value();
         let ours = self.library.settings.to_value();
         let known = Settings::default().to_value();
         let mut patch = Map::new();

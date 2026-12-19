@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};
 
 use notes_core::store::{NoteInput, NotePatch, OutsideEdit, Store};
@@ -405,6 +406,59 @@ fn an_outside_edit_that_cannot_be_kept_aside_fails_the_sync_and_changes_nothing(
     assert_eq!(store.sync_with_disk(false).expect_err("no copy, no write").code, "EPERM");
     assert!(!pinned(&store, &a));
     assert_eq!(read_doc(&store), doc, "the outside file is not written over");
+}
+
+#[test]
+fn a_second_outside_edit_while_writes_keep_failing_is_merged_against_the_first_not_the_old_base() {
+    let bench = Bench::new();
+    let (mut store, _, _) = two_notes(&bench);
+    let f = store.create_folder("Work", None).expect("f").id;
+    store.save().expect("save");
+    bench.fail_writes(true);
+    edit_outside(&store, |doc| {
+        doc["settings"]["fontSize"] = json!(18);
+        doc["folders"][0]["name"] = json!("First");
+    });
+    assert!(store.sync_with_disk(false).is_err());
+    edit_outside(&store, |doc| {
+        doc["settings"]["fontSize"] = json!(20);
+        doc["folders"][0]["name"] = json!("Second");
+    });
+    assert!(store.sync_with_disk(false).is_err());
+    bench.fail_writes(false);
+    bench.clock.tick(2000);
+    sync(&mut store);
+    assert_eq!(store.settings().font_size, 20);
+    assert_eq!(store.get_folder(&f).expect("f").name, "Second");
+    let again = bench.open();
+    assert_eq!((again.settings().font_size, again.get_folder(&f).expect("f").name.as_str()), (20, "Second"));
+}
+
+#[test]
+fn a_notes_json_that_cannot_be_read_for_a_moment_is_read_again_at_the_next_sync() {
+    let bench = Bench::new();
+    let (mut store, a, _) = two_notes(&bench);
+    edit_outside(&store, |doc| row(doc, &a)["pinned"] = json!(true));
+    bench.faults.reads.store(true, Ordering::SeqCst);
+    assert_eq!(sync(&mut store), [OutsideEdit::Unreadable]);
+    bench.faults.reads.store(false, Ordering::SeqCst);
+    assert_eq!(merged(&sync(&mut store)).0, std::slice::from_ref(&a), "the same file, once free, is merged");
+    assert!(pinned(&store, &a));
+}
+
+#[test]
+fn a_flush_whose_save_fails_keeps_the_news_for_the_next_sync() {
+    let bench = Bench::new();
+    let (mut store, a, _) = two_notes(&bench);
+    edit_outside(&store, |doc| {
+        doc.as_object_mut().expect("doc").remove("journalId");
+    });
+    store.save().expect("a full save keeps the outside file aside");
+    store.update(&a, NotePatch { body: Some("pending".to_owned()), ..NotePatch::default() }).expect("appended");
+    bench.fail_writes(true);
+    assert!(store.flush().is_err());
+    bench.fail_writes(false);
+    set_aside_file(&sync(&mut store));
 }
 
 #[test]
