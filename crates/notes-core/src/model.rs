@@ -149,7 +149,8 @@ pub struct Note {
     pub folder_id: Option<String>,
     pub file_path: Option<String>,
     pub file_kind: Option<String>,
-    pub file_mtime: Option<i64>,
+    #[serde(serialize_with = "serialize_optional_number")]
+    pub file_mtime: Option<f64>,
     pub vault_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trashed_from: Option<String>,
@@ -188,7 +189,7 @@ pub fn note_from(raw: &Map<String, Value>, now: i64) -> Note {
         folder_id: non_empty_string(raw.get("folderId")),
         file_path: non_empty_string(raw.get("filePath")),
         file_kind: field(raw, "fileKind").as_str().filter(|k| FILE_KINDS.contains(k)).map(str::to_owned),
-        file_mtime: time(field(raw, "fileMtime")),
+        file_mtime: finite(field(raw, "fileMtime")),
         vault_id: non_empty_string(raw.get("vaultId")),
         trashed_from: non_empty_string(raw.get("trashedFrom")),
         sticky: sanitize_sticky(field(raw, "sticky")),
@@ -270,10 +271,6 @@ fn base_name(path: &str) -> &str {
     trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed)
 }
 
-fn resolved(path: &str) -> String {
-    std::path::absolute(path).map_or_else(|_| path.to_owned(), |p| p.to_string_lossy().into_owned())
-}
-
 pub fn sanitize_vault(raw: &Value, now: i64) -> Option<Vault> {
     let raw = object_like(raw)?;
     let path = non_empty_string(raw.get("path"))?;
@@ -282,7 +279,7 @@ pub fn sanitize_vault(raw: &Value, now: i64) -> Option<Vault> {
     Some(Vault {
         id: non_empty_string(raw.get("id")).unwrap_or_else(new_id),
         name: clean_folder_name(&name),
-        path: resolved(&path),
+        path: crate::vault_files::resolved(&path),
         remote: field(raw, "remote").as_str().map(|r| js::prefix16(js::trim(r), 500).to_owned()).unwrap_or_default(),
         auto_sync: field(raw, "autoSync") != &Value::Bool(false),
         sync_minutes: if minutes.is_finite() { round(minutes).clamp(1.0, 240.0) as i64 } else { 5 },

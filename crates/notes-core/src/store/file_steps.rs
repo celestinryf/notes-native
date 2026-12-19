@@ -1,0 +1,157 @@
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use super::{StoreError, StoreResult};
+use crate::disk::Disk;
+use crate::vault_files::{MAX_TEXT_BYTES, crlf_file, decode_text, encode_text, has_bom};
+
+pub(crate) struct TextFile {
+    pub body: String,
+    pub mtime: f64,
+}
+
+pub(crate) fn read_text(disk: &dyn Disk, file: &Path) -> StoreResult<TextFile> {
+    let stamp = disk.stamp(file).ok_or_else(|| StoreError::from(io::Error::new(ErrorKind::NotFound, format!("{} is not a file", file.display()))))?;
+    if stamp.size > MAX_TEXT_BYTES {
+        return Err(StoreError::new("ETOOBIG", "File is larger than 4 MB"));
+    }
+    let body = decode_text(&disk.read_bytes(file)?).ok_or_else(|| StoreError::new("EENCODING", "Not UTF-8 text"))?;
+    Ok(TextFile { body, mtime: stamp.mtime_ms })
+}
+
+pub(crate) fn mtime_of(disk: &dyn Disk, file: &Path) -> Option<f64> {
+    disk.stamp(file).map(|s| s.mtime_ms)
+}
+
+pub(crate) fn unique_name(disk: &dyn Disk, dir: &Path, base: &str, ext: &str) -> String {
+    let mut candidate = format!("{base}{ext}");
+    let mut i = 2;
+    while disk.may_exist(&dir.join(&candidate)) {
+        candidate = format!("{base} {i}{ext}");
+        i += 1;
+    }
+    candidate
+}
+
+fn move_path(disk: &dyn Disk, from: &Path, to: &Path) -> io::Result<()> {
+    match disk.rename(from, to) {
+        Err(err) if err.kind() == ErrorKind::CrossesDevices && disk.kind(from) == Some(crate::disk::EntryKind::File) => {
+            disk.copy(from, to)?;
+            if let Err(err) = disk.remove(from) {
+                let _ = disk.remove(to);
+                return Err(err);
+            }
+            Ok(())
+        }
+        done => done,
+    }
+}
+
+enum Undo {
+    Moved { from: PathBuf, to: PathBuf },
+    Created(PathBuf),
+    CreatedDir(PathBuf),
+    RemovedDir(PathBuf),
+    Rewrote { file: PathBuf, before: Option<Vec<u8>> },
+}
+
+pub(crate) struct FileSteps {
+    disk: Arc<dyn Disk>,
+    undo: Vec<Undo>,
+    remove_after: Vec<PathBuf>,
+}
+
+impl FileSteps {
+    pub fn new(disk: Arc<dyn Disk>) -> Self {
+        Self { disk, undo: Vec::new(), remove_after: Vec::new() }
+    }
+
+    pub fn create_dir_all(&mut self, dir: &Path) -> io::Result<()> {
+        let mut missing = Vec::new();
+        let mut current = Some(dir);
+        while let Some(d) = current.filter(|d| !self.disk.may_exist(d)) {
+            missing.push(d.to_path_buf());
+            current = d.parent();
+        }
+        self.disk.create_dir_all(dir)?;
+        self.undo.extend(missing.into_iter().rev().map(Undo::CreatedDir));
+        Ok(())
+    }
+
+    pub fn create_file(&mut self, file: &Path, text: &str) -> io::Result<f64> {
+        self.disk.create_new(file, text.as_bytes())?;
+        self.undo.push(Undo::Created(file.to_path_buf()));
+        mtime_of(&*self.disk, file).ok_or_else(|| io::Error::new(ErrorKind::NotFound, "the new file vanished"))
+    }
+
+    pub fn move_path(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        move_path(&*self.disk, from, to)?;
+        self.undo.push(Undo::Moved { from: from.to_path_buf(), to: to.to_path_buf() });
+        Ok(())
+    }
+
+    pub fn write_text(&mut self, file: &Path, body: &str) -> StoreResult<f64> {
+        let before = self.disk.read_bytes(file).ok();
+        let old = before.as_deref().unwrap_or_default();
+        self.disk.write_in_place(file, &encode_text(body, crlf_file(old), has_bom(old)))?;
+        self.undo.push(Undo::Rewrote { file: file.to_path_buf(), before });
+        Ok(mtime_of(&*self.disk, file).ok_or_else(|| io::Error::new(ErrorKind::NotFound, "the written file vanished"))?)
+    }
+
+    pub fn replace_file(&mut self, file: &Path, text: &str) -> io::Result<f64> {
+        let before = self.disk.read_bytes(file).ok();
+        self.disk.write_atomic(file, text)?;
+        self.undo.push(Undo::Rewrote { file: file.to_path_buf(), before });
+        mtime_of(&*self.disk, file).ok_or_else(|| io::Error::new(ErrorKind::NotFound, "the written file vanished"))
+    }
+
+    pub fn remove_dir(&mut self, dir: &Path) -> bool {
+        let removed = self.disk.remove_dir(dir).is_ok();
+        if removed {
+            self.undo.push(Undo::RemovedDir(dir.to_path_buf()));
+        }
+        removed
+    }
+
+    pub fn remove_after_commit(&mut self, file: &Path) -> io::Result<()> {
+        let dir = file.parent().unwrap_or(Path::new(""));
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let aside = dir.join(unique_name(&*self.disk, dir, &format!(".{name}"), ".notes-removed"));
+        self.move_path(file, &aside)?;
+        self.remove_after.push(aside);
+        Ok(())
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let mut complete = true;
+        while let Some(step) = self.undo.pop() {
+            let undone = match step {
+                Undo::Moved { from, to } => !self.disk.may_exist(&from) && move_path(&*self.disk, &to, &from).is_ok(),
+                Undo::Created(file) => self.disk.remove(&file).is_ok(),
+                Undo::CreatedDir(dir) => self.disk.remove_dir(&dir).is_ok(),
+                Undo::RemovedDir(dir) => self.disk.create_dir_all(&dir).is_ok(),
+                Undo::Rewrote { file, before: Some(bytes) } => self.disk.write_in_place(&file, &bytes).is_ok(),
+                Undo::Rewrote { file, before: None } => self.disk.remove(&file).is_ok(),
+            };
+            complete &= undone;
+        }
+        self.remove_after.clear();
+        complete
+    }
+
+    pub fn finish(mut self) {
+        self.undo.clear();
+        for file in std::mem::take(&mut self.remove_after) {
+            let _ = self.disk.remove(&file);
+        }
+    }
+}
+
+impl Drop for FileSteps {
+    fn drop(&mut self) {
+        if !self.undo.is_empty() {
+            self.undo();
+        }
+    }
+}

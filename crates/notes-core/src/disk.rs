@@ -17,6 +17,36 @@ pub trait Disk: Send + Sync {
     fn stamp(&self, file: &Path) -> Option<Stamp>;
     fn append(&self, file: &Path, text: &str) -> io::Result<()>;
     fn truncate(&self, file: &Path, len: u64) -> io::Result<()>;
+    fn entries(&self, dir: &Path) -> io::Result<Vec<Entry>>;
+    fn kind(&self, path: &Path) -> Option<EntryKind>;
+    fn is_dir(&self, path: &Path) -> bool;
+    fn read_bytes(&self, file: &Path) -> io::Result<Vec<u8>>;
+    fn write_in_place(&self, file: &Path, bytes: &[u8]) -> io::Result<()>;
+    fn create_new(&self, file: &Path, bytes: &[u8]) -> io::Result<()>;
+    fn remove_dir(&self, dir: &Path) -> io::Result<()>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    Dir,
+    File,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub name: String,
+    pub kind: EntryKind,
+}
+
+fn kind_of(file_type: fs::FileType) -> EntryKind {
+    if file_type.is_dir() {
+        EntryKind::Dir
+    } else if file_type.is_file() {
+        EntryKind::File
+    } else {
+        EntryKind::Other
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -221,6 +251,40 @@ impl Disk for RealDisk {
             out.set_len(len)?;
             out.sync_data()
         })
+    }
+
+    fn entries(&self, dir: &Path) -> io::Result<Vec<Entry>> {
+        fs::read_dir(dir)?.map(|entry| entry.and_then(|e| Ok(Entry { name: e.file_name().to_string_lossy().into_owned(), kind: kind_of(e.file_type()?) }))).collect()
+    }
+
+    fn kind(&self, path: &Path) -> Option<EntryKind> {
+        fs::symlink_metadata(path).ok().map(|meta| kind_of(meta.file_type()))
+    }
+
+    fn is_dir(&self, path: &Path) -> bool {
+        fs::metadata(path).is_ok_and(|meta| meta.is_dir())
+    }
+
+    fn read_bytes(&self, file: &Path) -> io::Result<Vec<u8>> {
+        fs::read(file)
+    }
+
+    fn write_in_place(&self, file: &Path, bytes: &[u8]) -> io::Result<()> {
+        retry_while_busy(|| fs::write(file, bytes))
+    }
+
+    fn create_new(&self, file: &Path, bytes: &[u8]) -> io::Result<()> {
+        let mut out = OpenOptions::new().write(true).create_new(true).open(file)?;
+        if let Err(err) = out.write_all(bytes).and_then(|()| out.sync_all()) {
+            drop(out);
+            let _ = fs::remove_file(file);
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn remove_dir(&self, dir: &Path) -> io::Result<()> {
+        fs::remove_dir(dir)
     }
 }
 
