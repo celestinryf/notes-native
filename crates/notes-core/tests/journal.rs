@@ -276,7 +276,9 @@ fn a_notes_json_changed_by_another_program_is_kept_aside_before_notes_writes_ove
     let mut store = compacted(&bench);
     let outside = "{\"notes\":[{\"id\":\"o\",\"title\":\"written outside\"}]}";
     fs::write(&store.file, outside).expect("outside write");
-    store.create(note("second")).expect("second");
+    store.create(note("second")).expect("appended; notes.json is not touched");
+    assert_eq!(read(&store.file), outside);
+    store.save().expect("a full save");
     let kept = names_starting(&bench, "notes.json.outside-");
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(read(&bench.dir.path().join(&kept[0])), outside);
@@ -290,7 +292,7 @@ fn a_notes_json_that_cannot_be_kept_aside_is_not_overwritten() {
     let outside = "{\"notes\":[]}";
     fs::write(&store.file, outside).expect("outside write");
     bench.refuse_moves_to(Some(".outside-"));
-    assert_eq!(store.create(note("second")).expect_err("not saved").code, "EPERM");
+    assert_eq!(store.save().expect_err("not saved").code, "EPERM");
     assert_eq!(read(&store.file), outside);
     assert_eq!(titles(&store), ["first"]);
 }
