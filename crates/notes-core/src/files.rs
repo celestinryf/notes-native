@@ -1,3 +1,6 @@
+use std::path::Path;
+
+use crate::disk::Disk;
 use crate::js;
 use crate::js::js_regex;
 use crate::links::WEB_LINK_EXT;
@@ -23,6 +26,10 @@ impl FileKind {
             Self::Image => "image",
             Self::Binary => "binary",
         }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Text, Self::Pdf, Self::Docx, Self::Sheet, Self::Image, Self::Binary].into_iter().find(|k| k.name() == name)
     }
 
     pub fn holds_text(self) -> bool {
@@ -51,6 +58,80 @@ impl<'a> FileRef<'a> {
 }
 
 const OOXML_EXT: [&str; 4] = ["docx", "docm", "dotx", "dotm"];
+const WORD_EXT: [&str; 8] = ["docx", "docm", "dotx", "dotm", "doc", "dot", "rtf", "odt"];
+const SHEET_EXT: [&str; 5] = ["xlsx", "xlsm", "xls", "xlsb", "ods"];
+const TEXT_EXT: [&str; 69] = [
+    "md",
+    "markdown",
+    "mdx",
+    "txt",
+    "text",
+    "tex",
+    "latex",
+    "bib",
+    "rst",
+    "adoc",
+    "org",
+    "json",
+    "jsonc",
+    "yaml",
+    "yml",
+    "toml",
+    "ini",
+    "cfg",
+    "conf",
+    "env",
+    "properties",
+    "csv",
+    "tsv",
+    "log",
+    "xml",
+    "html",
+    "htm",
+    "svg",
+    "css",
+    "scss",
+    "less",
+    "js",
+    "mjs",
+    "cjs",
+    "ts",
+    "tsx",
+    "jsx",
+    "py",
+    "rb",
+    "go",
+    "rs",
+    "java",
+    "kt",
+    "c",
+    "h",
+    "cpp",
+    "hpp",
+    "cc",
+    "cs",
+    "swift",
+    "php",
+    "sh",
+    "bash",
+    "zsh",
+    "ps1",
+    "bat",
+    "cmd",
+    "sql",
+    "lua",
+    "luau",
+    "r",
+    "m",
+    "pl",
+    "url",
+    "gitignore",
+    "gitattributes",
+    "editorconfig",
+    "dockerfile",
+    "makefile",
+];
+const SNIFF_BYTES: usize = 8192;
 const HTML_PAGE_EXT: [&str; 2] = ["html", "htm"];
 
 pub fn image_mime(ext: &str) -> Option<&'static str> {
@@ -80,6 +161,29 @@ pub fn ext_of(file_path: &str) -> String {
 
 fn markdown_ext() -> &'static regex::Regex {
     js_regex!(r"\.(md|markdown|mdx)$", "i")
+}
+
+fn kind_of_ext(ext: &str) -> Option<FileKind> {
+    if ext == "pdf" {
+        Some(FileKind::Pdf)
+    } else if WORD_EXT.contains(&ext) {
+        Some(FileKind::Docx)
+    } else if SHEET_EXT.contains(&ext) {
+        Some(FileKind::Sheet)
+    } else if image_mime(ext).is_some() {
+        Some(FileKind::Image)
+    } else if TEXT_EXT.contains(&ext) {
+        Some(FileKind::Text)
+    } else {
+        None
+    }
+}
+
+pub fn kind_of(disk: &dyn Disk, file_path: &str) -> FileKind {
+    kind_of_ext(&ext_of(file_path)).unwrap_or_else(|| match disk.read_start(Path::new(file_path), SNIFF_BYTES) {
+        Ok(start) if !start.contains(&0) => FileKind::Text,
+        _ => FileKind::Binary,
+    })
 }
 
 pub fn is_markdown_path(path: &str) -> bool {

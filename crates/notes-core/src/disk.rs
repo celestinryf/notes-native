@@ -1,5 +1,5 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::sleep;
@@ -21,6 +21,7 @@ pub trait Disk: Send + Sync {
     fn kind(&self, path: &Path) -> Option<EntryKind>;
     fn is_dir(&self, path: &Path) -> bool;
     fn read_bytes(&self, file: &Path) -> io::Result<Vec<u8>>;
+    fn read_start(&self, file: &Path, max: usize) -> io::Result<Vec<u8>>;
     fn write_in_place(&self, file: &Path, bytes: &[u8]) -> io::Result<()>;
     fn create_new(&self, file: &Path, bytes: &[u8]) -> io::Result<()>;
     fn remove_dir(&self, dir: &Path) -> io::Result<()>;
@@ -285,6 +286,12 @@ impl Disk for RealDisk {
 
     fn read_bytes(&self, file: &Path) -> io::Result<Vec<u8>> {
         fs::read(file)
+    }
+
+    fn read_start(&self, file: &Path, max: usize) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        File::open(file)?.take(max as u64).read_to_end(&mut bytes)?;
+        Ok(bytes)
     }
 
     fn write_in_place(&self, file: &Path, bytes: &[u8]) -> io::Result<()> {
