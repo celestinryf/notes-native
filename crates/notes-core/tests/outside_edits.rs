@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};
 
-use notes_core::store::{NoteInput, NotePatch, OutsideEdit, Store};
+use notes_core::store::{LinkOpts, NoteInput, NotePatch, OutsideEdit, Store};
 use serde_json::{Value, json};
 
 #[path = "support/library.rs"]
@@ -632,4 +632,65 @@ fn an_outside_relink_of_a_linked_file_points_the_note_at_the_new_file_to_be_read
     assert_eq!(merged(&edits).2, ["l".to_owned()]);
     let linked = store.get("l").expect("l");
     assert_eq!((linked.file_path.as_deref(), linked.file_mtime), (Some("C:/new.txt"), None));
+}
+
+#[test]
+fn an_outside_edit_that_unlinks_a_linked_file_leaves_the_note_without_a_file_and_reads_nothing() {
+    let bench = Bench::new();
+    let mut store = bench.open();
+    let files = tempfile::tempdir().expect("files");
+    let file = files.path().join("linked.txt");
+    fs::write(&file, "text").expect("file");
+    let n = store.link_file(&file.to_string_lossy(), LinkOpts::default()).expect("link");
+    store.save().expect("full save");
+    edit_outside(&store, |doc| row(doc, &n.id)["filePath"] = Value::Null);
+    let edits = sync(&mut store);
+    let (notes, _, refresh, _, _) = merged(&edits);
+    assert_eq!((notes, refresh), (std::slice::from_ref(&n.id), [].as_slice()));
+    let after = store.get(&n.id).expect("n");
+    assert_eq!((after.file_path.as_deref(), after.file_mtime), (None, None));
+}
+
+#[test]
+fn an_outside_relink_of_a_linked_file_points_the_note_at_the_new_file_which_is_read_again() {
+    let bench = Bench::new();
+    let mut store = bench.open();
+    let files = tempfile::tempdir().expect("files");
+    let old_file = files.path().join("old.txt");
+    let new_file = files.path().join("new.txt");
+    fs::write(&old_file, "old text").expect("old");
+    fs::write(&new_file, "new text").expect("new");
+    let n = store.link_file(&old_file.to_string_lossy(), LinkOpts::default()).expect("link");
+    store.save().expect("full save");
+    let new_path = new_file.to_string_lossy().into_owned();
+    edit_outside(&store, |doc| row(doc, &n.id)["filePath"] = json!(new_path));
+    let edits = sync(&mut store);
+    assert_eq!(merged(&edits).2, std::slice::from_ref(&n.id));
+    let relinked = store.get(&n.id).expect("n");
+    assert_eq!((relinked.file_path.as_deref(), relinked.file_mtime), (Some(new_path.as_str()), None));
+    store.refresh_file_note(&n.id).expect("refresh");
+    assert_eq!(store.get(&n.id).expect("n").body, "new text");
+}
+
+#[test]
+fn a_linked_file_added_from_outside_is_read_from_disk_not_from_the_rows_text() {
+    let bench = Bench::new();
+    let (mut store, _, b) = two_notes(&bench);
+    let files = tempfile::tempdir().expect("files");
+    let file = files.path().join("added.txt");
+    fs::write(&file, "on disk").expect("file");
+    let path = file.to_string_lossy().into_owned();
+    edit_outside(&store, |doc| {
+        let mut added = row(doc, &b).clone();
+        for (key, value) in
+            [("id", json!("linked")), ("title", json!("added.txt")), ("body", json!("stale")), ("filePath", json!(path)), ("fileKind", json!("text")), ("fileMtime", json!(1))]
+        {
+            added[key] = value;
+        }
+        doc["notes"].as_array_mut().expect("notes").push(added);
+    });
+    let edits = sync(&mut store);
+    assert_eq!(merged(&edits).2, ["linked".to_owned()]);
+    store.refresh_file_note("linked").expect("refresh");
+    assert_eq!(store.get("linked").expect("linked").body, "on disk");
 }
