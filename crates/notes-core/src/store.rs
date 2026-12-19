@@ -9,7 +9,8 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::disk::{Disk, KEPT_BEFORE_INFIX, RealDisk, Stamp, is_sharing_violation, temp_path};
-use crate::files::{file_stamp, parse_file_stamp, safe_filename};
+use crate::files::{FileKind, file_stamp, parse_file_stamp, safe_filename};
+use crate::front_matter::file_keeps_tags;
 use crate::journal::{self, Journal};
 use crate::locale::system_locale;
 use crate::model::{Folder, Live, Note, Settings, Vault, clean_folder_name, folder_from, note_from, sanitize_folder, sanitize_note, sanitize_settings, sanitize_vault};
@@ -30,6 +31,7 @@ const SET_ASIDE_KEPT: usize = 3;
 const SET_ASIDE_MAX_AGE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const STALE_JOURNAL_INFIX: &str = ".stale-";
 const OUTSIDE_COPY_INFIX: &str = ".outside-";
+const OUTSIDE_WRITE_RETRY_MS: i64 = 2000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreError {
@@ -284,6 +286,81 @@ pub struct Store {
     words: TextOrder,
     last_backup_at: Option<i64>,
     journal: JournalState,
+    base: Base,
+    touched: HashSet<String>,
+    taken: Option<Taken>,
+    unreadable: Option<Stamp>,
+    unannounced: Vec<OutsideEdit>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum OutsideEdit {
+    Merged { notes: Vec<String>, dropped: Vec<String>, refresh: Vec<String>, settings: Vec<String>, settings_before: Box<Settings>, folders: bool },
+    SetAside { file: PathBuf },
+    Restored,
+    Unreadable,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Base {
+    stamp: Option<Stamp>,
+    journal_id: Option<String>,
+    settings: Settings,
+    folders: Vec<Folder>,
+}
+
+#[derive(Debug, Clone)]
+struct Taken {
+    stamp: Option<Stamp>,
+    edits: Vec<OutsideEdit>,
+    failed_at: Option<i64>,
+}
+
+enum RowTaken {
+    Same,
+    Changed,
+    Relinked,
+}
+
+fn tags_in_file(n: &Note) -> bool {
+    n.lock.is_none() && file_keeps_tags(n.vault_id.as_deref(), (n.file_kind.as_deref() == Some("text")).then_some(FileKind::Text), n.file_path.as_deref())
+}
+
+fn keep_file_owned_fields(ours: &Note, next: &mut Note) {
+    if ours.file_path.is_none() {
+        return;
+    }
+    next.body.clone_from(&ours.body);
+    next.file_mtime = ours.file_mtime;
+    next.file_kind.clone_from(&ours.file_kind);
+    next.lock.clone_from(&ours.lock);
+    if tags_in_file(ours) {
+        next.tags.clone_from(&ours.tags);
+    }
+    if ours.vault_id.is_some() {
+        next.title.clone_from(&ours.title);
+        next.file_path.clone_from(&ours.file_path);
+        next.folder_id.clone_from(&ours.folder_id);
+        next.vault_id.clone_from(&ours.vault_id);
+    }
+}
+
+fn take_outside_row(ours: &Note, theirs: &Note) -> (Note, RowTaken) {
+    let relinked = ours.vault_id.is_none() && theirs.file_path != ours.file_path;
+    let mut next = theirs.clone();
+    if relinked {
+        next.file_mtime = None;
+    } else {
+        keep_file_owned_fields(ours, &mut next);
+    }
+    let taken = if next == *ours {
+        RowTaken::Same
+    } else if relinked {
+        RowTaken::Relinked
+    } else {
+        RowTaken::Changed
+    };
+    (next, taken)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -293,7 +370,6 @@ struct JournalState {
     bytes: u64,
     records: usize,
     base_bytes: u64,
-    base_stamp: Option<Stamp>,
     last_compacted_at: Option<i64>,
     stale: bool,
     kept_as: Option<PathBuf>,
@@ -350,6 +426,11 @@ impl Store {
             words: TextOrder::new(&locale),
             last_backup_at: None,
             journal: JournalState::default(),
+            base: Base::default(),
+            touched: HashSet::new(),
+            taken: None,
+            unreadable: None,
+            unannounced: Vec::new(),
         }
     }
 
@@ -381,6 +462,11 @@ impl Store {
         self.save_blocked = None;
         self.recovered_from_backup = false;
         self.journal = JournalState::default();
+        self.base = Base::default();
+        self.touched.clear();
+        self.taken = None;
+        self.unreadable = None;
+        self.unannounced.clear();
         if let Err(err) = self.disk.create_dir_all(&self.dir) {
             self.load_error = Some(err.to_string());
         }
@@ -408,6 +494,12 @@ impl Store {
                 }
             },
         };
+        let now = self.now();
+        let on_disk = raw.as_ref().and_then(Value::as_object);
+        self.base.journal_id = on_disk.and_then(|d| d.get("journalId")).and_then(Value::as_str).map(str::to_owned);
+        self.base.settings = sanitize_settings(on_disk.and_then(|d| d.get("settings")).unwrap_or(&Value::Null));
+        self.base.folders =
+            on_disk.and_then(|d| d.get("folders")).and_then(Value::as_array).map(|fs| fs.iter().filter_map(|f| sanitize_folder(f, now)).collect()).unwrap_or_default();
         if self.save_blocked.is_none() || self.recovered_from_backup {
             raw = self.replay_journal(raw);
         }
@@ -418,7 +510,6 @@ impl Store {
                 Err(_) => self.save_blocked = Some(JOURNAL_NOT_KEPT),
             }
         }
-        let now = self.now();
         let empty = Map::new();
         let doc = raw.as_ref().and_then(object_like).unwrap_or(&empty);
         let list = |key: &str| doc.get(key).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
@@ -449,7 +540,7 @@ impl Store {
     }
 
     fn base_read(&mut self, stamp: Option<Stamp>, text: &str) -> serde_json::Result<Value> {
-        self.journal.base_stamp = stamp;
+        self.base.stamp = stamp;
         self.journal.base_bytes = text.len() as u64;
         serde_json::from_str::<Value>(text)
     }
@@ -482,7 +573,7 @@ impl Store {
                 && let Some(doc) = raw.as_mut().and_then(Value::as_object_mut)
             {
                 self.journal.records = found.records.len();
-                journal::replay(doc, &found.records, true);
+                self.touched = journal::replay(doc, &found.records, true);
             }
             return raw;
         }
@@ -492,7 +583,7 @@ impl Store {
         self.journal.bytes = text.len() as u64;
         self.journal.records = found.records.len();
         if let Some(doc) = raw.as_mut().and_then(Value::as_object_mut) {
-            journal::replay(doc, &found.records, base_was_edited);
+            self.touched = journal::replay(doc, &found.records, base_was_edited);
         }
         raw
     }
@@ -563,8 +654,231 @@ impl Store {
         self.commit(None)
     }
 
-    pub fn flush(&mut self) -> StoreResult<()> {
-        if self.journal.records > 0 || self.journal.torn { self.save() } else { Ok(()) }
+    pub fn flush(&mut self) -> StoreResult<Vec<OutsideEdit>> {
+        if self.save_blocked.is_some() {
+            return Ok(Vec::new());
+        }
+        let edit = self.take_outside_edit(false)?;
+        if self.journal.records > 0 || self.journal.torn {
+            self.save()?;
+        }
+        Ok(self.announce(edit))
+    }
+
+    pub fn sync_with_disk(&mut self, set_aside_unreadable: bool) -> StoreResult<Vec<OutsideEdit>> {
+        if self.save_blocked.is_some() {
+            return Ok(Vec::new());
+        }
+        let edit = self.take_outside_edit(set_aside_unreadable)?;
+        Ok(self.announce(edit))
+    }
+
+    fn announce(&mut self, edit: Option<OutsideEdit>) -> Vec<OutsideEdit> {
+        let mut edits = std::mem::take(&mut self.unannounced);
+        edits.extend(edit);
+        edits
+    }
+
+    fn take_outside_edit(&mut self, set_aside_unreadable: bool) -> StoreResult<Option<OutsideEdit>> {
+        let stamp = self.disk.stamp(&self.file);
+        if stamp == self.base.stamp && (!self.journal.ready || self.journal_intact()) {
+            return Ok(None);
+        }
+        if stamp.is_some() && stamp == self.unreadable && !set_aside_unreadable {
+            return Ok(Some(OutsideEdit::Unreadable));
+        }
+        let now = self.now();
+        let pending = self.taken.as_ref().is_some_and(|t| t.stamp == stamp);
+        if pending && self.taken.as_ref().and_then(|t| t.failed_at).is_some_and(|at| (0..OUTSIDE_WRITE_RETRY_MS).contains(&now.saturating_sub(at))) {
+            return Ok(None);
+        }
+        if !pending {
+            let edit = if stamp.is_some() && stamp != self.base.stamp { self.read_outside_edit(set_aside_unreadable)? } else { Some(OutsideEdit::Restored) };
+            let Some(edit) = edit else { return Ok(Some(OutsideEdit::Unreadable)) };
+            if edit == OutsideEdit::Unreadable {
+                self.unreadable = stamp;
+                return Ok(Some(edit));
+            }
+            let mut edits = self.taken.take().map(|t| t.edits).unwrap_or_default();
+            edits.push(edit);
+            self.taken = Some(Taken { stamp, edits, failed_at: None });
+        }
+        if let Err(err) = self.compact() {
+            if let Some(t) = self.taken.as_mut() {
+                t.failed_at = Some(now);
+            }
+            return Err(err);
+        }
+        Ok(None)
+    }
+
+    fn read_outside_edit(&mut self, set_aside_unreadable: bool) -> StoreResult<Option<OutsideEdit>> {
+        let text = match self.disk.read(&self.file) {
+            Ok(None) => return Ok(Some(OutsideEdit::Restored)),
+            Ok(Some(text)) => text,
+            Err(_) => return Ok(None),
+        };
+        let Some(doc) = serde_json::from_str::<Value>(&text).ok().filter(Value::is_object) else {
+            return if set_aside_unreadable { Ok(Some(OutsideEdit::SetAside { file: self.set_aside_outside_copy()? })) } else { Ok(Some(OutsideEdit::Unreadable)) };
+        };
+        let theirs_id = doc.get("journalId").and_then(Value::as_str);
+        if self.base.journal_id.is_none() || theirs_id != self.base.journal_id.as_deref() {
+            return Ok(Some(OutsideEdit::SetAside { file: self.set_aside_outside_copy()? }));
+        }
+        Ok(Some(self.merge_outside(&doc)))
+    }
+
+    fn set_aside_outside_copy(&self) -> StoreResult<PathBuf> {
+        let to = self.unique_aside(&self.file, OUTSIDE_COPY_INFIX);
+        self.disk.copy(&self.file, &to)?;
+        Ok(to)
+    }
+
+    fn merge_outside(&mut self, doc: &Value) -> OutsideEdit {
+        let settings_before = Box::new(self.library.settings.clone());
+        let (notes, dropped, refresh) = doc.get("notes").and_then(Value::as_array).map(|rows| self.merge_notes(rows)).unwrap_or_default();
+        let folders = doc.get("folders").and_then(Value::as_array).is_some_and(|rows| self.merge_folders(rows));
+        let settings = doc.get("settings").and_then(Value::as_object).map(|raw| self.merge_settings(raw)).unwrap_or_default();
+        repair_links(&mut self.library);
+        OutsideEdit::Merged { notes, dropped, refresh, settings, settings_before, folders }
+    }
+
+    fn file_brings_back(&self, n: &Note) -> bool {
+        n.vault_id.is_some() && n.file_path.as_deref().is_some_and(|p| self.disk.stamp(Path::new(p)).is_some())
+    }
+
+    fn merge_notes(&mut self, rows: &[Value]) -> (Vec<String>, Vec<String>, Vec<String>) {
+        let now = self.now();
+        let mut theirs: HashMap<String, Note> = HashMap::new();
+        let mut order: Vec<String> = Vec::new();
+        for n in rows.iter().filter_map(|raw| sanitize_note(raw, now)) {
+            if !theirs.contains_key(&n.id) {
+                order.push(n.id.clone());
+                theirs.insert(n.id.clone(), n);
+            }
+        }
+        let dropped: Vec<String> =
+            self.library.notes.iter().filter(|n| !theirs.contains_key(&n.id) && !self.touched.contains(&n.id) && !self.file_brings_back(n)).map(|n| n.id.clone()).collect();
+        if !dropped.is_empty() {
+            self.backup_library();
+        }
+        let going: HashSet<&str> = dropped.iter().map(String::as_str).collect();
+        let mut changed = Vec::new();
+        let mut refresh = Vec::new();
+        let mut kept = Vec::new();
+        for n in &self.library.notes {
+            if going.contains(n.id.as_str()) {
+                continue;
+            }
+            let Some(t) = theirs.get(&n.id).filter(|_| !self.touched.contains(&n.id)) else {
+                kept.push(Arc::clone(n));
+                continue;
+            };
+            let (next, taken) = take_outside_row(n, t);
+            match taken {
+                RowTaken::Same => kept.push(Arc::clone(n)),
+                RowTaken::Changed | RowTaken::Relinked => {
+                    if matches!(taken, RowTaken::Relinked) && next.file_path.is_some() {
+                        refresh.push(n.id.clone());
+                    }
+                    changed.push(n.id.clone());
+                    kept.push(Arc::new(next));
+                }
+            }
+        }
+        let known: HashSet<&str> = self.library.notes.iter().map(|n| n.id.as_str()).collect();
+        let mut added: Vec<Arc<Note>> = Vec::new();
+        for id in order.iter().filter(|id| !known.contains(id.as_str()) && !self.touched.contains(*id)) {
+            let mut t = theirs.remove(id).expect("listed above");
+            if t.file_path.is_some() {
+                t.file_mtime = None;
+                refresh.push(t.id.clone());
+            }
+            added.push(Arc::new(t));
+        }
+        let mut notes: Vec<String> = added.iter().map(|n| n.id.clone()).collect();
+        notes.extend(changed);
+        added.extend(kept);
+        self.library.notes = added;
+        (notes, dropped, refresh)
+    }
+
+    fn merge_folders(&mut self, rows: &[Value]) -> bool {
+        let now = self.now();
+        let mut theirs: Vec<Folder> = Vec::new();
+        for f in rows.iter().filter_map(|raw| sanitize_folder(raw, now)) {
+            if !theirs.iter().any(|t| t.id == f.id) {
+                theirs.push(f);
+            }
+        }
+        let find = |list: &[Folder], id: &str| list.iter().position(|f| f.id == id);
+        let base = &self.base.folders;
+        let mut changed = false;
+        let mut kept: Vec<Folder> = Vec::new();
+        for f in &self.library.folders {
+            let t = find(&theirs, &f.id).map(|i| &theirs[i]);
+            let b = find(base, &f.id).map(|i| &base[i]);
+            let edited_outside = b != t;
+            let edited_here = b != Some(f);
+            if f.vault_id.is_some() || t.is_some_and(|t| t.vault_id.is_some()) || !edited_outside || edited_here {
+                kept.push(f.clone());
+                continue;
+            }
+            changed = true;
+            if let Some(t) = t {
+                kept.push(t.clone());
+            }
+        }
+        for t in &theirs {
+            if find(&self.library.folders, &t.id).is_none() && find(base, &t.id).is_none() && t.vault_id.is_none() {
+                kept.push(t.clone());
+                changed = true;
+            }
+        }
+        self.library.folders = kept;
+        self.base.folders = theirs;
+        changed
+    }
+
+    fn merge_settings(&mut self, raw: &Map<String, Value>) -> Vec<String> {
+        let mut theirs = self.base.settings.to_value();
+        if let Some(fields) = theirs.as_object_mut() {
+            fields.extend(raw.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        let theirs_settings = sanitize_settings(&theirs);
+        let theirs = theirs_settings.to_value();
+        let base = std::mem::replace(&mut self.base.settings, theirs_settings).to_value();
+        let ours = self.library.settings.to_value();
+        let known = Settings::default().to_value();
+        let mut patch = Map::new();
+        let mut taken = Vec::new();
+        for key in raw.keys() {
+            if known.get(key).is_none() || theirs.get(key) == base.get(key) || ours.get(key) != base.get(key) {
+                continue;
+            }
+            patch.insert(key.clone(), theirs.get(key).cloned().unwrap_or(Value::Null));
+            taken.push(key.clone());
+        }
+        if !taken.is_empty() {
+            let mut merged = ours;
+            if let Some(fields) = merged.as_object_mut() {
+                fields.extend(patch);
+            }
+            self.library.settings = sanitize_settings(&merged);
+        }
+        taken
+    }
+
+    fn backup_library(&mut self) {
+        let now = self.now();
+        let Some(stamp) = file_stamp(now) else { return };
+        let written = format!("notes-{stamp}.json");
+        let text = serde_json::to_string_pretty(&self.serialize()).expect("the library serializes to JSON");
+        if self.disk.create_dir_all(&self.backup_dir).and_then(|()| self.disk.write_atomic(&self.backup_dir.join(&written), &text)).is_err() {
+            return;
+        }
+        self.last_backup_at = Some(now);
+        self.prune_backups(&written, now);
     }
 
     fn commit(&mut self, change: Option<&Change>) -> StoreResult<()> {
@@ -575,6 +889,8 @@ impl Store {
             if change.is_empty() {
                 return Ok(());
             }
+            let lib = &self.library;
+            self.touched.extend(change.notes.iter().map(|&i| lib.notes[i].id.clone()).chain(change.dropped.iter().cloned()));
             if self.can_append() {
                 let budget = JOURNAL_MIN_BYTES.max(self.journal.base_bytes / 4).saturating_sub(self.journal.bytes);
                 if let Some(text) = self.records(change, budget) {
@@ -586,7 +902,7 @@ impl Store {
     }
 
     fn can_append(&self) -> bool {
-        self.journal.ready && self.journal_intact() && !self.compaction_due() && self.disk.stamp(&self.file) == self.journal.base_stamp
+        self.journal.ready && self.journal_intact() && !self.compaction_due()
     }
 
     fn journal_intact(&self) -> bool {
@@ -639,7 +955,12 @@ impl Store {
         let text = serde_json::to_string_pretty(&self.serialize_with(Some(&journal_id))).expect("the library serializes to JSON");
         self.disk.write_atomic(&self.file, &text)?;
         let stamp = self.disk.stamp(&self.file);
-        self.journal.base_stamp = stamp;
+        self.base = Base { stamp, journal_id: Some(journal_id.clone()), settings: self.library.settings.clone(), folders: self.library.folders.clone() };
+        self.touched.clear();
+        self.unreadable = None;
+        if let Some(taken) = self.taken.take() {
+            self.unannounced.extend(taken.edits);
+        }
         self.journal.id = Some(journal_id.clone());
         self.journal.base_bytes = text.len() as u64;
         self.journal.last_compacted_at = Some(self.now());
@@ -655,14 +976,14 @@ impl Store {
         Ok(())
     }
 
-    fn keep_outside_edit(&self) -> StoreResult<()> {
-        match self.disk.stamp(&self.file) {
-            Some(stamp) if Some(stamp) != self.journal.base_stamp => {
-                let to = self.unique_aside(&self.file, OUTSIDE_COPY_INFIX);
-                Ok(self.disk.copy(&self.file, &to)?)
-            }
-            _ => Ok(()),
+    fn keep_outside_edit(&mut self) -> StoreResult<()> {
+        let stamp = self.disk.stamp(&self.file);
+        let taken_in = self.taken.as_ref().is_some_and(|t| t.stamp == stamp);
+        if stamp.is_some() && stamp != self.base.stamp && !taken_in {
+            let file = self.set_aside_outside_copy()?;
+            self.unannounced.push(OutsideEdit::SetAside { file });
         }
+        Ok(())
     }
 
     fn keep_journal_grown_outside(&self) -> StoreResult<()> {

@@ -20,6 +20,7 @@ pub struct Faults {
     pub writes: AtomicBool,
     pub appends: AtomicBool,
     pub appends_land: AtomicBool,
+    pub reads: AtomicBool,
     pub truncates: AtomicBool,
     pub refused_moves: Mutex<Option<&'static str>>,
 }
@@ -38,7 +39,7 @@ fn refused() -> io::Error {
 
 impl Disk for FaultyDisk {
     fn read(&self, file: &Path) -> io::Result<Option<String>> {
-        RealDisk.read(file)
+        if self.0.reads.load(Ordering::SeqCst) { Err(refused()) } else { RealDisk.read(file) }
     }
 
     fn write_atomic(&self, file: &Path, text: &str) -> io::Result<()> {
