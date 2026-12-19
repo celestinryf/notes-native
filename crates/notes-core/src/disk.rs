@@ -24,6 +24,7 @@ pub trait Disk: Send + Sync {
     fn write_in_place(&self, file: &Path, bytes: &[u8]) -> io::Result<()>;
     fn create_new(&self, file: &Path, bytes: &[u8]) -> io::Result<()>;
     fn remove_dir(&self, dir: &Path) -> io::Result<()>;
+    fn same_entry(&self, a: &Path, b: &Path) -> bool;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +77,23 @@ pub fn is_sharing_violation(err: &io::Error) -> bool {
 #[cfg(not(windows))]
 pub fn is_sharing_violation(_err: &io::Error) -> bool {
     false
+}
+
+#[cfg(unix)]
+fn same_entry(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
+        (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_entry(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => false,
+    }
 }
 
 fn is_busy(err: &io::Error) -> bool {
@@ -285,6 +303,10 @@ impl Disk for RealDisk {
 
     fn remove_dir(&self, dir: &Path) -> io::Result<()> {
         fs::remove_dir(dir)
+    }
+
+    fn same_entry(&self, a: &Path, b: &Path) -> bool {
+        same_entry(a, b)
     }
 }
 

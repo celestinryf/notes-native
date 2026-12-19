@@ -34,6 +34,14 @@ pub(crate) fn unique_name(disk: &dyn Disk, dir: &Path, base: &str, ext: &str) ->
     candidate
 }
 
+pub(crate) fn renamed_name(disk: &dyn Disk, from: &Path, current: &str, base: &str, ext: &str) -> String {
+    let dir = from.parent().unwrap_or(Path::new(""));
+    let exact = format!("{base}{ext}");
+    let target = dir.join(&exact);
+    let case_only = base.to_lowercase() == current.to_lowercase();
+    if case_only && (!disk.may_exist(&target) || disk.same_entry(from, &target)) { exact } else { unique_name(disk, dir, base, ext) }
+}
+
 fn move_path(disk: &dyn Disk, from: &Path, to: &Path) -> io::Result<()> {
     match disk.rename(from, to) {
         Err(err) if err.kind() == ErrorKind::CrossesDevices && disk.kind(from) == Some(crate::disk::EntryKind::File) => {
@@ -91,16 +99,25 @@ impl FileSteps {
         Ok(())
     }
 
+    fn bytes_before(&self, file: &Path) -> io::Result<Option<Vec<u8>>> {
+        match self.disk.read_bytes(file) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
     pub fn write_text(&mut self, file: &Path, body: &str) -> StoreResult<f64> {
-        let before = self.disk.read_bytes(file).ok();
+        let before = self.bytes_before(file)?;
         let old = before.as_deref().unwrap_or_default();
-        self.disk.write_in_place(file, &encode_text(body, crlf_file(old), has_bom(old)))?;
+        let bytes = encode_text(body, crlf_file(old), has_bom(old));
         self.undo.push(Undo::Rewrote { file: file.to_path_buf(), before });
+        self.disk.write_in_place(file, &bytes)?;
         Ok(mtime_of(&*self.disk, file).ok_or_else(|| io::Error::new(ErrorKind::NotFound, "the written file vanished"))?)
     }
 
     pub fn replace_file(&mut self, file: &Path, text: &str) -> io::Result<f64> {
-        let before = self.disk.read_bytes(file).ok();
+        let before = self.bytes_before(file)?;
         self.disk.write_atomic(file, text)?;
         self.undo.push(Undo::Rewrote { file: file.to_path_buf(), before });
         mtime_of(&*self.disk, file).ok_or_else(|| io::Error::new(ErrorKind::NotFound, "the written file vanished"))

@@ -799,6 +799,69 @@ fn a_note_file_that_cannot_be_written_leaves_the_library_unchanged() {
 }
 
 #[test]
+fn a_note_file_write_that_fails_halfway_puts_the_old_text_back() {
+    let mut h = Home::new();
+    let n = h.store.create(note(Some("Keep"), "the original text of this note\n")).expect("n");
+    h.bench.faults.partial_file_writes.store(true, Ordering::SeqCst);
+    h.store.update(&n.id, rebody("a completely different and much longer body\n")).expect_err("body");
+    assert_eq!(text(h.at(&["Keep.md"])), "the original text of this note\n");
+    assert_eq!(h.store.get(&n.id).expect("note").body, "the original text of this note\n");
+}
+
+#[test]
+fn a_note_file_that_cannot_be_read_before_an_edit_is_never_deleted_by_the_undo() {
+    let mut h = Home::new();
+    let n = h.store.create(note(Some("Keep"), "before\n")).expect("n");
+    h.bench.faults.byte_reads.store(true, Ordering::SeqCst);
+    h.bench.fail_writes(true);
+    h.store.update(&n.id, rebody("after\n")).expect_err("body");
+    h.bench.fail_writes(false);
+    h.bench.faults.byte_reads.store(false, Ordering::SeqCst);
+    assert_eq!(text(h.at(&["Keep.md"])), "before\n");
+}
+
+fn case_sensitive(dir: &Path) -> bool {
+    fs::write(dir.join("probe"), "").expect("probe");
+    let sensitive = !dir.join("PROBE").exists();
+    fs::remove_file(dir.join("probe")).expect("probe");
+    sensitive
+}
+
+#[test]
+fn a_case_only_rename_never_replaces_a_different_file_or_folder_of_that_name() {
+    let dir = temp("notes-vault-case-");
+    let p = dir.path();
+    let sensitive = case_sensitive(p);
+    fs::write(p.join("plan.md"), "lower\n").expect("lower");
+    fs::create_dir(p.join("drafts")).expect("drafts");
+    fs::write(p.join("drafts").join("one.md"), "one\n").expect("one");
+    if sensitive {
+        fs::write(p.join("Plan.md"), "upper\n").expect("upper");
+        fs::create_dir(p.join("Drafts")).expect("Drafts");
+    }
+    let bench = Bench::new();
+    let mut store = bench.open();
+    let v = add(&mut store, p);
+    scan(&mut store, &v);
+    let lower = by_path(&store, &p.join("plan.md"));
+    edit(&mut store, &lower.id, retitle("Plan"));
+    let drafts = folder_named(&store, "drafts");
+    store.rename_folder(&drafts.id, "Drafts").expect("rename folder");
+    if sensitive {
+        assert_eq!(text(p.join("Plan.md")), "upper\n", "the other file keeps its text");
+        assert_eq!(by_path(&store, &p.join("Plan 2.md")).id, lower.id);
+        assert_eq!(text(p.join("Plan 2.md")), "lower\n");
+        assert!(p.join("Drafts").is_dir(), "the other folder stays");
+        assert!(p.join("Drafts 2").join("one.md").is_file(), "the renamed folder gets a number");
+    } else {
+        assert_eq!(by_path(&store, &p.join("Plan.md")).id, lower.id);
+        assert_eq!(text(p.join("Plan.md")), "lower\n");
+        let names: Vec<String> = fs::read_dir(p).expect("dir").map(|e| e.expect("entry").file_name().to_string_lossy().into_owned()).collect();
+        assert!(names.contains(&"Plan.md".to_owned()) && names.contains(&"Drafts".to_owned()), "both take the new case: {names:?}");
+    }
+}
+
+#[test]
 fn editing_a_file_keeps_its_byte_order_mark_and_windows_line_endings() {
     let dir = temp("notes-vault-eol-");
     fs::write(dir.path().join("crlf.md"), b"\xEF\xBB\xBFone\r\ntwo\r\n").expect("crlf");

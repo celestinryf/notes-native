@@ -23,6 +23,8 @@ pub struct Faults {
     pub reads: AtomicBool,
     pub truncates: AtomicBool,
     pub file_writes: AtomicBool,
+    pub partial_file_writes: AtomicBool,
+    pub byte_reads: AtomicBool,
     pub refused_moves: Mutex<Option<&'static str>>,
 }
 
@@ -104,10 +106,14 @@ impl Disk for FaultyDisk {
     }
 
     fn read_bytes(&self, file: &Path) -> io::Result<Vec<u8>> {
-        RealDisk.read_bytes(file)
+        if self.0.byte_reads.load(Ordering::SeqCst) { Err(refused()) } else { RealDisk.read_bytes(file) }
     }
 
     fn write_in_place(&self, file: &Path, bytes: &[u8]) -> io::Result<()> {
+        if self.0.partial_file_writes.swap(false, Ordering::SeqCst) {
+            RealDisk.write_in_place(file, &bytes[..bytes.len() / 2])?;
+            return Err(refused());
+        }
         if self.0.file_writes.load(Ordering::SeqCst) { Err(refused()) } else { RealDisk.write_in_place(file, bytes) }
     }
 
@@ -117,6 +123,10 @@ impl Disk for FaultyDisk {
 
     fn remove_dir(&self, dir: &Path) -> io::Result<()> {
         RealDisk.remove_dir(dir)
+    }
+
+    fn same_entry(&self, a: &Path, b: &Path) -> bool {
+        RealDisk.same_entry(a, b)
     }
 }
 

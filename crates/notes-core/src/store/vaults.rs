@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
-use super::file_steps::{FileSteps, mtime_of, read_text, unique_name};
+use super::file_steps::{FileSteps, mtime_of, read_text, renamed_name, unique_name};
 use super::{Library, NoteInput, Store, StoreError, StoreResult, Tags, tags_in_file};
 use crate::files::{is_recycle_bin_path, safe_filename};
 use crate::front_matter::note_tags;
@@ -309,7 +309,7 @@ impl Store {
         if base == current {
             return Ok(note.title.clone());
         }
-        let name = if base.to_lowercase() == current.to_lowercase() { format!("{base}{ext}") } else { unique_name(&*self.disk, Path::new(&dir), &base, ext) };
+        let name = renamed_name(&*self.disk, Path::new(&path), current, &base, ext);
         let next = joined(&dir, &name);
         files.move_path(Path::new(&path), Path::new(&next))?;
         note.file_path = Some(next);
@@ -552,7 +552,7 @@ impl Store {
         let parent_dir = dir_of(&dir);
         Self::check_dir_name(name)?;
         let wanted = safe_filename(name);
-        let next = if wanted.to_lowercase() == base_name(&dir).to_lowercase() { wanted } else { unique_name(&*self.disk, Path::new(&parent_dir), &wanted, "") };
+        let next = renamed_name(&*self.disk, Path::new(&dir), base_name(&dir), &wanted, "");
         let new_dir = joined(&parent_dir, &next);
         files.move_path(Path::new(&dir), Path::new(&new_dir))?;
         Ok((next, Some(new_dir)))
