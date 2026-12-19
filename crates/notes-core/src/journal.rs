@@ -14,13 +14,11 @@ pub struct Journal {
 
 impl Journal {
     pub fn parse(text: &str) -> Self {
-        let mut lines = text.split('\n').filter(|l| !js::trim(l).is_empty()).map(parse_line);
-        let header = lines.next().and_then(|first| match first {
-            Value::Object(fields) => Some(fields),
-            _ => None,
-        });
+        let mut lines: Vec<Value> = text.split('\n').filter(|l| !js::trim(l).is_empty()).map(parse_line).collect();
+        let is_header = lines.first().and_then(Value::as_object).is_some_and(|first| !first.contains_key("change"));
+        let header = if is_header { lines.remove(0).as_object().cloned() } else { None };
         let journal_id = header.as_ref().and_then(|h| h.get("journalId")).and_then(Value::as_str).map(str::to_owned);
-        Self { header, journal_id, records: lines.collect() }
+        Self { header, journal_id, records: lines }
     }
 
     pub fn header_number(&self, key: &str) -> Option<f64> {

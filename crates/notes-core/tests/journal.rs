@@ -208,6 +208,41 @@ fn a_record_that_landed_before_its_append_failed_is_folded_away_at_once_so_a_res
 }
 
 #[test]
+fn a_record_that_landed_while_the_disk_kept_failing_is_folded_away_by_the_next_flush() {
+    let bench = Bench::new();
+    let mut store = compacted(&bench);
+    for fault in [&bench.faults.appends, &bench.faults.appends_land, &bench.faults.truncates] {
+        fault.store(true, Ordering::SeqCst);
+    }
+    bench.fail_writes(true);
+    store.create(note("ghost")).expect_err("reported as failed");
+    assert!(read(&store.journal_file).contains("ghost"), "the record landed and nothing could remove it yet");
+    for fault in [&bench.faults.appends, &bench.faults.appends_land, &bench.faults.truncates] {
+        fault.store(false, Ordering::SeqCst);
+    }
+    bench.fail_writes(false);
+    store.flush().expect("the quit-time flush folds it away");
+    assert!(!read(&store.journal_file).contains("ghost"));
+    assert_eq!(titles(&bench.open()), ["first"]);
+}
+
+#[test]
+fn a_journal_that_lost_its_header_is_set_aside_not_overwritten() {
+    let bench = Bench::new();
+    let store = compacted(&bench);
+    let headless = "{\"change\":[{\"note\":{\"id\":\"h\",\"title\":\"kept\"}}]}";
+    fs::write(&store.journal_file, headless).expect("header lost");
+    drop(store);
+    let mut reopened = bench.open();
+    assert_eq!(titles(&reopened), ["first"], "a record without its header is never applied");
+    let kept = names_starting(&bench, "notes.journal.stale-");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(read(&bench.dir.path().join(&kept[0])), headless);
+    reopened.create(note("second")).expect("saving goes on");
+    assert_eq!(read(&bench.dir.path().join(&kept[0])), headless);
+}
+
+#[test]
 fn records_another_program_appended_are_kept_aside_before_a_full_save_replaces_the_journal() {
     let bench = Bench::new();
     let mut store = compacted(&bench);
@@ -407,6 +442,9 @@ fn a_journal_without_a_readable_header_has_no_id() {
     for text in ["", "\n\n", "[]\n{\"change\":[]}", "{\"journalId\":5}", "not json"] {
         assert_eq!(Journal::parse(text).journal_id, None, "{text:?}");
     }
+    let headless = Journal::parse("{\"change\":[]}\n{\"change\":[]}");
+    assert_eq!(headless.header, None);
+    assert_eq!(headless.records.len(), 2, "a first line that is a record stays a record");
     let header = Journal::header_text("id", 12, 1_734_567_890_123.456_7);
     let parsed = Journal::parse(&header);
     assert_eq!(parsed.header_number("baseSize"), Some(12.0));

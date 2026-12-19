@@ -564,7 +564,7 @@ impl Store {
     }
 
     pub fn flush(&mut self) -> StoreResult<()> {
-        if self.journal.records > 0 { self.save() } else { Ok(()) }
+        if self.journal.records > 0 || self.journal.torn { self.save() } else { Ok(()) }
     }
 
     fn commit(&mut self, change: Option<&Change>) -> StoreResult<()> {
@@ -647,6 +647,7 @@ impl Store {
         self.maybe_backup();
         self.journal.records = 0;
         self.journal.ready = stamp.is_some_and(|s| self.start_journal(&journal_id, s));
+        self.journal.torn = false;
         if !self.journal.ready {
             self.journal.bytes = self.disk.stamp(&self.journal_file).map_or(0, |s| s.size);
         }
@@ -766,7 +767,7 @@ impl Store {
         let change = journalled.then(|| Change::between(&before, &self.library));
         if let Err(err) = self.commit(change.as_ref()) {
             self.library = before;
-            if std::mem::take(&mut self.journal.torn) {
+            if self.journal.torn {
                 let _ = self.compact();
             }
             return Err(err);

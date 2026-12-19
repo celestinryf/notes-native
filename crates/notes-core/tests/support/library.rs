@@ -74,12 +74,12 @@ impl Disk for FaultyDisk {
     }
 
     fn append(&self, file: &Path, text: &str) -> io::Result<()> {
-        if self.0.writes.load(Ordering::SeqCst) {
-            return Err(refused());
-        }
         if self.0.appends.load(Ordering::SeqCst) {
             let landed = if self.0.appends_land.load(Ordering::SeqCst) { text } else { &text[..text.len() / 2] };
             RealDisk.append(file, landed)?;
+            return Err(refused());
+        }
+        if self.0.writes.load(Ordering::SeqCst) {
             return Err(refused());
         }
         RealDisk.append(file, text)
