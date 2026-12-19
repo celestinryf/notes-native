@@ -355,14 +355,14 @@ impl Store {
                 }
             }
             if let Some(&slot) = by_key.get(&file.found.key) {
-                let (file_mtime, kind_text, body) = {
+                let (file_mtime, kind_text) = {
                     let n = scan.peek(slot);
-                    (n.file_mtime, n.file_kind.as_deref() == Some("text"), n.body.clone())
+                    (n.file_mtime, n.file_kind.as_deref() == Some("text"))
                 };
                 let mtime_now = if file_mtime == file.mtime { file_mtime } else { mtime_of(&*scan.store.disk, Path::new(&file.found.full)) };
                 if mtime_now != file_mtime {
                     let read = match &file.text {
-                        _ if !kind_text => Read { text: Some(body.clone()), mtime: mtime_now },
+                        _ if !kind_text => Read { text: Some(scan.peek(slot).body.clone()), mtime: mtime_now },
                         Some(text) if mtime_now == file.mtime => Read { text: text.clone(), mtime: file.mtime },
                         _ => read_vault_text(&*scan.store.disk, &file.found.full, mtime_now),
                     };
