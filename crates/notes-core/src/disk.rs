@@ -14,6 +14,25 @@ pub trait Disk: Send + Sync {
     fn create_dir_all(&self, dir: &Path) -> io::Result<()>;
     fn file_names(&self, dir: &Path) -> io::Result<Vec<String>>;
     fn may_exist(&self, path: &Path) -> bool;
+    fn stamp(&self, file: &Path) -> Option<Stamp>;
+    fn append(&self, file: &Path, text: &str) -> io::Result<()>;
+    fn truncate(&self, file: &Path, len: u64) -> io::Result<()>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stamp {
+    pub size: u64,
+    pub mtime_ms: f64,
+}
+
+pub fn mtime_ms(modified: SystemTime) -> f64 {
+    match modified.duration_since(UNIX_EPOCH) {
+        Ok(after) => after.as_secs() as f64 * 1e3 + f64::from(after.subsec_nanos()) / 1e6,
+        Err(before) => {
+            let d = before.duration();
+            -(d.as_secs() as f64 * 1e3 + f64::from(d.subsec_nanos()) / 1e6)
+        }
+    }
 }
 
 const BUSY_RETRIES: u64 = 4;
@@ -183,6 +202,25 @@ impl Disk for RealDisk {
 
     fn may_exist(&self, path: &Path) -> bool {
         path.try_exists().unwrap_or(true)
+    }
+
+    fn stamp(&self, file: &Path) -> Option<Stamp> {
+        let meta = fs::metadata(file).ok().filter(fs::Metadata::is_file)?;
+        Some(Stamp { size: meta.len(), mtime_ms: mtime_ms(meta.modified().ok()?) })
+    }
+
+    fn append(&self, file: &Path, text: &str) -> io::Result<()> {
+        let mut out = retry_while_busy(|| OpenOptions::new().append(true).open(file))?;
+        out.write_all(text.as_bytes())?;
+        out.sync_data()
+    }
+
+    fn truncate(&self, file: &Path, len: u64) -> io::Result<()> {
+        retry_while_busy(|| {
+            let out = OpenOptions::new().write(true).open(file)?;
+            out.set_len(len)?;
+            out.sync_data()
+        })
     }
 }
 

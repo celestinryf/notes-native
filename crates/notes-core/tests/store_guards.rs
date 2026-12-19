@@ -1,4 +1,5 @@
 use std::fs;
+use std::sync::atomic::Ordering;
 
 use notes_core::store::{Counts, ListOpts, NoteInput, NotePatch, Store};
 use proptest::prelude::*;
@@ -26,16 +27,37 @@ fn library_doc(notes: Value) -> Value {
 }
 
 #[test]
-fn a_pending_journal_pauses_saving_but_the_notes_still_load() {
+fn a_journal_from_another_copy_of_the_library_is_set_aside_unapplied_and_saving_goes_on() {
     let bench = Bench::new();
     write_library(&bench, &library_doc(json!([{ "id": "n", "title": "kept" }])));
-    fs::write(bench.dir.path().join("notes.journal"), "{\"journalId\":\"j\"}\n{\"op\":\"x\"}\n").expect("journal");
+    let foreign = "{\"journalId\":\"j\"}\n{\"change\":[{\"note\":{\"id\":\"x\",\"title\":\"theirs\"}}]}";
+    fs::write(bench.dir.path().join("notes.journal"), foreign).expect("journal");
     let mut store = bench.open();
-    assert_eq!(store.get("n").expect("n").title, "kept");
-    let refused = store.create(note("new")).expect_err("saving is paused");
+    assert_eq!(titles_of(&store), ["kept"], "a record for another notes.json is never applied");
+    let stale = bench.dir.path().join(format!("notes.journal.stale-{}", store.now()));
+    assert_eq!(fs::read_to_string(&stale).expect("set aside"), foreign);
+    store.create(note("new")).expect("saving goes on");
+    assert_eq!(titles_of(&bench.open()), ["new", "kept"]);
+    assert_eq!(fs::read_to_string(&stale).expect("still kept"), foreign);
+}
+
+#[test]
+fn a_journal_from_another_copy_that_cannot_be_set_aside_pauses_saving_so_it_is_never_overwritten() {
+    let bench = Bench::new();
+    write_library(&bench, &library_doc(json!([{ "id": "n", "title": "kept" }])));
+    let foreign = "{\"journalId\":\"j\"}\n{\"change\":[{\"drop\":\"n\"}]}";
+    fs::write(bench.dir.path().join("notes.journal"), foreign).expect("journal");
+    bench.refuse_moves_to(Some(".stale-"));
+    let mut store = bench.open();
+    let refused = store.create(note("new")).expect_err("paused");
     assert_eq!(refused.code, "ESAVEBLOCKED");
-    assert!(refused.message.contains("open Notes once"), "{refused}");
-    assert_eq!(store.library.notes.len(), 1);
+    assert!(refused.message.contains("notes.journal"), "{refused}");
+    assert_eq!(fs::read_to_string(bench.dir.path().join("notes.journal")).expect("untouched"), foreign);
+    assert_eq!(titles_of(&store), ["kept"]);
+}
+
+fn titles_of(store: &Store) -> Vec<String> {
+    store.library.notes.iter().map(|n| n.title.clone()).collect()
 }
 
 #[test]
@@ -343,7 +365,7 @@ fn settings_this_version_does_not_know_survive_a_save() {
 }
 
 #[test]
-fn the_saved_file_has_the_notes_app_shape_and_no_journal() {
+fn the_saved_file_has_the_notes_app_shape_and_starts_a_journal_for_it() {
     let bench = Bench::new();
     let mut store = bench.open();
     store.create(note("a")).expect("a");
@@ -352,9 +374,11 @@ fn the_saved_file_has_the_notes_app_shape_and_no_journal() {
     for key in ["schemaVersion", "savedAt", "journalId", "settings", "vaults", "folders", "notes"] {
         assert!(keys.contains(&key), "{key} missing from {keys:?}");
     }
-    assert_eq!(doc["journalId"], Value::Null);
+    let journal_id = doc["journalId"].as_str().expect("a journal id");
     assert_eq!(doc["savedAt"], json!(store.now()));
-    assert!(!store.journal_file.exists());
+    let header: Value = serde_json::from_str(&fs::read_to_string(&store.journal_file).expect("journal")).expect("header");
+    assert_eq!(header["journalId"], json!(journal_id));
+    assert_eq!(header["baseSize"], json!(fs::metadata(&store.file).expect("meta").len()));
 }
 
 fn with_home_vault(bench: &Bench) {
@@ -487,7 +511,12 @@ enum Op {
     DeleteFolder(usize),
     Settings(u8),
     Tick,
+    LongTick,
     FailWrites(bool),
+    FailAppends(bool),
+    FailTruncates(bool),
+    Flush,
+    Reopen,
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -503,7 +532,12 @@ fn op() -> impl Strategy<Value = Op> {
         any::<usize>().prop_map(Op::DeleteFolder),
         any::<u8>().prop_map(Op::Settings),
         Just(Op::Tick),
+        Just(Op::LongTick),
         any::<bool>().prop_map(Op::FailWrites),
+        any::<bool>().prop_map(Op::FailAppends),
+        any::<bool>().prop_map(Op::FailTruncates),
+        Just(Op::Flush),
+        Just(Op::Reopen),
     ]
 }
 
@@ -536,7 +570,12 @@ fn apply(store: &mut Store, bench: &Bench, op: &Op) {
             drop(store.set_settings(&json!({ "theme": theme, "fontSize": t })));
         }
         Op::Tick => bench.clock.tick(61_000),
+        Op::LongTick => bench.clock.tick(11 * 60 * 1000),
         Op::FailWrites(on) => bench.fail_writes(*on),
+        Op::FailAppends(on) => bench.faults.appends.store(*on, Ordering::SeqCst),
+        Op::FailTruncates(on) => bench.faults.truncates.store(*on, Ordering::SeqCst),
+        Op::Flush => drop(store.flush()),
+        Op::Reopen => *store = bench.open(),
     }
 }
 
@@ -551,6 +590,8 @@ proptest! {
             apply(&mut store, &bench, op);
         }
         bench.fail_writes(false);
+        bench.faults.appends.store(false, Ordering::SeqCst);
+        bench.faults.truncates.store(false, Ordering::SeqCst);
         let reloaded = bench.open();
         prop_assert_eq!(&reloaded.library, &store.library, "a failed save leaves memory as the disk has it");
         let ids: std::collections::HashSet<&str> = store.library.folders.iter().map(|f| f.id.as_str()).collect();
