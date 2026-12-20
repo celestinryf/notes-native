@@ -4703,6 +4703,7 @@ dependencies = [
  "icu_normalizer",
  "icu_provider",
  "jiff 1.1.1",
+ "notify",
  "proptest",
  "regex",
  "rustix",

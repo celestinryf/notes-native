@@ -24,6 +24,7 @@ pub trait Disk: Send + Sync {
     fn read_start(&self, file: &Path, max: usize) -> io::Result<Vec<u8>>;
     fn write_in_place(&self, file: &Path, bytes: &[u8]) -> io::Result<()>;
     fn create_new(&self, file: &Path, bytes: &[u8]) -> io::Result<()>;
+    fn set_mtime(&self, file: &Path, mtime_ms: i64) -> io::Result<()>;
     fn remove_dir(&self, dir: &Path) -> io::Result<()>;
     fn same_entry(&self, a: &Path, b: &Path) -> bool;
 }
@@ -65,6 +66,11 @@ pub fn mtime_ms(modified: SystemTime) -> f64 {
             -(d.as_secs() as f64 * 1e3 + f64::from(d.subsec_nanos()) / 1e6)
         }
     }
+}
+
+fn system_time(ms: i64) -> Option<SystemTime> {
+    let span = Duration::from_millis(ms.unsigned_abs());
+    if ms < 0 { UNIX_EPOCH.checked_sub(span) } else { UNIX_EPOCH.checked_add(span) }
 }
 
 const BUSY_RETRIES: u64 = 4;
@@ -306,6 +312,11 @@ impl Disk for RealDisk {
             return Err(err);
         }
         Ok(())
+    }
+
+    fn set_mtime(&self, file: &Path, mtime_ms: i64) -> io::Result<()> {
+        let at = system_time(mtime_ms).ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, format!("{mtime_ms} is not a time a file can have")))?;
+        retry_while_busy(|| OpenOptions::new().write(true).open(file)?.set_modified(at))
     }
 
     fn remove_dir(&self, dir: &Path) -> io::Result<()> {

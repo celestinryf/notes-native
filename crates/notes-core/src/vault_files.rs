@@ -13,6 +13,7 @@ pub const NOTE_FILE_EXT: [&str; 13] = ["md", "markdown", "mdx", "txt", "text", "
 pub const LOCK_EXT: &str = "mdlock";
 pub const LOCKED_NAME: &str = "Locked note";
 pub const TRASH_DIR: &str = ".trash";
+pub const MOVING_MARKER: &str = ".notes-moving.json";
 pub const MAX_TEXT_BYTES: u64 = 4 * 1024 * 1024;
 const SKIP_DIRS: [&str; 6] = [".git", ".trash", ".obsidian", "node_modules", ".vscode", ".idea"];
 const BOM: &[u8] = b"\xEF\xBB\xBF";
@@ -143,10 +144,18 @@ pub fn is_skipped_dir(name: &str) -> bool {
     SKIP_DIRS.contains(&name) || name.starts_with('.')
 }
 
+fn unscanned_dir_name(safe: &str) -> bool {
+    safe.starts_with('.') || SKIP_DIRS.contains(&safe.to_lowercase().as_str())
+}
+
 pub fn dir_name_error(name: &str) -> Option<String> {
     let safe = safe_filename(name);
-    (safe.starts_with('.') || SKIP_DIRS.contains(&safe.to_lowercase().as_str()))
-        .then(|| format!("A vault folder cannot be named \"{safe}\": the app does not scan folders with that name."))
+    unscanned_dir_name(&safe).then(|| format!("A vault folder cannot be named \"{safe}\": the app does not scan folders with that name."))
+}
+
+pub fn folder_dir_name(name: &str) -> String {
+    let safe = safe_filename(name);
+    if unscanned_dir_name(&safe) { safe_filename(&format!("Folder {}", safe.trim_start_matches('.'))) } else { safe }
 }
 
 pub fn is_in_vault_trash(path: &str) -> bool {

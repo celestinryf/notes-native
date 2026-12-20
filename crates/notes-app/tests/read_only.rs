@@ -36,9 +36,10 @@ fn file_writes_are_refused_and_change_nothing() {
     assert_refused(&disk, dir.path(), disk.write_in_place(&a, b"new"), Write::WriteInPlace, &a);
     assert_refused(&disk, dir.path(), disk.append(&a, "more"), Write::Append, &a);
     assert_refused(&disk, dir.path(), disk.truncate(&a, 0), Write::Truncate, &a);
+    assert_refused(&disk, dir.path(), disk.set_mtime(&a, 0), Write::SetMtime, &a);
     let fresh = dir.path().join("new.txt");
     assert_refused(&disk, dir.path(), disk.create_new(&fresh, b"x"), Write::CreateNew, &fresh);
-    assert_eq!(disk.refused().len(), 5);
+    assert_eq!(disk.refused().len(), 6);
     assert_eq!(folder::snapshot(dir.path()), before);
 }
 

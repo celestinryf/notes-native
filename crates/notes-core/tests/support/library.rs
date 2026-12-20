@@ -25,6 +25,7 @@ pub struct Faults {
     pub file_writes: AtomicBool,
     pub partial_file_writes: AtomicBool,
     pub byte_reads: AtomicBool,
+    pub new_files_before_failure: Mutex<Option<usize>>,
     pub refused_moves: Mutex<Option<&'static str>>,
 }
 
@@ -33,6 +34,18 @@ pub struct FaultyDisk(pub Arc<Faults>);
 impl Faults {
     fn refuses(&self, to: &Path) -> bool {
         self.refused_moves.lock().expect("faults").is_some_and(|part| to.to_string_lossy().contains(part))
+    }
+
+    fn new_file_fails(&self) -> bool {
+        let mut left = self.new_files_before_failure.lock().expect("faults");
+        match *left {
+            Some(0) => true,
+            Some(n) => {
+                *left = Some(n - 1);
+                false
+            }
+            None => false,
+        }
     }
 }
 
@@ -122,7 +135,11 @@ impl Disk for FaultyDisk {
     }
 
     fn create_new(&self, file: &Path, bytes: &[u8]) -> io::Result<()> {
-        if self.0.file_writes.load(Ordering::SeqCst) { Err(refused()) } else { RealDisk.create_new(file, bytes) }
+        if self.0.file_writes.load(Ordering::SeqCst) || self.0.new_file_fails() { Err(refused()) } else { RealDisk.create_new(file, bytes) }
+    }
+
+    fn set_mtime(&self, file: &Path, mtime_ms: i64) -> io::Result<()> {
+        if self.0.file_writes.load(Ordering::SeqCst) { Err(refused()) } else { RealDisk.set_mtime(file, mtime_ms) }
     }
 
     fn remove_dir(&self, dir: &Path) -> io::Result<()> {

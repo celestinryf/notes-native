@@ -13,6 +13,8 @@ use tempfile::TempDir;
 mod library;
 use library::Bench;
 
+#[path = "vaults/move_to_files.rs"]
+mod move_to_files;
 #[path = "vaults/parity.rs"]
 mod parity;
 #[path = "vaults/properties.rs"]

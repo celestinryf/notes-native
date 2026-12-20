@@ -15,6 +15,7 @@ pub enum Write {
     Truncate,
     WriteInPlace,
     CreateNew,
+    SetMtime,
     RemoveDir,
 }
 
@@ -105,6 +106,10 @@ impl Disk for ReadOnlyDisk {
 
     fn create_new(&self, file: &Path, _bytes: &[u8]) -> io::Result<()> {
         Err(self.refuse(Write::CreateNew, file))
+    }
+
+    fn set_mtime(&self, file: &Path, _mtime_ms: i64) -> io::Result<()> {
+        Err(self.refuse(Write::SetMtime, file))
     }
 
     fn remove_dir(&self, dir: &Path) -> io::Result<()> {
