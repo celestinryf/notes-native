@@ -616,7 +616,7 @@ impl Store {
             files.move_path(Path::new(&from), Path::new(&to))?;
             moved.push((from, to, is_dir));
         }
-        files.remove_dir(Path::new(&dir));
+        files.remove_dir(Path::new(&dir))?;
         Ok(moved)
     }
 }

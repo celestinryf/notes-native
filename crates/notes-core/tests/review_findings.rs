@@ -1,3 +1,6 @@
+use std::fs;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use notes_core::accelerator::{display_accelerator, parse_accelerator};
@@ -6,12 +9,18 @@ use notes_core::front_matter::{note_tags, set_note_tags};
 use notes_core::github::{git_error_text, is_github_https};
 use notes_core::links::{is_openable_link, vault_links, web_address_from};
 use notes_core::search::search_hay;
+use notes_core::store::{NoteInput, ScanOpts, Store};
 use notes_core::text::{Formulas, markdown_to_note, parse_tags, plain_text_from_markdown, snippet};
 
+#[path = "support/faulty_disk.rs"]
+mod faulty_disk;
 #[path = "support/strings.rs"]
 mod strings;
 
+use faulty_disk::{Faults, FaultyDisk};
+use serde_json::json;
 use strings::strings;
+use tempfile::TempDir;
 
 #[test]
 fn a_hotkey_ending_in_a_wide_character_is_refused_instead_of_crashing() {
@@ -113,4 +122,51 @@ fn many_distinct_tags_and_links_take_time_in_proportion_to_their_number() {
     let link_ratio = best_of_three(&|| assert_eq!(vault_links(&big_links).names.len(), 20_000)) / best_of_three(&|| assert_eq!(vault_links(&small_links).names.len(), 5000));
     assert!(tag_ratio < 10.0, "four times the tags took {tag_ratio:.1} times as long");
     assert!(link_ratio < 10.0, "four times the links took {link_ratio:.1} times as long");
+}
+
+struct OrdinaryVault {
+    store: Store,
+    faults: Arc<Faults>,
+    id: String,
+    _dir: TempDir,
+}
+
+fn ordinary_vault() -> OrdinaryVault {
+    let dir = tempfile::Builder::new().prefix("notes-review-").tempdir().expect("a temp dir");
+    let root = dir.path().join("vault");
+    fs::create_dir_all(root.join("Projects")).expect("dirs");
+    fs::write(root.join("Projects").join("Plan.md"), "plan\n").expect("plan");
+    let faults = Arc::<Faults>::default();
+    let mut store = Store::new(dir.path().join("data")).with_disk(Arc::new(FaultyDisk(Arc::clone(&faults)))).load();
+    let id = store.add_vault(&json!({ "path": root })).expect("vault").id;
+    store.scan_vault(&id, &ScanOpts::default()).expect("scan");
+    OrdinaryVault { store, faults, id, _dir: dir }
+}
+
+fn projects_id(store: &Store) -> String {
+    store.library.folders.iter().find(|f| f.name == "Projects").map(|f| f.id.clone()).expect("Projects")
+}
+
+#[test]
+fn a_note_made_in_a_vault_folder_is_written_to_disk_even_with_no_notes_folder() {
+    let mut v = ordinary_vault();
+    let note = v.store.create(NoteInput { folder_id: Some(projects_id(&v.store)), title: Some("New".to_owned()), ..NoteInput::default() }).expect("create");
+    assert_eq!(
+        (note.vault_id.as_deref(), note.file_path.is_some()),
+        (Some(v.id.as_str()), true),
+        "deliberate difference: notes-app create (src/store.mts) only sends a note into a vault folder when a notes folder exists, so without one it keeps an app-only note inside the vault tree that never reaches disk"
+    );
+}
+
+#[test]
+fn a_vault_folder_whose_directory_cannot_be_removed_is_not_deleted() {
+    let mut v = ordinary_vault();
+    let projects = projects_id(&v.store);
+    v.faults.dir_removals.store(true, Ordering::SeqCst);
+    let deleted = v.store.delete_folder(&projects);
+    v.faults.dir_removals.store(false, Ordering::SeqCst);
+    assert!(
+        deleted.is_err() && v.store.get_folder(&projects).is_some(),
+        "deliberate difference: notes-app deleteFolder (src/store.mts) ignores a failed rmdirSync and drops the folder, so the next scan brings the directory back as a new folder with a new id"
+    );
 }

@@ -198,6 +198,64 @@ fn vault_notes_create_rename_move_and_trash_restore_destroy_through_dot_trash() 
 }
 
 #[test]
+fn a_note_created_in_a_vault_folder_without_a_notes_folder_is_written_into_that_vault() {
+    let dir = make_vault_dir();
+    let p = dir.path();
+    let bench = Bench::new();
+    let mut store = bench.open();
+    let v = add(&mut store, p);
+    scan(&mut store, &v);
+    assert!(store.home_vault().is_none());
+    let projects = folder_named(&store, "Projects");
+    let root = root_of(&store, &v);
+
+    let n = store.create(NoteInput { folder_id: Some(projects.id.clone()), ..note(Some("Fresh"), "new text\n") }).expect("create");
+    assert_eq!(n.vault_id.as_deref(), Some(v.as_str()));
+    assert_eq!(n.folder_id.as_deref(), Some(projects.id.as_str()));
+    assert_eq!(n.file_path.as_deref(), Some(s(p.join("Projects").join("Fresh.md")).as_str()));
+    assert_eq!(text(p.join("Projects").join("Fresh.md")), "new text\n");
+    let top = store.create(NoteInput { folder_id: Some(root.id.clone()), ..titled("Top") }).expect("top");
+    assert_eq!(top.file_path.as_deref(), Some(s(p.join("Top.md")).as_str()));
+    scan(&mut store, &v);
+    assert_eq!(by_path(&store, &p.join("Projects").join("Fresh.md")).id, n.id, "the next scan finds the same note");
+
+    let before = store.serialize();
+    bench.faults.file_writes.store(true, Ordering::SeqCst);
+    store.create(NoteInput { folder_id: Some(projects.id.clone()), ..titled("Refused") }).expect_err("the file cannot be written");
+    bench.faults.file_writes.store(false, Ordering::SeqCst);
+    assert!(!p.join("Projects").join("Refused.md").exists());
+    assert_eq!(store.serialize()["notes"], before["notes"]);
+}
+
+#[test]
+fn deleting_a_vault_folder_whose_directory_cannot_be_removed_keeps_the_folder_and_its_files() {
+    let dir = make_vault_dir();
+    let p = dir.path();
+    let bench = Bench::new();
+    let mut store = bench.open();
+    let v = add(&mut store, p);
+    scan(&mut store, &v);
+    let projects = folder_named(&store, "Projects");
+    store.set_settings(&json!({ "expandedFolders": [projects.id], "treeExpanded": [projects.id] })).expect("settings");
+    let before = store.serialize();
+
+    bench.faults.dir_removals.store(true, Ordering::SeqCst);
+    let err = store.delete_folder(&projects.id).expect_err("the directory stays");
+    bench.faults.dir_removals.store(false, Ordering::SeqCst);
+    assert_eq!(err.code, "EPERM");
+    let after = store.serialize();
+    for key in ["notes", "folders", "settings"] {
+        assert_eq!(after[key], before[key], "{key}");
+    }
+    assert!(p.join("Projects").join("Plan.md").exists() && !p.join("Plan.md").exists());
+    assert!(p.join("Projects").join("image.png").exists() && !p.join("image.png").exists());
+    assert!(p.join("Projects").join("Deep").join("notes.txt").exists() && !p.join("Deep").exists());
+
+    scan(&mut store, &v);
+    assert_eq!(folder_named(&store, "Projects").id, projects.id, "the next scan keeps the same folder");
+}
+
+#[test]
 fn vault_trash_survives_a_restart_restores_to_its_folder_and_a_plain_note_dropped_in_becomes_a_file() {
     let dir = make_vault_dir();
     let p = dir.path();

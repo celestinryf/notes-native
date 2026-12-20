@@ -1182,13 +1182,12 @@ impl Store {
     }
 
     pub fn create(&mut self, data: NoteInput) -> StoreResult<Arc<Note>> {
-        if self.home_vault().is_some() {
-            let folder = data.folder_id.as_deref().and_then(|id| self.get_folder(id)).cloned();
-            match &folder {
-                Some(f) if f.vault_id.is_some() && !self.is_home(f.vault_id.as_deref()) => return self.create_vault_note(&f.id, data),
-                Some(f) if !self.is_home(f.vault_id.as_deref()) => {}
-                _ => return self.create_home_note(data, folder.as_ref()),
-            }
+        let folder = data.folder_id.as_deref().and_then(|id| self.get_folder(id)).cloned();
+        if let Some(f) = folder.as_ref().filter(|f| f.vault_id.is_some() && !self.is_home(f.vault_id.as_deref())) {
+            return self.create_vault_note(&f.id, data);
+        }
+        if self.home_vault().is_some() && folder.as_ref().is_none_or(|f| self.is_home(f.vault_id.as_deref())) {
+            return self.create_home_note(data, folder.as_ref());
         }
         let folder_id = data.folder_id.clone().filter(|id| self.get_folder(id).is_some());
         let mut raw = note_fields(&data);

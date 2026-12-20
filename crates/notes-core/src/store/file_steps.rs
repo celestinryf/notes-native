@@ -136,12 +136,10 @@ impl FileSteps {
         mtime_of(&*self.disk, file).ok_or_else(|| io::Error::new(ErrorKind::NotFound, "the written file vanished"))
     }
 
-    pub fn remove_dir(&mut self, dir: &Path) -> bool {
-        let removed = self.disk.remove_dir(dir).is_ok();
-        if removed {
-            self.undo.push(Undo::RemovedDir(dir.to_path_buf()));
-        }
-        removed
+    pub fn remove_dir(&mut self, dir: &Path) -> io::Result<()> {
+        self.disk.remove_dir(dir)?;
+        self.undo.push(Undo::RemovedDir(dir.to_path_buf()));
+        Ok(())
     }
 
     pub fn remove_after_commit(&mut self, file: &Path) -> io::Result<()> {

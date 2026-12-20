@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use notes_core::model::{Folder, Note};
@@ -74,19 +74,58 @@ fn code<T>(r: Result<T, StoreError>) -> Option<String> {
     r.err().map(|e| e.code.to_owned())
 }
 
+fn all_paths(dir: &Path, out: &mut Vec<PathBuf>) {
+    for e in fs::read_dir(dir).expect("dir") {
+        let path = e.expect("entry").path();
+        if path.is_dir() {
+            all_paths(&path, out);
+        }
+        out.push(path);
+    }
+}
+
+fn leave_off_disk_as_notes_app_does(store: &mut Store, root: &Path, before: &[PathBuf], created: &Note) {
+    assert!(created.file_path.is_some(), "the port writes a note made in a vault folder to disk");
+    let mut now = Vec::new();
+    all_paths(root, &mut now);
+    for path in now.iter().filter(|p| !before.contains(p)) {
+        if path.is_dir() { fs::remove_dir(path) } else { fs::remove_file(path) }.expect("remove what notes-app never writes");
+    }
+    let note = store.library.notes.iter_mut().find(|n| n.id == created.id).expect("the created note");
+    let note = Arc::make_mut(note);
+    note.file_path = None;
+    note.file_kind = None;
+    note.file_mtime = None;
+    note.vault_id = None;
+}
+
 fn apply(store: &mut Store, root: &Path, vault: &str, step: &Value) -> Option<String> {
     let notes = live_notes(store);
     let folders = disk_folders(store);
     let note = index(step, "note").map(|i| notes[i].id.clone()).unwrap_or_default();
     let folder_at = |key: &str| index(step, key).map(|i| folders[i].id.clone());
     match step["op"].as_str().expect("op") {
-        "create" => code(store.create(NoteInput {
-            title: text(step, "title"),
-            body: text(step, "body"),
-            tags: text(step, "tags").map(|t| t.as_str().into()),
-            folder_id: folder_at("folder"),
-            ..NoteInput::default()
-        })),
+        "create" => {
+            let folder_id = folder_at("folder");
+            let differs = folder_id.is_some() && !store.is_home(Some(vault));
+            let mut before = Vec::new();
+            if differs {
+                all_paths(root, &mut before);
+            }
+            let created = store.create(NoteInput {
+                title: text(step, "title"),
+                body: text(step, "body"),
+                tags: text(step, "tags").map(|t| t.as_str().into()),
+                folder_id: folder_id.clone(),
+                ..NoteInput::default()
+            });
+            if let Ok(note) = &created
+                && differs
+            {
+                leave_off_disk_as_notes_app_does(store, root, &before, note);
+            }
+            code(created)
+        }
         "title" => code(store.update(&note, NotePatch { title: text(step, "title"), ..NotePatch::default() })),
         "body" => code(store.update(&note, NotePatch { body: text(step, "body"), ..NotePatch::default() })),
         "tags" => code(store.update(&note, NotePatch { tags: text(step, "tags").map(|t| t.as_str().into()), ..NotePatch::default() })),
