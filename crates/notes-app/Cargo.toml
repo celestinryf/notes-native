@@ -1,0 +1,31 @@
+[package]
+name = "notes-app"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "notes_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "notes"
+path = "src/main.rs"
+
+[dependencies]
+notes-core = { path = "../notes-core" }
+gpui-kit = "=1.0.0"
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+gpui-kit = { version = "=1.0.0", features = ["test-support"] }
+
+[[test]]
+name = "scenes"
+harness = false
+
+[[test]]
+name = "fonts"
+harness = false
