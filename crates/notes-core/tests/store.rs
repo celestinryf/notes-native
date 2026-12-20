@@ -2,7 +2,8 @@ use std::fs;
 use std::sync::Arc;
 
 use notes_core::model::{Note, Settings, TexOptions, sanitize_settings};
-use notes_core::store::{Counts, DeletedFolder, ListOpts, NoteInput, NotePatch, Store, TagCount, Tags};
+use notes_core::sorting::SortKey;
+use notes_core::store::{Counts, DeletedFolder, ListOpts, NoteInput, NotePatch, OutlineRow, Store, TagCount, Tags};
 use serde_json::{Value, json};
 
 #[path = "support/library.rs"]
@@ -376,6 +377,62 @@ fn a_list_row_serializes_every_field_in_the_order_notes_app_writes_it() {
         serde_json::to_string(row).expect("serializes"),
         r#"{"home":false,"id":"n","title":"Plan","folderId":"f","pinned":true,"locked":false,"unlocked":false,"sticky":false,"fileKind":null,"filePath":null,"remindAt":5,"live":null,"createdAt":1,"updatedAt":2,"tags":["work"],"trashedAt":null,"snippet":"Ship it.","excerpt":"Plan. Ship it."}"#
     );
+}
+
+fn outline_library(bench: &Bench) -> Store {
+    write_library(
+        bench.dir.path(),
+        &json!({ "schemaVersion": 2, "settings": {}, "folders": [{ "id": "f", "name": "F" }, { "id": "b", "name": "B", "book": true, "pageOrder": ["b2", "b1"] }, { "id": "e", "name": "E" }], "notes": [
+            { "id": "r1", "title": "Zed", "createdAt": 1, "updatedAt": 10 },
+            { "id": "r2", "title": "Alpha", "createdAt": 2, "updatedAt": 20 },
+            { "id": "t", "title": "Gone", "createdAt": 3, "updatedAt": 40, "trashedAt": 50 },
+            { "id": "tp", "title": "Gone too", "folderId": "f", "pinned": true, "createdAt": 3, "updatedAt": 40, "trashedAt": 50 },
+            { "id": "f1", "title": "Mango", "folderId": "f", "pinned": true, "createdAt": 5, "updatedAt": 5 },
+            { "id": "f2", "title": "Kiwi", "folderId": "f", "createdAt": 3, "updatedAt": 30 },
+            { "id": "b1", "title": "One", "folderId": "b", "createdAt": 1, "updatedAt": 1 },
+            { "id": "b2", "title": "Two", "folderId": "b", "createdAt": 2, "updatedAt": 2 },
+            { "id": "b3", "title": "Three", "folderId": "b", "pinned": true, "createdAt": 3, "updatedAt": 3 },
+            { "id": "p", "title": "Banana", "pinned": true, "createdAt": 9, "updatedAt": 1 }
+        ] }),
+    );
+    bench.open()
+}
+
+fn outline_ids(rows: &[OutlineRow]) -> Vec<&str> {
+    rows.iter().map(|r| r.id.as_str()).collect()
+}
+
+#[test]
+fn the_outline_skips_trashed_notes_keeps_book_page_order_and_sorts_pins_by_the_given_sort() {
+    let bench = Bench::new();
+    let store = outline_library(&bench);
+    let by_title = store.outline(Some(SortKey::Title), None);
+    assert_eq!(by_title.notes.keys().map(String::as_str).collect::<Vec<_>>(), ["", "b", "f"], "a folder with no notes has no group unless asked for");
+    assert_eq!(outline_ids(&by_title.notes[""]), ["p", "r2", "r1"]);
+    assert_eq!(outline_ids(&by_title.notes["f"]), ["f1", "f2"]);
+    assert_eq!(outline_ids(&by_title.notes["b"]), ["b2", "b1", "b3"], "a book keeps its page order, pinned or not");
+    assert_eq!(outline_ids(&by_title.pinned), ["p", "f1", "b3"]);
+    let by_update = store.outline(Some(SortKey::Updated), None);
+    assert_eq!(outline_ids(&by_update.pinned), ["f1", "b3", "p"]);
+    assert_eq!(outline_ids(&by_update.notes[""]), ["p", "r2", "r1"]);
+    assert_eq!(outline_ids(&by_update.notes["b"]), ["b2", "b1", "b3"]);
+    assert_eq!(store.outline(None, None), by_update, "with no sort the saved setting decides");
+    assert_eq!(by_title.notes["f"][0], store.rows_for(&["f1".to_owned()], None)[0].outline, "an outline row is a list row without its tags, snippet or excerpt");
+}
+
+#[test]
+fn the_outline_builds_only_the_folders_asked_for_with_an_empty_group_for_each() {
+    let bench = Bench::new();
+    let store = outline_library(&bench);
+    let some = store.outline(None, Some(&["e".to_owned(), "f".to_owned(), "missing".to_owned()]));
+    assert_eq!(some.notes.keys().map(String::as_str).collect::<Vec<_>>(), ["e", "f", "missing"]);
+    assert!(some.notes["e"].is_empty() && some.notes["missing"].is_empty());
+    assert_eq!(outline_ids(&some.notes["f"]), ["f1", "f2"]);
+    assert_eq!(outline_ids(&some.pinned), ["f1", "b3", "p"], "the pinned list covers every folder");
+    let top = store.outline(None, Some(&[String::new()]));
+    assert_eq!(outline_ids(&top.notes[""]), ["p", "r2", "r1"]);
+    assert_eq!(top.notes.len(), 1);
+    assert!(store.outline(None, Some(&[])).notes.is_empty());
 }
 
 #[test]

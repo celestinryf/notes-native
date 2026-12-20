@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -225,6 +225,12 @@ pub struct ListRow {
     pub snippet: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub excerpt: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+pub struct TreeOutline {
+    pub notes: BTreeMap<String, Vec<OutlineRow>>,
+    pub pinned: Vec<OutlineRow>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1549,6 +1555,36 @@ impl Store {
         let mut rows: Vec<ListRow> = first.iter().map(|n| self.row(n, query, true)).collect();
         rows.extend(self.rows_for(&extra, query));
         RowPage { ids: listed.iter().map(|n| n.id.clone()).collect(), rows }
+    }
+
+    pub fn outline(&self, sort: Option<SortKey>, folders: Option<&[String]>) -> TreeOutline {
+        let sort = sort.unwrap_or_else(|| SortKey::from_name(&self.library.settings.sort));
+        let want: Option<HashSet<&str>> = folders.map(|keys| keys.iter().map(String::as_str).collect());
+        let mut by: BTreeMap<String, Vec<Arc<Note>>> = folders.into_iter().flatten().map(|key| (key.clone(), Vec::new())).collect();
+        let mut pins = Vec::new();
+        for n in self.library.notes.iter().filter(|n| !n.is_trashed()) {
+            if n.pinned {
+                pins.push(Arc::clone(n));
+            }
+            let key = n.folder_id.as_deref().unwrap_or("");
+            if want.as_ref().is_some_and(|keys| !keys.contains(key)) {
+                continue;
+            }
+            by.entry(key.to_owned()).or_default().push(Arc::clone(n));
+        }
+        let notes = by
+            .into_iter()
+            .map(|(key, mut list)| {
+                match self.get_folder(&key).filter(|f| f.book) {
+                    Some(book) => self.order_pages(book, &mut list),
+                    None => sort_notes(&mut list, sort, &self.titles),
+                }
+                let rows = list.iter().map(|n| self.outline_row(n)).collect();
+                (key, rows)
+            })
+            .collect();
+        sort_notes(&mut pins, sort, &self.titles);
+        TreeOutline { notes, pinned: pins.iter().map(|n| self.outline_row(n)).collect() }
     }
 
     pub fn tags(&self) -> Vec<TagCount> {
