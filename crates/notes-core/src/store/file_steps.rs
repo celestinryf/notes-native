@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::{StoreError, StoreResult};
 use crate::disk::{Disk, Stamp};
+use crate::recycle_bin::{Bin, forget_bin_record, remove_from_bin};
 use crate::vault_files::{MAX_TEXT_BYTES, crlf_file, decode_text, encode_text, has_bom};
 
 pub(crate) struct TextFile {
@@ -66,17 +67,25 @@ enum Undo {
     CreatedDir(PathBuf),
     RemovedDir(PathBuf),
     Rewrote { file: PathBuf, before: Option<Vec<u8>> },
+    Recycled { from: String, bin_path: String },
+}
+
+enum AfterCommit {
+    Remove(PathBuf),
+    RemoveFromBin(String),
+    ForgetBinRecord(String),
 }
 
 pub(crate) struct FileSteps {
     disk: Arc<dyn Disk>,
+    bin: Arc<dyn Bin>,
     undo: Vec<Undo>,
-    remove_after: Vec<PathBuf>,
+    after_commit: Vec<AfterCommit>,
 }
 
 impl FileSteps {
-    pub fn new(disk: Arc<dyn Disk>) -> Self {
-        Self { disk, undo: Vec::new(), remove_after: Vec::new() }
+    pub fn new(disk: Arc<dyn Disk>, bin: Arc<dyn Bin>) -> Self {
+        Self { disk, bin, undo: Vec::new(), after_commit: Vec::new() }
     }
 
     pub fn create_dir_all(&mut self, dir: &Path) -> io::Result<()> {
@@ -140,8 +149,20 @@ impl FileSteps {
         let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let aside = dir.join(unique_name(&*self.disk, dir, &format!(".{name}"), ".notes-removed"));
         self.move_path(file, &aside)?;
-        self.remove_after.push(aside);
+        self.after_commit.push(AfterCommit::Remove(aside));
         Ok(())
+    }
+
+    pub fn recycled(&mut self, from: &str, bin_path: &str) {
+        self.undo.push(Undo::Recycled { from: from.to_owned(), bin_path: bin_path.to_owned() });
+    }
+
+    pub fn remove_from_bin_after_commit(&mut self, bin_path: &str) {
+        self.after_commit.push(AfterCommit::RemoveFromBin(bin_path.to_owned()));
+    }
+
+    pub fn forget_bin_record_after_commit(&mut self, bin_path: &str) {
+        self.after_commit.push(AfterCommit::ForgetBinRecord(bin_path.to_owned()));
     }
 
     pub fn undo(&mut self) -> bool {
@@ -154,17 +175,28 @@ impl FileSteps {
                 Undo::RemovedDir(dir) => self.disk.create_dir_all(&dir).is_ok(),
                 Undo::Rewrote { file, before: Some(bytes) } => self.disk.write_in_place(&file, &bytes).is_ok(),
                 Undo::Rewrote { file, before: None } => self.disk.remove(&file).is_ok(),
+                Undo::Recycled { from, bin_path } => {
+                    let back = !self.disk.may_exist(Path::new(&from)) && move_path(&*self.disk, Path::new(&bin_path), Path::new(&from)).is_ok();
+                    if back {
+                        let _ = forget_bin_record(&*self.bin, &*self.disk, &bin_path);
+                    }
+                    back
+                }
             };
             complete &= undone;
         }
-        self.remove_after.clear();
+        self.after_commit.clear();
         complete
     }
 
     pub fn finish(mut self) {
         self.undo.clear();
-        for file in std::mem::take(&mut self.remove_after) {
-            let _ = self.disk.remove(&file);
+        for step in std::mem::take(&mut self.after_commit) {
+            let _ = match step {
+                AfterCommit::Remove(file) => self.disk.remove(&file),
+                AfterCommit::RemoveFromBin(bin_path) => remove_from_bin(&*self.bin, &*self.disk, &bin_path),
+                AfterCommit::ForgetBinRecord(bin_path) => forget_bin_record(&*self.bin, &*self.disk, &bin_path),
+            };
         }
     }
 }

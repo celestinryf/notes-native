@@ -8,7 +8,7 @@ use super::file_steps::{mtime_of, read_text};
 use super::vaults::sync_file_tags;
 use super::{Library, Store, StoreResult};
 use crate::disk::{Disk, EntryKind};
-use crate::files::{is_markdown_path, is_recycle_bin_path};
+use crate::files::is_markdown_path;
 use crate::front_matter::note_tags;
 use crate::model::{Folder, Note, Vault, new_id, note_from};
 use crate::vault_files::{base_name, dir_of, home_title, is_lock_path, is_scanned_file, is_skipped_dir, joined, path_key, read_lock_file, resolve, stem};
@@ -495,7 +495,7 @@ impl Scanning<'_> {
         let mut bin: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, n) in self.lib.notes.iter().enumerate() {
             let (Some(from), Some(path)) = (n.trashed_from.as_deref(), n.file_path.as_deref()) else { continue };
-            if n.vault_id.as_deref() == Some(id) && n.is_trashed() && is_recycle_bin_path(path) && !self.store.disk.may_exist(Path::new(path)) {
+            if n.vault_id.as_deref() == Some(id) && n.is_trashed() && self.store.bin.holds(path) && !self.store.disk.may_exist(Path::new(path)) {
                 bin.entry(path_key(from)).or_default().push(i);
             }
         }

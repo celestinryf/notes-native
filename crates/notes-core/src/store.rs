@@ -14,6 +14,7 @@ use crate::front_matter::file_keeps_tags;
 use crate::journal::{self, Journal};
 use crate::locale::system_locale;
 use crate::model::{Folder, Live, Note, Settings, Vault, clean_folder_name, folder_from, sanitize_folder, sanitize_note, sanitize_settings, sanitize_vault};
+use crate::recycle_bin::{Bin, Recycled, SystemBin};
 use crate::search::{match_excerpt, matches_query};
 use crate::sorting::{SortKey, Sortable, TextOrder, TitleOrder, sort_notes};
 use crate::text::{derive_title, markdown_to_note, note_to_markdown, snippet};
@@ -56,10 +57,6 @@ impl StoreError {
 
     fn locked() -> Self {
         Self::new("ELOCKED", "This note is locked. Unlock it first.")
-    }
-
-    fn not_ported(what: &str) -> Self {
-        Self::new("ENOTPORTED", format!("{what} is not in the native app yet; use Notes for it."))
     }
 }
 
@@ -305,6 +302,7 @@ pub struct Store {
     pub recovered_from_backup: bool,
     now: Clock,
     disk: Arc<dyn Disk>,
+    bin: Arc<dyn Bin>,
     file_text: Arc<dyn FileText>,
     titles: TitleOrder,
     words: TextOrder,
@@ -450,6 +448,7 @@ impl Store {
             recovered_from_backup: false,
             now: Arc::new(system_clock),
             disk: Arc::new(RealDisk),
+            bin: Arc::new(SystemBin::new(false)),
             file_text: Arc::new(NoFileText),
             titles: TitleOrder::new(&locale),
             words: TextOrder::new(&locale),
@@ -472,6 +471,12 @@ impl Store {
     #[must_use]
     pub fn with_disk(mut self, disk: Arc<dyn Disk>) -> Self {
         self.disk = disk;
+        self
+    }
+
+    #[must_use]
+    pub fn with_bin(mut self, bin: Arc<dyn Bin>) -> Self {
+        self.bin = bin;
         self
     }
 
@@ -1379,7 +1384,15 @@ impl Store {
         }
         let mut next = (**note).clone();
         let mut files = self.file_steps();
-        self.move_to_vault_trash(&mut files, &mut next)?;
+        match self.recycle_file_of(&next) {
+            Recycled::Sent { bin_path: None, .. } => return self.drop_notes(files, &HashSet::from([id.to_owned()])).map(|_| None),
+            Recycled::Sent { from, bin_path: Some(bin_path) } => {
+                files.recycled(&from, &bin_path);
+                next.trashed_from = Some(from);
+                next.file_path = Some(bin_path);
+            }
+            Recycled::Kept => self.move_to_vault_trash(&mut files, &mut next)?,
+        }
         self.change_files(files, move |lib, now| {
             next.trashed_at = Some(now);
             next.sticky = None;
