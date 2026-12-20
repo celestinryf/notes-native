@@ -21,9 +21,19 @@ mod scenes {
 
     type Scene = fn(&mut NotesWindow, &mut Window, &mut Context<NotesWindow>);
 
-    const SCENES: &[(&str, Scene)] = &[("main", main)];
+    #[derive(Clone, Copy)]
+    enum Library {
+        Sample,
+        Empty,
+    }
+
+    const SCENES: &[(&str, Library, Scene)] = &[("main", Library::Sample, main), ("sidebar-folder", Library::Sample, sidebar_folder), ("sidebar-empty", Library::Empty, main)];
 
     fn main(_: &mut NotesWindow, _: &mut Window, _: &mut Context<NotesWindow>) {}
+
+    fn sidebar_folder(view: &mut NotesWindow, _: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.sidebar().update(cx, |sidebar, cx| sidebar.choose_folder("f-work", cx));
+    }
 
     const THEMES: [(&str, WindowAppearance); 2] = [("light", WindowAppearance::Light), ("dark", WindowAppearance::Dark)];
 
@@ -62,11 +72,16 @@ mod scenes {
     pub fn run() {
         let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("target").join("scenes");
         std::fs::create_dir_all(&out).expect("target/scenes exists");
-        let library = tempfile::tempdir().expect("a scratch folder");
-        write_sample_library(library.path(), SCENE_NOW).expect("the sample library is written");
-        for (name, scene) in SCENES {
+        let sample = tempfile::tempdir().expect("a scratch folder");
+        write_sample_library(sample.path(), SCENE_NOW).expect("the sample library is written");
+        let empty = tempfile::tempdir().expect("a scratch folder");
+        for (name, library, scene) in SCENES {
+            let library = match library {
+                Library::Sample => sample.path(),
+                Library::Empty => empty.path(),
+            };
             for (theme, appearance) in THEMES {
-                render(name, *scene, theme, appearance, library.path(), &out);
+                render(name, *scene, theme, appearance, library, &out);
             }
         }
     }
