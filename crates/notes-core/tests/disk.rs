@@ -93,3 +93,30 @@ fn a_copy_that_cannot_land_leaves_nothing_behind() {
     assert!(names.iter().all(|n| !n.ends_with(".partial")), "{names:?}");
     assert!(blocked.is_dir());
 }
+
+#[test]
+fn a_file_takes_the_modified_time_it_is_given_to_the_millisecond_and_keeps_its_text() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let file = dir.path().join("Note.md");
+    fs::write(&file, "text").expect("file");
+    RealDisk.set_mtime(&file, 1_767_312_000_123).expect("set");
+    assert_eq!(RealDisk.stamp(&file).expect("stamp").mtime_ms, 1_767_312_000_123.0);
+    assert_eq!(fs::read_to_string(&file).expect("read"), "text");
+}
+
+#[test]
+fn a_modified_time_cannot_be_set_on_a_missing_file() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    assert_eq!(RealDisk.set_mtime(&dir.path().join("missing.md"), 0).expect_err("missing").kind(), std::io::ErrorKind::NotFound);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_modified_time_before_the_windows_clock_starts_is_refused_without_touching_the_file() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let file = dir.path().join("Note.md");
+    fs::write(&file, "text").expect("file");
+    let before = RealDisk.stamp(&file).expect("stamp");
+    assert_eq!(RealDisk.set_mtime(&file, i64::MIN).expect_err("before 1601").kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(RealDisk.stamp(&file), Some(before));
+}

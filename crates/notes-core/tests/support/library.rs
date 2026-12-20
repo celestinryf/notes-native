@@ -125,6 +125,10 @@ impl Disk for FaultyDisk {
         if self.0.file_writes.load(Ordering::SeqCst) { Err(refused()) } else { RealDisk.create_new(file, bytes) }
     }
 
+    fn set_mtime(&self, file: &Path, mtime_ms: i64) -> io::Result<()> {
+        if self.0.file_writes.load(Ordering::SeqCst) { Err(refused()) } else { RealDisk.set_mtime(file, mtime_ms) }
+    }
+
     fn remove_dir(&self, dir: &Path) -> io::Result<()> {
         RealDisk.remove_dir(dir)
     }
