@@ -21,6 +21,7 @@ tempfile.workspace = true
 
 [dev-dependencies]
 gpui-kit = { version = "=1.0.0", features = ["test-support"] }
+proptest.workspace = true
 
 [[test]]
 name = "scenes"
