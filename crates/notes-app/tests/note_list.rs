@@ -12,8 +12,11 @@ use serde_json::{Value, json};
 
 #[path = "support/libraries.rs"]
 mod libraries;
+#[path = "support/long_folder.rs"]
+mod long_folder;
 
-use libraries::{MINUTE, open_at, with_long_folder, write};
+use libraries::{open_at, write};
+use long_folder::{MINUTE, with_long_folder};
 
 const NOW: i64 = 1_797_724_800_000;
 const UPDATED: [&str; 12] = ["n-plan", "n-1on1", "n-groceries", "n-reading", "n-ideas", "n-retro", "n-quick", "n-long", "b1", "b2", "b3", "n-math"];

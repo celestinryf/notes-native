@@ -10,22 +10,31 @@ fn main() {
 mod libraries;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "support/long_folder.rs"]
+mod long_folder;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod scenes {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
-    use gpui_kit::{Bounds, Context, HeadlessAppContext, Window, WindowAppearance, WindowBounds, WindowOptions, point, px, size};
+    use gpui_kit::{Bounds, Context, HeadlessAppContext, Modifiers, MouseMoveEvent, PlatformInput, Window, WindowAppearance, WindowBounds, WindowOptions, point, px, size};
     use notes_app::assets::{Assets, load_fonts};
     use notes_app::library::write_sample_library;
     use notes_app::note_list::ListMode;
+    use notes_app::panes::Peek;
     use notes_app::sidebar::View;
     use notes_app::window::{self, NotesWindow};
 
-    use super::libraries::{open_at, with_long_folder, write};
+    use super::libraries::{open_at, write};
+    use super::long_folder::with_long_folder;
 
     const SCENE_NOW: i64 = 1_797_724_800_000;
     const FULL: (f32, f32) = (1280.0, 800.0);
     const SMALL: (f32, f32) = (820.0, 560.0);
+    const NARROW: (f32, f32) = (900.0, 640.0);
+    const ON_FLOATING_TOGGLE: (f32, f32) = (23.0, 29.0);
+    const AWAY: f32 = 100.0;
 
     type Scene = fn(&mut NotesWindow, &mut Window, &mut Context<NotesWindow>);
 
@@ -36,17 +45,28 @@ mod scenes {
         LongFolder,
     }
 
-    const SCENES: &[(&str, Library, (f32, f32), Scene)] = &[
-        ("main", Library::Sample, FULL, main),
-        ("sidebar-folder", Library::Sample, FULL, sidebar_folder),
-        ("sidebar-empty", Library::Empty, FULL, main),
-        ("list-view", Library::Sample, FULL, list_view),
-        ("tree-see-more", Library::LongFolder, FULL, tree_see_more),
-        ("list-view-small", Library::Sample, SMALL, list_view),
-        ("list-empty", Library::Sample, FULL, list_empty),
-        ("two-tabs", Library::Sample, FULL, two_tabs),
-        ("empty", Library::Sample, FULL, empty),
-        ("long-note", Library::Sample, FULL, long_note),
+    struct Shot {
+        name: &'static str,
+        library: Library,
+        size: (f32, f32),
+        scene: Scene,
+        pointer: Option<(f32, f32)>,
+    }
+
+    const SCENES: &[Shot] = &[
+        Shot { name: "main", library: Library::Sample, size: FULL, scene: main, pointer: None },
+        Shot { name: "sidebar-folder", library: Library::Sample, size: FULL, scene: sidebar_folder, pointer: None },
+        Shot { name: "sidebar-empty", library: Library::Empty, size: FULL, scene: main, pointer: None },
+        Shot { name: "list-view", library: Library::Sample, size: FULL, scene: list_view, pointer: None },
+        Shot { name: "tree-see-more", library: Library::LongFolder, size: FULL, scene: tree_see_more, pointer: None },
+        Shot { name: "list-view-small", library: Library::Sample, size: SMALL, scene: list_view, pointer: None },
+        Shot { name: "list-empty", library: Library::Sample, size: FULL, scene: list_empty, pointer: None },
+        Shot { name: "two-tabs", library: Library::Sample, size: FULL, scene: two_tabs, pointer: None },
+        Shot { name: "empty", library: Library::Sample, size: FULL, scene: empty, pointer: None },
+        Shot { name: "long-note", library: Library::Sample, size: FULL, scene: long_note, pointer: None },
+        Shot { name: "sidebar-hidden", library: Library::Sample, size: FULL, scene: sidebar_hidden, pointer: None },
+        Shot { name: "sidebar-float", library: Library::Sample, size: FULL, scene: sidebar_float, pointer: Some(ON_FLOATING_TOGGLE) },
+        Shot { name: "narrow", library: Library::Sample, size: NARROW, scene: main, pointer: None },
     ];
 
     fn open_q4_planning(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
@@ -55,6 +75,16 @@ mod scenes {
 
     fn main(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         open_q4_planning(view, window, cx);
+    }
+
+    fn sidebar_hidden(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_q4_planning(view, window, cx);
+        view.toggle_sidebar(window, cx);
+    }
+
+    fn sidebar_float(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        sidebar_hidden(view, window, cx);
+        view.peek_sidebar(Peek::Hover, window, cx);
     }
 
     fn two_tabs(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
@@ -90,7 +120,8 @@ mod scenes {
 
     const THEMES: [(&str, WindowAppearance); 2] = [("light", WindowAppearance::Light), ("dark", WindowAppearance::Dark)];
 
-    fn render(name: &str, scene: Scene, (width, height): (f32, f32), theme: &str, appearance: WindowAppearance, library: &Path, out: &Path) {
+    fn render(shot: &Shot, theme: &str, appearance: WindowAppearance, library: &Path, out: &Path) {
+        let (width, height) = shot.size;
         let mut cx = HeadlessAppContext::with_platform(gpui_kit::platform::current_platform(true).text_system(), Arc::new(Assets), gpui_kit::platform::current_headless_renderer);
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -111,13 +142,17 @@ mod scenes {
         cx.update_window(handle, |_, window, cx| {
             view.update(cx, |view, cx| {
                 view.follow_appearance(appearance, cx);
-                scene(view, window, cx);
+                (shot.scene)(view, window, cx);
             })
         })
         .expect("the window takes the scene");
         cx.run_until_parked();
+        let (x, y) = shot.pointer.unwrap_or((width + AWAY, -AWAY));
+        let event = PlatformInput::MouseMove(MouseMoveEvent { position: point(px(x), px(y)), pressed_button: None, modifiers: Modifiers::default() });
+        cx.update_window(handle, |_, window, cx| window.dispatch_event(event, cx)).expect("the window takes the pointer");
+        cx.run_until_parked();
         let image = cx.capture_screenshot(handle).expect("the headless renderer draws the window");
-        let file = out.join(format!("{name}-{theme}.png"));
+        let file = out.join(format!("{}-{theme}.png", shot.name));
         image.save(&file).expect("the scene saves");
         println!("scenes: wrote {}", file.display());
     }
@@ -130,14 +165,14 @@ mod scenes {
         let empty = tempfile::tempdir().expect("a scratch folder");
         let long = tempfile::tempdir().expect("a scratch folder");
         write(long.path(), &with_long_folder(SCENE_NOW));
-        for (name, library, size, scene) in SCENES {
-            let library = match library {
+        for shot in SCENES {
+            let library = match shot.library {
                 Library::Sample => sample.path(),
                 Library::Empty => empty.path(),
                 Library::LongFolder => long.path(),
             };
             for (theme, appearance) in THEMES {
-                render(name, *scene, *size, theme, appearance, library, &out);
+                render(shot, theme, appearance, library, &out);
             }
         }
     }

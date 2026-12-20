@@ -67,10 +67,10 @@ fn at_the_minimum_size_every_pane_still_fits(cx: &mut TestAppContext) {
     let (_view, cx) = cx.add_window_view(|window, cx| NotesWindow::new(open_read_only(dir.path()), window, cx));
     cx.simulate_resize(size(px(760.0), px(480.0)));
     cx.run_until_parked();
-    assert_eq!(bounds(cx, "sidebar").size.width, px(232.0));
+    assert_eq!(cx.debug_bounds("sidebar"), None, "under 1000px the sidebar floats, and it is away until called");
     assert_eq!(bounds(cx, "note-list").size.width, px(300.0));
     let editor = bounds(cx, "editor");
-    assert_eq!(editor.size.width, px(760.0 - 532.0));
+    assert_eq!(editor.size.width, px(760.0 - 300.0));
     assert_eq!(editor.size.height, px(440.0));
     assert_eq!(bounds(cx, "band").size.height, px(40.0));
 }
