@@ -73,11 +73,11 @@ fn an_unknown_path_asks_for_a_full_scan_that_swallows_named_paths() {
 }
 
 #[test]
-fn a_change_to_the_vault_folder_itself_is_skipped_as_notes_app_watcher_skips_it() {
+fn a_change_to_the_vault_folder_itself_asks_for_a_full_scan_like_an_empty_name_in_notes_app() {
     let mut q = queue();
-    q.changed(Some(&root()), 0);
-    assert_eq!(q.due_at(), None);
-    assert_eq!(q.take(10_000), None);
+    q.changed(Some(&at(&["a.md"])), 0);
+    q.changed(Some(&root()), 10);
+    assert_eq!(q.take(710), Some(Rescan::Everything));
 }
 
 #[test]
@@ -138,12 +138,11 @@ fn pool() -> Vec<(PathBuf, Option<String>)> {
         (outside.join("Vault-2").join("a.md"), None),
         (outside.join("Vaul"), None),
         (outside.clone(), None),
-        (root(), None),
     ]
 }
 
 fn ops() -> impl Strategy<Value = Vec<(i64, Op)>> {
-    let op = prop_oneof![3 => (0..12_usize).prop_map(Op::Change), 1 => Just(Op::Take)];
+    let op = prop_oneof![3 => (0..11_usize).prop_map(Op::Change), 1 => Just(Op::Take)];
     prop::collection::vec((0..1500_i64, op), 1..60)
 }
 

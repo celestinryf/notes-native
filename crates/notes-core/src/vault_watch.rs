@@ -51,19 +51,23 @@ impl RescanQueue {
 
     fn name_in_vault(&self, path: &Path) -> Option<String> {
         let full = resolve(None, &path.to_string_lossy());
-        path_key(&full.to_string_lossy()).strip_prefix(&self.root_key).filter(|rest| rest.starts_with('\\'))?;
+        let key = path_key(&full.to_string_lossy());
+        if key != self.root_key {
+            key.strip_prefix(&self.root_key).filter(|rest| rest.starts_with('\\'))?;
+        }
         let rest: PathBuf = full.components().skip(self.root.components().count()).collect();
         Some(rest.to_string_lossy().into_owned())
     }
 
     pub fn changed(&mut self, path: Option<&Path>, now: i64) {
-        let more = match path {
-            None => Rescan::Everything,
+        let name = match path {
+            None => String::new(),
             Some(p) => match self.name_in_vault(p).filter(|name| !ignored(name)) {
-                Some(name) => Rescan::Paths(vec![name]),
+                Some(name) => name,
                 None => return,
             },
         };
+        let more = if name.is_empty() { Rescan::Everything } else { Rescan::Paths(vec![name]) };
         self.add(more);
         self.due_at = Some(now + self.quiet_ms);
     }
