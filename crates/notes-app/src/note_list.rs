@@ -6,8 +6,8 @@ use gpui_kit::base::Select;
 use gpui_kit::base::actions::{SelectDown, SelectUp};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, Bounds, ClickEvent, Context, Div, FocusHandle, FontWeight, KeyDownEvent, ListAlignment, ListState, MouseDownEvent, Pixels, Render, Role, ScrollStrategy,
-    SharedString, TestSupportExt as _, UniformListScrollHandle, Window, anchored, canvas, deferred, div, list, px, relative, svg, uniform_list,
+    Anchor, AnyElement, Bounds, ClickEvent, Context, Div, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, ListAlignment, ListState, MouseDownEvent, Pixels, Render, Role,
+    ScrollStrategy, SharedString, TestSupportExt as _, UniformListScrollHandle, Window, anchored, canvas, deferred, div, list, px, relative, svg, uniform_list,
 };
 use notes_core::dates::Dates;
 use notes_core::files::{FileKind, FileRef, ext_of, is_plain_text_file, is_table_file, is_web_link_file};
@@ -164,6 +164,12 @@ pub fn file_badge(row: &OutlineRow) -> Option<String> {
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenNote {
+    pub id: String,
+    pub new_tab: bool,
+}
+
 struct SortMenu {
     open: bool,
     cursor: usize,
@@ -197,6 +203,8 @@ pub struct NoteList {
     card_list: ListState,
     sort_menu: SortMenu,
 }
+
+impl EventEmitter<OpenNote> for NoteList {}
 
 impl NoteList {
     pub fn new(library: Rc<OpenLibrary>, theme: &'static Theme, cx: &mut Context<Self>) -> Self {
@@ -343,7 +351,11 @@ impl NoteList {
     }
 
     pub fn select(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.selected = Some(id.to_owned());
+        self.set_selected(Some(id), cx);
+    }
+
+    pub fn set_selected(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+        self.selected = id.map(str::to_owned);
         self.rebuild_tree();
         cx.notify();
     }
@@ -440,7 +452,7 @@ impl NoteList {
         self.cards.get(id).cloned()
     }
 
-    fn activate(&mut self, at: usize, cx: &mut Context<Self>) {
+    fn activate(&mut self, at: usize, new_tab: bool, cx: &mut Context<Self>) {
         let Some(row) = self.rows.get(at).cloned() else { return };
         self.tab_key = Some(row.key.clone());
         match &row.kind {
@@ -451,8 +463,10 @@ impl NoteList {
             }
             RowKind::More { level, .. } => self.show_level(level, cx),
             RowKind::Note { note, .. } => {
-                self.active_key = Some(row.key.clone());
-                self.select(&note.id, cx);
+                if !new_tab {
+                    self.active_key = Some(row.key.clone());
+                }
+                cx.emit(OpenNote { id: note.id.clone(), new_tab });
             }
         }
     }
@@ -495,7 +509,7 @@ impl NoteList {
                     }
                 }
             },
-            "enter" | "space" => self.activate(i, cx),
+            "enter" | "space" => self.activate(i, false, cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -671,9 +685,9 @@ impl NoteList {
             row_el.child(div().debug_selector(move || selector.clone()).absolute().inset_0().rounded(R_SM).border(FOCUS_RING).border_color(t.focus))
         });
         row_el
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.focus.focus(window, cx);
-                this.activate(at, cx);
+                this.activate(at, event.modifiers().secondary(cx), cx);
             }))
             .test_support()
             .into_any_element()
@@ -768,7 +782,7 @@ impl NoteList {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select(&id, cx)))
+            .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| cx.emit(OpenNote { id: id.clone(), new_tab: event.modifiers().secondary(cx) })))
             .test_support()
             .into_any_element()
     }

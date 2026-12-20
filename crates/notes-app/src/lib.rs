@@ -1,11 +1,13 @@
 pub mod args;
 pub mod assets;
 pub mod band;
+pub mod editor;
 pub mod folder_tree;
 pub mod library;
 pub mod note_list;
 pub mod note_rows;
 pub mod read_only;
 pub mod sidebar;
+pub mod tabs;
 pub mod theme;
 pub mod window;

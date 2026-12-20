@@ -44,23 +44,39 @@ mod scenes {
         ("tree-see-more", Library::LongFolder, FULL, tree_see_more),
         ("list-view-small", Library::Sample, SMALL, list_view),
         ("list-empty", Library::Sample, FULL, list_empty),
+        ("two-tabs", Library::Sample, FULL, two_tabs),
+        ("empty", Library::Sample, FULL, empty),
+        ("long-note", Library::Sample, FULL, long_note),
     ];
 
-    fn open_q4_planning(view: &mut NotesWindow, cx: &mut Context<NotesWindow>) {
-        view.note_list().update(cx, |list, cx| list.select("n-plan", cx));
+    fn open_q4_planning(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-plan", false, window, cx);
     }
 
-    fn main(view: &mut NotesWindow, _: &mut Window, cx: &mut Context<NotesWindow>) {
-        open_q4_planning(view, cx);
+    fn main(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_q4_planning(view, window, cx);
     }
 
-    fn list_view(view: &mut NotesWindow, _: &mut Window, cx: &mut Context<NotesWindow>) {
-        open_q4_planning(view, cx);
+    fn two_tabs(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_q4_planning(view, window, cx);
+        view.open_note("n-groceries", true, window, cx);
+        view.sidebar().update(cx, |sidebar, cx| sidebar.choose_folder("f-home", cx));
+    }
+
+    fn empty(_: &mut NotesWindow, _: &mut Window, _: &mut Context<NotesWindow>) {}
+
+    fn long_note(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-long", false, window, cx);
+        view.note_view().update(cx, |note, cx| note.scroll_to_end(cx));
+    }
+
+    fn list_view(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_q4_planning(view, window, cx);
         view.note_list().update(cx, |list, cx| list.set_mode(ListMode::Cards, cx));
     }
 
-    fn tree_see_more(view: &mut NotesWindow, _: &mut Window, cx: &mut Context<NotesWindow>) {
-        open_q4_planning(view, cx);
+    fn tree_see_more(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_q4_planning(view, window, cx);
         view.note_list().update(cx, |list, cx| list.toggle_folder("f-long", cx));
     }
 
