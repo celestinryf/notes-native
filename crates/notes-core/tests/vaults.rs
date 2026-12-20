@@ -431,7 +431,7 @@ fn a_note_with_no_folder_becomes_a_markdown_file_at_the_top_named_by_its_first_l
     assert_eq!(h.file_name(&n.id), "Shopping.md");
     assert_eq!(text(h.at(&["Shopping.md"])), "---\ntags:\n  - food\n---\n# Shopping\n- eggs\n");
     assert_eq!(n.tags, ["food"]);
-    assert!(h.store.rows(&ListOpts::default(), None)[0].home);
+    assert!(h.store.rows(&ListOpts::default(), None)[0].outline.home);
     let body = n.body.replace("# Shopping", "# Groceries");
     edit(&mut h.store, &n.id, rebody(&body));
     assert!(h.has(&["Groceries.md"]) && !h.has(&["Shopping.md"]), "the file follows the first line");

@@ -364,6 +364,21 @@ fn list_rows_for_the_cards_carry_a_snippet_and_the_rows_every_note_loads_for_the
 }
 
 #[test]
+fn a_list_row_serializes_every_field_in_the_order_notes_app_writes_it() {
+    let bench = Bench::new();
+    write_library(
+        bench.dir.path(),
+        &json!({ "schemaVersion": 2, "settings": {}, "folders": [{ "id": "f", "name": "F" }], "notes": [{ "id": "n", "title": "Plan", "body": "# Plan\n\nShip it.", "tags": ["work"], "folderId": "f", "pinned": true, "remindAt": 5, "createdAt": 1, "updatedAt": 2 }] }),
+    );
+    let store = bench.open();
+    let row = &store.rows_for(&["n".to_owned()], Some("ship"))[0];
+    assert_eq!(
+        serde_json::to_string(row).expect("serializes"),
+        r#"{"home":false,"id":"n","title":"Plan","folderId":"f","pinned":true,"locked":false,"unlocked":false,"sticky":false,"fileKind":null,"filePath":null,"remindAt":5,"live":null,"createdAt":1,"updatedAt":2,"tags":["work"],"trashedAt":null,"snippet":"Ship it.","excerpt":"Plan. Ship it."}"#
+    );
+}
+
+#[test]
 fn a_saved_folder_order_that_is_not_a_number_reads_as_none() {
     let bench = Bench::new();
     let mut store = bench.open();

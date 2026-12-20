@@ -197,7 +197,7 @@ pub struct ListOpts {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ListRow {
+pub struct OutlineRow {
     pub home: bool,
     pub id: String,
     pub title: String,
@@ -212,6 +212,13 @@ pub struct ListRow {
     pub live: Option<Live>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListRow {
+    #[serde(flatten)]
+    pub outline: OutlineRow,
     pub tags: Vec<String>,
     pub trashed_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -412,6 +419,10 @@ impl Change {
     fn is_empty(&self) -> bool {
         self.notes.is_empty() && self.dropped.is_empty() && !self.folders && !self.vaults && !self.settings
     }
+}
+
+fn row_body(n: &Note) -> &str {
+    if n.lock.is_some() { "" } else { n.body.as_str() }
 }
 
 fn folder_rank(f: &Folder) -> f64 {
@@ -1490,12 +1501,11 @@ impl Store {
         out
     }
 
-    fn row(&self, n: &Note, query: Option<&str>, for_cards: bool) -> ListRow {
-        let body = if n.lock.is_some() { "" } else { n.body.as_str() };
-        ListRow {
+    fn outline_row(&self, n: &Note) -> OutlineRow {
+        OutlineRow {
             home: self.is_home(n.vault_id.as_deref()),
             id: n.id.clone(),
-            title: derive_title(&n.title, body),
+            title: derive_title(&n.title, row_body(n)),
             folder_id: n.folder_id.clone(),
             pinned: n.pinned,
             locked: n.lock.is_some(),
@@ -1507,6 +1517,13 @@ impl Store {
             live: n.live.clone(),
             created_at: n.created_at,
             updated_at: n.updated_at,
+        }
+    }
+
+    fn row(&self, n: &Note, query: Option<&str>, for_cards: bool) -> ListRow {
+        let body = row_body(n);
+        ListRow {
+            outline: self.outline_row(n),
             tags: n.tags.clone(),
             trashed_at: n.trashed_at.filter(|at| *at != 0),
             snippet: for_cards.then(|| snippet(&n.title, body, SNIPPET_LENGTH)),

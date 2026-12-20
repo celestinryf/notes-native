@@ -439,7 +439,7 @@ fn a_locked_note_keeps_its_text_out_of_rows_exports_and_edits() {
     let mut store = bench.open();
     assert_eq!(store.get("l").expect("l").body, "", "a locked note never holds plain text");
     let row = &store.rows_for(&["l".to_owned()], None)[0];
-    assert!(row.locked && !row.unlocked);
+    assert!(row.outline.locked && !row.outline.unlocked);
     assert_eq!(row.snippet.as_deref(), Some(""));
     assert_eq!(store.update("l", NotePatch { body: Some("plain".to_owned()), ..NotePatch::default() }).expect_err("locked").code, "ELOCKED");
     assert_eq!(
