@@ -18,7 +18,6 @@ use crate::library::OpenLibrary;
 use crate::note_list::SCROLL_GUTTER;
 use crate::note_rows::away_mark;
 use crate::theme::{CONTROL_H, Color, FONT_DISPLAY, FONT_SANS, S1, S2, S3, S4, S5, S7, T_LG, T_SM, T_XL, T_XS, Theme};
-use crate::window::editor_width;
 
 pub const EDITOR_FONT: Pixels = px(16.0);
 pub const BODY_LINE_HEIGHT: f32 = 1.65;
@@ -165,6 +164,7 @@ pub struct NoteView {
     numbers: Numbers,
     note: Option<Arc<Note>>,
     body: Entity<TextareaState>,
+    width: Pixels,
 }
 
 impl NoteView {
@@ -175,7 +175,7 @@ impl NoteView {
             state.set_editor_paddings(Edges { top: S1, bottom: S5 + S7, left: px(0.0), right: px(0.0) });
             state
         });
-        let view = Self { library, theme, dates: Dates::system(), numbers: Numbers::system(), note: None, body };
+        let view = Self { library, theme, dates: Dates::system(), numbers: Numbers::system(), note: None, body, width: window.viewport_size().width };
         view.style_body(cx);
         view
     }
@@ -192,6 +192,10 @@ impl NoteView {
             ..InputEditorStyle::default()
         };
         self.body.update(cx, |body, _| body.set_editor_style(style));
+    }
+
+    pub fn set_width(&mut self, width: Pixels) {
+        self.width = width;
     }
 
     pub fn set_theme(&mut self, theme: &'static Theme, cx: &mut Context<Self>) {
@@ -382,10 +386,10 @@ impl NoteView {
 }
 
 impl Render for NoteView {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let body = match self.note.clone() {
-            Some(note) => self.open_note(&note, editor_width(window.viewport_size().width)),
+            Some(note) => self.open_note(&note, self.width),
             None => self.empty(),
         };
         div().debug_selector(|| "editor-pane".into()).size_full().flex().flex_col().bg(t.paper).text_color(t.fg).child(body)

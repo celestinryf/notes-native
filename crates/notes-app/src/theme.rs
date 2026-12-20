@@ -1,4 +1,4 @@
-use gpui_kit::{Fill, Hsla, Pixels, Rgba, WindowAppearance, px};
+use gpui_kit::{BoxShadow, Fill, Hsla, Pixels, Rgba, WindowAppearance, point, px};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Color {
@@ -110,6 +110,13 @@ impl Theme {
             Mode::Light => &LIGHT,
             Mode::Dark => &DARK,
         }
+    }
+
+    pub fn float_shadows(&self) -> Vec<BoxShadow> {
+        self.float_shadow
+            .iter()
+            .map(|s| BoxShadow { color: s.color.into(), offset: point(px(s.x), px(s.y)), blur_radius: px(s.blur), spread_radius: px(0.0), inset: false })
+            .collect()
     }
 
     pub fn colors(&self) -> [(&'static str, Color); 39] {

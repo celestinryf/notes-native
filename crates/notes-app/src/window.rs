@@ -1,10 +1,11 @@
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Render, Result, Role, ScrollHandle, SharedString, Subscription, Task, TestSupportExt as _, TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowControlArea,
-    WindowOptions, div, linear_color_stop, linear_gradient, px, size, svg,
+    AnyElement, AnyView, AnyWindowHandle, App, Bounds, ClickEvent, Context, CursorStyle, DispatchPhase, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Result, Role, ScrollHandle, SharedString, Size, Stateful, Subscription, Task, TestSupportExt as _,
+    TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowControlArea, WindowOptions, canvas, div, linear_color_stop, linear_gradient, point, px, size, svg,
 };
 use notes_core::panes::Pane;
 use notes_core::text::derive_title;
@@ -15,10 +16,14 @@ use crate::band::{
 };
 use crate::editor::NoteView;
 use crate::library::OpenLibrary;
-use crate::note_list::{NoteList, OpenNote};
+use crate::note_list::{NoteList, OpenNote, key_text};
+use crate::panes::{
+    BUSY_RETRY, HIDE_LIST_LABEL, HIDE_LIST_TITLE, LEAVE_DELAY, PEEK_DELAY, Panes, Peek, RESIZER_TITLE, Resize, SidebarLayout, TOGGLE_LIST_LABEL, TOGGLE_LIST_TITLE,
+    TOGGLE_SIDEBAR_LABEL, near_edge,
+};
 use crate::sidebar::Sidebar;
 use crate::tabs::{Show, Tabs};
-use crate::theme::{BAND_H, CONTROL_H, Color, FONT_SANS, Mode, R_SM, S1, S2, S3, S6, T_MD, T_SM, TAB_MIN, Theme};
+use crate::theme::{BAND_H, CONTROL_H, Color, FONT_SANS, Mode, R_MD, R_SM, S1, S2, S3, S6, T_MD, T_SM, T_XS, TAB_MIN, Theme};
 
 pub const TITLE: &str = "Notes";
 pub const DEFAULT_SIZE: (f32, f32) = (1100.0, 720.0);
@@ -32,6 +37,12 @@ pub const TAB_CLOSE_OPACITY: f32 = 0.6;
 pub const TAB_FADE: Pixels = S6;
 pub const NEW_TAB: &str = "New tab";
 pub const PLUS_ICON: Pixels = px(16.0);
+pub const TOGGLE_ICON: Pixels = px(16.0);
+pub const FLOAT_LINE: Pixels = px(1.0);
+pub const RESIZER_W: Pixels = px(8.0);
+pub const RESIZER_MARK: Pixels = px(2.0);
+pub const PEEK_EDGE_STRIP: Pixels = S2;
+pub const FLOAT_MARGIN: Pixels = S2;
 
 pub fn window_options(cx: &App) -> WindowOptions {
     WindowOptions {
@@ -42,12 +53,45 @@ pub fn window_options(cx: &App) -> WindowOptions {
     }
 }
 
-fn pane_width(pane: Pane) -> Pixels {
-    px(pane.limits().default as f32)
+pub fn editor_width(viewport: Pixels, sidebar: Option<Pixels>, list: Option<Pixels>) -> Pixels {
+    (viewport - sidebar.unwrap_or_default() - list.unwrap_or_default()).max(px(0.0))
 }
 
-pub fn editor_width(viewport: Pixels) -> Pixels {
-    (viewport - pane_width(Pane::Sidebar) - pane_width(Pane::List)).max(px(0.0))
+pub fn float_bounds(viewport: Size<Pixels>, sidebar: i32) -> Bounds<Pixels> {
+    Bounds { origin: point(FLOAT_MARGIN, FLOAT_MARGIN), size: size(px(sidebar as f32), (viewport.height - FLOAT_MARGIN * 2.0).max(px(0.0))) }
+}
+
+pub fn edge_bounds(viewport: Size<Pixels>) -> Bounds<Pixels> {
+    Bounds { origin: point(px(0.0), px(0.0)), size: size(PEEK_EDGE_STRIP, viewport.height) }
+}
+
+struct Tip {
+    text: SharedString,
+    theme: &'static Theme,
+}
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        div()
+            .debug_selector(|| "tooltip".into())
+            .px(S2)
+            .py(S1)
+            .bg(t.raised)
+            .border(FLOAT_LINE)
+            .border_color(t.float_line)
+            .rounded(R_SM)
+            .shadow(t.float_shadows())
+            .font_family(FONT_SANS)
+            .text_size(T_XS)
+            .text_color(t.fg)
+            .child(self.text.clone())
+    }
+}
+
+fn tip(text: impl Into<SharedString>, theme: &'static Theme) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    move |_, cx| cx.new(|_| Tip { text: text.clone(), theme }).into()
 }
 
 pub fn band_control_h() -> Pixels {
@@ -102,6 +146,11 @@ pub struct NotesWindow {
     os: Os,
     calls: WindowCalls,
     moving: bool,
+    panes: Panes,
+    resize: Option<Resize>,
+    near_edge: bool,
+    over_float: bool,
+    peek_timer: Option<Task<()>>,
     _appearance: Subscription,
     _view: Subscription,
     _open: Subscription,
@@ -120,6 +169,7 @@ impl NotesWindow {
             this.note_list.update(cx, |list, cx| list.set_view(view, cx));
         });
         let open = cx.subscribe_in(&note_list, window, |this: &mut Self, _, event: &OpenNote, window, cx| this.open_note(&event.id, event.new_tab, window, cx));
+        let panes = Panes::new(library.store.settings());
         let mut tabs = Tabs::restore(library.store.settings().panes.as_ref().map(|panes| &panes.left));
         let gone: Vec<usize> = tabs.ids().iter().enumerate().filter(|(_, id)| id.as_deref().is_some_and(|id| library.store.get(id).is_none())).map(|(i, _)| i).collect();
         for i in gone.into_iter().rev() {
@@ -139,6 +189,11 @@ impl NotesWindow {
             os: Os::CURRENT,
             calls: Rc::new(WindowCall::run),
             moving: false,
+            panes,
+            resize: None,
+            near_edge: false,
+            over_float: false,
+            peek_timer: None,
             _appearance: appearance,
             _view: view,
             _open: open,
@@ -254,6 +309,177 @@ impl NotesWindow {
         }
         cx.stop_propagation();
     }
+
+    pub fn panes(&self) -> &Panes {
+        &self.panes
+    }
+
+    pub fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.peek_timer = None;
+        self.panes.toggle_sidebar(viewport_width(window));
+        cx.notify();
+    }
+
+    fn toggle_list(&mut self, cx: &mut Context<Self>) {
+        self.panes.toggle_list();
+        cx.notify();
+    }
+
+    pub fn peek_sidebar(&mut self, how: Peek, window: &mut Window, cx: &mut Context<Self>) {
+        self.peek_timer = None;
+        if self.panes.peek_sidebar(how, viewport_width(window)) {
+            cx.notify();
+        }
+    }
+
+    fn unpeek_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.peek_timer = None;
+        if self.panes.unpeek() {
+            cx.notify();
+        }
+    }
+
+    fn after(&mut self, delay: Duration, window: &Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static) {
+        self.peek_timer = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update_in(cx, |this, window, cx| then(this, window, cx)).ok();
+        }));
+    }
+
+    fn leave_soon(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.peek_timer = Some(cx.spawn_in(window, async move |this, cx| {
+            let mut delay = LEAVE_DELAY;
+            loop {
+                cx.background_executor().timer(delay).await;
+                match this.update_in(cx, |this, _, cx| this.leave_if_away(cx)) {
+                    Ok(true) => delay = BUSY_RETRY,
+                    _ => break,
+                }
+            }
+        }));
+    }
+
+    fn leave_if_away(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.panes.peek() != Some(Peek::Hover) || self.near_edge || self.over_float {
+            return false;
+        }
+        if self.resize.is_some() {
+            return true;
+        }
+        if self.panes.unpeek() {
+            cx.notify();
+        }
+        false
+    }
+
+    fn floating(&self, viewport: Size<Pixels>) -> Option<Bounds<Pixels>> {
+        let width = f32::from(viewport.width);
+        (self.panes.layout(width) == SidebarLayout::Float && self.panes.peek().is_some()).then(|| float_bounds(viewport, self.panes.shown(width).sidebar))
+    }
+
+    fn over_floating(&self, viewport: Size<Pixels>, at: Point<Pixels>) -> bool {
+        self.floating(viewport).is_some_and(|bounds| Bounds { size: size(bounds.size.width + RESIZER_W / 2.0, bounds.size.height), ..bounds }.contains(&at))
+    }
+
+    fn pointer_moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let viewport = window.viewport_size();
+        let width = f32::from(viewport.width);
+        if let Some(resize) = self.resize.as_mut() {
+            if event.pressed_button == Some(MouseButton::Left) {
+                let widths = resize.moved(f32::from(event.position.x), width, self.panes.layout(width) == SidebarLayout::Float);
+                self.panes.set_widths(widths);
+            } else {
+                self.end_resize(width);
+            }
+            cx.notify();
+        }
+        let over = self.over_floating(viewport, event.position);
+        if over != self.over_float {
+            self.over_float = over;
+            if self.panes.peek() == Some(Peek::Hover) {
+                if over {
+                    self.peek_timer = None;
+                } else {
+                    self.leave_soon(window, cx);
+                }
+            }
+        }
+        let near = near_edge(f32::from(event.position.x));
+        if near && self.panes.peek().is_none() {
+            self.after(PEEK_DELAY, window, cx, |this, window, cx| {
+                if this.panes.peek_sidebar(Peek::Hover, viewport_width(window)) {
+                    cx.notify();
+                }
+            });
+        }
+        if near == self.near_edge {
+            return;
+        }
+        self.near_edge = near;
+        if near || over {
+            return;
+        }
+        match self.panes.peek() {
+            Some(Peek::Hover) => self.leave_soon(window, cx),
+            None => self.peek_timer = None,
+            Some(Peek::Sticky) => {}
+        }
+    }
+
+    fn pointer_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let viewport = window.viewport_size();
+        if self.panes.peek().is_none() || self.over_floating(viewport, event.position) || edge_bounds(viewport).contains(&event.position) {
+            return;
+        }
+        self.unpeek_sidebar(cx);
+    }
+
+    fn pointer_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.button == MouseButton::Left && self.resize.is_some() {
+            self.end_resize(viewport_width(window));
+            cx.notify();
+        }
+    }
+
+    fn start_resize(&mut self, pane: Pane, x: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+        self.resize = Some(Resize::new(pane, self.panes.shown(viewport_width(window)), f32::from(x)));
+        cx.notify();
+    }
+
+    fn end_resize(&mut self, viewport: f32) {
+        self.resize = None;
+        self.panes.set_widths(self.panes.shown(viewport));
+    }
+
+    fn reset_pane(&mut self, pane: Pane, cx: &mut Context<Self>) {
+        self.panes.reset(pane);
+        cx.notify();
+    }
+
+    fn pane_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let mods = &event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        if key == "escape" {
+            if self.panes.peek().is_some() {
+                self.unpeek_sidebar(cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if !mods.secondary(cx) || mods.alt {
+            return;
+        }
+        match (key, mods.shift) {
+            ("\\", false) => self.toggle_sidebar(window, cx),
+            ("\\" | "|", true) => self.toggle_list(cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+}
+
+fn viewport_width(window: &Window) -> f32 {
+    f32::from(window.viewport_size().width)
 }
 
 fn hairline(color: Color) -> Div {
@@ -445,12 +671,92 @@ impl NotesWindow {
         )
     }
 
-    fn band(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn toggle_cell(&self, id: &'static str, icon: &'static str, label: &'static str, title: String, captions: bool, rounded: bool) -> Stateful<Div> {
+        let t = self.theme;
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .role(Role::Button)
+            .aria_label(label)
+            .group(id)
+            .flex_none()
+            .w(cell_w(captions))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(t.fg_2)
+            .when(rounded, |cell| cell.rounded_tl(R_MD - FLOAT_LINE))
+            .hover(move |style| style.bg(t.hover).text_color(t.fg))
+            .active(move |style| style.bg(t.pressed))
+            .child(svg().path(icon).size(TOGGLE_ICON).flex_none().text_color(t.fg_2).group_hover(id, move |style| style.text_color(t.fg)))
+            .tooltip(tip(title, t))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+    }
+
+    fn bar_toggles(&self, captions: bool, floating: bool, window: &Window, cx: &mut Context<Self>) -> Div {
+        let title = self.panes.sidebar_toggle_title(viewport_width(window), self.os);
+        div()
+            .debug_selector(|| "bar-toggles".into())
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_row()
+            .child(
+                self.toggle_cell("toggle-sidebar", "icons/panel-left.svg", TOGGLE_SIDEBAR_LABEL, title, captions, floating)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_sidebar(window, cx)))
+                    .test_support(),
+            )
+            .child(
+                self.toggle_cell("toggle-list", "icons/list.svg", TOGGLE_LIST_LABEL, key_text(TOGGLE_LIST_TITLE, self.os), captions, false)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_list(cx)))
+                    .test_support(),
+            )
+    }
+
+    fn sidebar_header(&self, captions: bool, floating: bool, window: &Window, cx: &mut Context<Self>) -> Div {
+        let traffic_lights = self.os.traffic_lights_room();
+        div()
+            .flex_none()
+            .h(BAND_H)
+            .flex()
+            .flex_row()
+            .when(traffic_lights > px(0.0), |this| this.child(div().debug_selector(|| "traffic-lights".into()).flex_none().w(traffic_lights).h_full()))
+            .child(self.bar_toggles(captions, floating, window, cx))
+    }
+
+    fn hide_list_cell(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        div()
+            .id("hide-list")
+            .debug_selector(|| "hide-list".into())
+            .role(Role::Button)
+            .aria_label(HIDE_LIST_LABEL)
+            .group("hide-list")
+            .flex_none()
+            .w(CONTROL_H)
+            .h(band_control_h())
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(R_SM)
+            .text_color(t.fg_2)
+            .hover(move |style| style.bg(t.hover).text_color(t.fg))
+            .active(move |style| style.bg(t.pressed))
+            .child(svg().path("icons/chevron-left.svg").size(TOGGLE_ICON).flex_none().text_color(t.fg_2).group_hover("hide-list", move |style| style.text_color(t.fg)))
+            .tooltip(tip(key_text(HIDE_LIST_TITLE, self.os), t))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_list(cx)))
+            .test_support()
+    }
+
+    fn band(&self, sidebar: Option<Pixels>, list: Option<Pixels>, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let captions = self.os.draws_captions(window.window_decorations());
         let maximized = window.is_maximized();
         let moves_itself = self.os == Os::Linux && captions;
-        let traffic_lights = self.os.traffic_lights_room();
         div()
             .id("band")
             .debug_selector(|| "band".into())
@@ -459,31 +765,37 @@ impl NotesWindow {
             .h(BAND_H)
             .flex()
             .flex_row()
-            .child(
-                div()
-                    .debug_selector(|| "band-sidebar".into())
-                    .flex_none()
-                    .w(pane_width(Pane::Sidebar))
-                    .h_full()
-                    .bg(t.chrome)
-                    .flex()
-                    .flex_row()
-                    .when(traffic_lights > px(0.0), |this| this.child(div().debug_selector(|| "traffic-lights".into()).flex_none().w(traffic_lights).h_full()))
-                    .child(drag_area().flex_1().h_full())
-                    .child(hairline(t.line)),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "band-list".into())
-                    .flex_none()
-                    .w(pane_width(Pane::List))
-                    .h_full()
-                    .bg(t.base)
-                    .flex()
-                    .flex_row()
-                    .child(drag_area().flex_1().h_full())
-                    .child(hairline(t.line)),
-            )
+            .when_some(sidebar, |band, width| {
+                band.child(
+                    div()
+                        .debug_selector(|| "band-sidebar".into())
+                        .flex_none()
+                        .w(width)
+                        .h_full()
+                        .bg(t.chrome)
+                        .flex()
+                        .flex_row()
+                        .child(self.sidebar_header(captions, false, window, cx))
+                        .child(drag_area().flex_1().h_full())
+                        .child(hairline(t.line)),
+                )
+            })
+            .when_some(list, |band, width| {
+                band.child(
+                    div()
+                        .debug_selector(|| "band-list".into())
+                        .flex_none()
+                        .w(width)
+                        .h_full()
+                        .bg(t.base)
+                        .flex()
+                        .flex_row()
+                        .child(drag_area().debug_selector(|| "list-head-drag".into()).flex_1().min_w_0().h_full())
+                        .child(div().flex_none().h_full().flex().items_center().child(self.hide_list_cell(cx)))
+                        .child(drag_area().flex_none().w(S2).h_full())
+                        .child(hairline(t.line)),
+                )
+            })
             .child(
                 div()
                     .debug_selector(|| "band-editor".into())
@@ -542,15 +854,124 @@ impl NotesWindow {
     }
 }
 
+impl NotesWindow {
+    fn resizer(&self, pane: Pane, edge: Point<Pixels>, height: Pixels, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let id = match pane {
+            Pane::Sidebar => "resizer-sidebar",
+            Pane::List => "resizer-list",
+        };
+        let dragging = self.resize.is_some_and(|resize| resize.pane() == pane);
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .role(Role::Splitter)
+            .aria_label(RESIZER_TITLE)
+            .group(id)
+            .absolute()
+            .left(edge.x - RESIZER_W / 2.0)
+            .top(edge.y)
+            .w(RESIZER_W)
+            .h(height)
+            .cursor_col_resize()
+            .occlude()
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left((RESIZER_W - RESIZER_MARK) / 2.0)
+                    .w(RESIZER_MARK)
+                    .when(dragging, |mark| mark.bg(t.accent))
+                    .group_hover(id, move |style| style.bg(t.accent)),
+            )
+            .tooltip(tip(RESIZER_TITLE, t))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.start_resize(pane, event.position.x, window, cx);
+                }),
+            )
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if event.click_count() == 2 {
+                    this.reset_pane(pane, cx);
+                }
+            }))
+    }
+
+    fn floating_sidebar(&self, bounds: Bounds<Pixels>, captions: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        div()
+            .id("sidebar-float")
+            .debug_selector(|| "sidebar-float".into())
+            .absolute()
+            .left(bounds.origin.x)
+            .top(bounds.origin.y)
+            .w(bounds.size.width)
+            .h(bounds.size.height)
+            .occlude()
+            .bg(t.raised)
+            .border(FLOAT_LINE)
+            .border_color(t.float_line)
+            .rounded(R_MD)
+            .shadow(t.float_shadows())
+            .flex()
+            .flex_col()
+            .child(self.sidebar_header(captions, true, window, cx))
+            .child(div().debug_selector(|| "sidebar".into()).flex_1().min_h_0().w_full().child(self.sidebar.clone()))
+    }
+
+    fn pointer_watch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity().downgrade();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let on_move = this.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        on_move.update(cx, |this, cx| this.pointer_moved(event, window, cx)).ok();
+                    }
+                });
+                let on_down = this.clone();
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        on_down.update(cx, |this, cx| this.pointer_down(event, window, cx)).ok();
+                    }
+                });
+                let on_up = this.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        on_up.update(cx, |this, cx| this.pointer_up(event, window, cx)).ok();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+}
+
 impl Render for NotesWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        let sidebar = pane_width(Pane::Sidebar);
-        let list = pane_width(Pane::List);
+        let viewport = window.viewport_size();
+        let width = f32::from(viewport.width);
+        self.panes.settle(width);
+        let layout = self.panes.layout(width);
+        let shown = self.panes.shown(width);
+        let sidebar = (layout == SidebarLayout::Docked).then(|| px(shown.sidebar as f32));
+        let list = (!self.panes.list_hidden(self.tabs.current().is_some())).then(|| px(shown.list as f32));
+        let editor = editor_width(viewport.width, sidebar, list);
+        self.note_view.update(cx, |view, _| view.set_width(editor));
+        let floating = self.floating(viewport);
+        let captions = self.os.draws_captions(window.window_decorations());
         div()
             .debug_selector(|| "notes-window".into())
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::tab_key))
+            .capture_key_down(cx.listener(Self::pane_key))
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -558,7 +979,8 @@ impl Render for NotesWindow {
             .font_family(FONT_SANS)
             .text_size(T_MD)
             .text_color(t.fg)
-            .child(self.band(window, cx))
+            .when(self.resize.is_some(), |root| root.cursor(CursorStyle::ResizeColumn))
+            .child(self.band(sidebar, list, window, cx))
             .child(
                 div()
                     .flex_1()
@@ -566,32 +988,45 @@ impl Render for NotesWindow {
                     .w_full()
                     .flex()
                     .flex_row()
-                    .child(
-                        div()
-                            .debug_selector(|| "sidebar".into())
-                            .flex_none()
-                            .w(sidebar)
-                            .h_full()
-                            .bg(t.chrome)
-                            .flex()
-                            .flex_row()
-                            .child(div().flex_1().min_w_0().h_full().child(self.sidebar.clone()))
-                            .child(hairline(t.line)),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| "note-list".into())
-                            .flex_none()
-                            .w(list)
-                            .h_full()
-                            .bg(t.base)
-                            .flex()
-                            .flex_row()
-                            .child(div().flex_1().min_w_0().h_full().child(self.note_list.clone()))
-                            .child(hairline(t.line)),
-                    )
+                    .when_some(sidebar, |panes, width| {
+                        panes.child(
+                            div()
+                                .debug_selector(|| "sidebar".into())
+                                .flex_none()
+                                .w(width)
+                                .h_full()
+                                .bg(t.chrome)
+                                .flex()
+                                .flex_row()
+                                .child(div().flex_1().min_w_0().h_full().child(self.sidebar.clone()))
+                                .child(hairline(t.line)),
+                        )
+                    })
+                    .when_some(list, |panes, width| {
+                        panes.child(
+                            div()
+                                .debug_selector(|| "note-list".into())
+                                .flex_none()
+                                .w(width)
+                                .h_full()
+                                .bg(t.base)
+                                .flex()
+                                .flex_row()
+                                .child(div().flex_1().min_w_0().h_full().child(self.note_list.clone()))
+                                .child(hairline(t.line)),
+                        )
+                    })
                     .child(div().debug_selector(|| "editor".into()).flex_1().min_w_0().h_full().bg(t.paper).child(self.note_view.clone())),
             )
+            .when_some(sidebar, |root, width| root.child(self.resizer(Pane::Sidebar, point(width, px(0.0)), viewport.height, cx)))
+            .when_some(list, |root, list| root.child(self.resizer(Pane::List, point(sidebar.unwrap_or_default() + list, px(0.0)), viewport.height, cx)))
+            .when(layout == SidebarLayout::Float, |root| {
+                root.child(div().debug_selector(|| "sidebar-edge".into()).absolute().left_0().top_0().w(PEEK_EDGE_STRIP).h_full().occlude())
+            })
+            .when_some(floating, |root, bounds| {
+                root.child(self.floating_sidebar(bounds, captions, window, cx)).child(self.resizer(Pane::Sidebar, point(bounds.right(), bounds.top()), bounds.size.height, cx))
+            })
+            .child(self.pointer_watch(cx))
     }
 }
 

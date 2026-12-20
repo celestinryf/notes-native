@@ -6,6 +6,7 @@ pub mod folder_tree;
 pub mod library;
 pub mod note_list;
 pub mod note_rows;
+pub mod panes;
 pub mod read_only;
 pub mod sidebar;
 pub mod tabs;
