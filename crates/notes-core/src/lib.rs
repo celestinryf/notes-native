@@ -16,6 +16,7 @@ pub mod search;
 pub mod sorting;
 pub mod store;
 pub mod text;
+pub mod tree_items;
 mod unique;
 pub mod value;
 pub mod vault_files;
