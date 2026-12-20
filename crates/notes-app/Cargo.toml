@@ -25,3 +25,7 @@ gpui-kit = { version = "=1.0.0", features = ["test-support"] }
 [[test]]
 name = "scenes"
 harness = false
+
+[[test]]
+name = "fonts"
+harness = false
