@@ -409,8 +409,8 @@ fn what_slice_5b_still_owes_is_refused_and_changes_nothing() {
     with_home_vault(&bench);
     let mut store = bench.open();
     let before = store.serialize();
-    let refused = |err: notes_core::store::StoreError| assert_eq!(err.code, "ENOTPORTED", "{err}");
-    refused(store.restore("recycled").expect_err("restore from the Recycle Bin"));
+    let missing = store.restore("recycled").expect_err("restore from a Recycle Bin that is not on this disk");
+    assert_eq!((missing.code, missing.message.as_str()), ("EACCES", "Notes cannot open the Recycle Bin right now, so it cannot bring this note back."));
     assert_eq!(store.refresh_file_note("linked").expect("refresh"), (false, true), "a file that is gone is reported missing");
     assert_eq!(store.update("linked", NotePatch { body: Some("new".to_owned()), ..NotePatch::default() }).expect_err("pdf body").code, "EREADONLY");
     assert!(matches!(store.delete_folder("vf"), Ok(Some(Err(_)))), "a vault root is removed in Settings");

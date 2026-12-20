@@ -15,6 +15,12 @@ use notes_core::recycle_bin::{
 use proptest::prelude::*;
 use tempfile::TempDir;
 
+#[path = "support/library.rs"]
+mod library;
+
+#[path = "recycle_bin/store.rs"]
+mod store;
+
 fn s(path: impl AsRef<Path>) -> String {
     path.as_ref().to_string_lossy().into_owned()
 }

@@ -1,15 +1,16 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
-use super::file_steps::{FileSteps, read_text, renamed_name, unique_name};
+use super::file_steps::{FileSteps, mtime_of, read_text, renamed_name, unique_name};
 use super::{Library, NoteInput, Store, StoreError, StoreResult, Tags, tags_in_file};
-use crate::files::{is_recycle_bin_path, safe_filename};
+use crate::files::safe_filename;
 use crate::front_matter::note_tags;
 use crate::js;
 use crate::model::{Folder, Note, Vault, folder_from, sanitize_vault};
+use crate::recycle_bin::Recycled;
 use crate::text::{derive_title, parse_tags};
 use crate::value::tag_text;
 use crate::vault_files::{
@@ -99,7 +100,7 @@ fn vault_error(code: &'static str, message: &str) -> StoreError {
 
 impl Store {
     pub(super) fn file_steps(&self) -> FileSteps {
-        FileSteps::new(Arc::clone(&self.disk))
+        FileSteps::new(Arc::clone(&self.disk), Arc::clone(&self.bin))
     }
 
     pub fn get_vault(&self, id: &str) -> Option<&Vault> {
@@ -429,16 +430,25 @@ impl Store {
 
     pub(super) fn move_out_of_vault_trash(&self, files: &mut FileSteps, note: &mut Note) -> StoreResult<()> {
         let Some(path) = note.file_path.clone() else { return Ok(()) };
-        if is_recycle_bin_path(&path) {
-            return Err(StoreError::not_ported("Bringing a note back from the Recycle Bin"));
+        let in_bin = self.bin.holds(&path);
+        if in_bin && !self.disk.may_exist(Path::new(&path)) {
+            let bin = self.bin.name();
+            return Err(if self.bin.reachable(&path) {
+                StoreError::new("EGONE", format!("This note is no longer in the {bin}."))
+            } else {
+                StoreError::new("EACCES", format!("Notes cannot open the {bin} right now, so it cannot bring this note back."))
+            });
         }
         let vault = note.vault_id.as_deref().and_then(|id| self.get_vault(id));
         let origin = note.trashed_from.clone().or_else(|| vault.map(|v| joined(&v.path, base_name(&path))));
-        let Some(origin) = origin.filter(|_| note.vault_id.is_some() && is_in_vault_trash(&path) && self.disk.may_exist(Path::new(&path))) else { return Ok(()) };
+        let Some(origin) = origin.filter(|_| note.vault_id.is_some() && (in_bin || is_in_vault_trash(&path)) && self.disk.may_exist(Path::new(&path))) else { return Ok(()) };
         let dir = dir_of(&origin);
         files.create_dir_all(Path::new(&dir))?;
         let next = joined(&dir, &unique_name(&*self.disk, Path::new(&dir), stem(base_name(&origin)), ext_or_md(&origin)));
         files.move_path(Path::new(&path), Path::new(&next))?;
+        if in_bin {
+            files.forget_bin_record_after_commit(&path);
+        }
         note.file_path = Some(next);
         let dir_key = path_key(&dir);
         let folder = self.library.folders.iter().find(|f| f.vault_id == note.vault_id && f.dir_path.as_deref().is_some_and(|d| path_key(d) == dir_key));
@@ -452,7 +462,37 @@ impl Store {
     }
 
     pub(super) fn has_trashed_file(&self, n: &Note) -> bool {
-        n.vault_id.is_some() && n.is_trashed() && n.file_path.as_deref().is_some_and(|p| (is_in_vault_trash(p) || is_recycle_bin_path(p)) && self.disk.may_exist(Path::new(p)))
+        n.vault_id.is_some() && n.is_trashed() && n.file_path.as_deref().is_some_and(|p| (is_in_vault_trash(p) || self.bin.holds(p)) && self.disk.may_exist(Path::new(p)))
+    }
+
+    pub(super) fn recycle_file_of(&self, n: &Note) -> Recycled {
+        match (&n.vault_id, n.file_path.as_deref()) {
+            (Some(_), Some(path)) if self.disk.may_exist(Path::new(path)) => self.bin.recycle(path),
+            _ => Recycled::Kept,
+        }
+    }
+
+    fn restored_in_explorer(&self, n: &Note) -> bool {
+        n.trashed_from.as_deref().is_some_and(|from| n.file_mtime.is_some() && mtime_of(&*self.disk, Path::new(from)) == n.file_mtime && self.find_by_path(from).is_none())
+    }
+
+    pub fn forget_emptied_bin(&mut self) -> StoreResult<usize> {
+        let mut reachable: HashMap<String, bool> = HashMap::new();
+        let mut bin_opens = |file: &str| *reachable.entry(dir_of(file)).or_insert_with(|| self.bin.reachable(file));
+        let gone: HashSet<String> = self
+            .library
+            .notes
+            .iter()
+            .filter(|n| {
+                n.is_trashed() && n.file_path.as_deref().is_some_and(|p| self.bin.holds(p) && !self.disk.may_exist(Path::new(p)) && bin_opens(p)) && !self.restored_in_explorer(n)
+            })
+            .map(|n| n.id.clone())
+            .collect();
+        if gone.is_empty() {
+            return Ok(0);
+        }
+        let files = self.file_steps();
+        self.drop_notes(files, &gone)
     }
 
     pub(super) fn has_live_vault_file(&self, n: &Note) -> bool {
@@ -461,8 +501,9 @@ impl Store {
 
     pub(super) fn remove_note_file(&self, files: &mut FileSteps, n: &Note) -> StoreResult<()> {
         let Some(path) = n.file_path.as_deref() else { return Ok(()) };
-        if self.has_trashed_file(n) && is_recycle_bin_path(path) {
-            return Err(StoreError::not_ported("Deleting a note from the Recycle Bin"));
+        if self.has_trashed_file(n) && self.bin.holds(path) {
+            files.remove_from_bin_after_commit(path);
+            return Ok(());
         }
         if self.has_trashed_file(n) || self.has_live_vault_file(n) {
             files.remove_after_commit(Path::new(path))?;
@@ -490,7 +531,7 @@ impl Store {
             let mtime = if text == disk.body {
                 disk.mtime
             } else {
-                let mut files = FileSteps::new(Arc::clone(&self.disk));
+                let mut files = FileSteps::new(Arc::clone(&self.disk), Arc::clone(&self.bin));
                 let Ok(mtime) = files.write_text(Path::new(&path), &text) else { continue };
                 files.finish();
                 mtime
