@@ -1,0 +1,288 @@
+use gpui_kit::{Fill, Hsla, Pixels, Rgba, WindowAppearance, px};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Color {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: f32,
+}
+
+impl Color {
+    pub const fn hex(rgb: u32) -> Self {
+        Self::alpha(rgb, 1.0)
+    }
+
+    pub const fn alpha(rgb: u32, a: f32) -> Self {
+        Self { r: (rgb >> 16) as u8, g: (rgb >> 8) as u8, b: rgb as u8, a }
+    }
+}
+
+impl From<Color> for Rgba {
+    fn from(c: Color) -> Self {
+        Rgba { r: f32::from(c.r) / 255.0, g: f32::from(c.g) / 255.0, b: f32::from(c.b) / 255.0, a: c.a }
+    }
+}
+
+impl From<Color> for Hsla {
+    fn from(c: Color) -> Self {
+        Rgba::from(c).into()
+    }
+}
+
+impl From<Color> for Fill {
+    fn from(c: Color) -> Self {
+        Hsla::from(c).into()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShadowLayer {
+    pub x: f32,
+    pub y: f32,
+    pub blur: f32,
+    pub color: Color,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Light,
+    Dark,
+}
+
+impl Mode {
+    pub fn of(appearance: WindowAppearance) -> Self {
+        match appearance {
+            WindowAppearance::Light | WindowAppearance::VibrantLight => Self::Light,
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::Dark,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Theme {
+    pub mode: Mode,
+    pub chrome: Color,
+    pub base: Color,
+    pub paper: Color,
+    pub raised: Color,
+    pub fg: Color,
+    pub fg_2: Color,
+    pub fg_3: Color,
+    pub hover: Color,
+    pub pressed: Color,
+    pub selected: Color,
+    pub selected_fg: Color,
+    pub well: Color,
+    pub line: Color,
+    pub line_2: Color,
+    pub field: Color,
+    pub field_bg: Color,
+    pub float_line: Color,
+    pub scroll_thumb: Color,
+    pub accent: Color,
+    pub accent_fg: Color,
+    pub accent_hover: Color,
+    pub accent_text: Color,
+    pub focus: Color,
+    pub danger: Color,
+    pub ok: Color,
+    pub document_bg: Color,
+    pub syn_keyword: Color,
+    pub syn_string: Color,
+    pub syn_atom: Color,
+    pub syn_comment: Color,
+    pub syn_punct: Color,
+    pub cream: Color,
+    pub peach: Color,
+    pub tangerine: Color,
+    pub ember: Color,
+    pub leaf: Color,
+    pub ink: Color,
+    pub diff_add: Color,
+    pub diff_del: Color,
+    pub float_shadow: &'static [ShadowLayer],
+}
+
+impl Theme {
+    pub fn of(mode: Mode) -> &'static Self {
+        match mode {
+            Mode::Light => &LIGHT,
+            Mode::Dark => &DARK,
+        }
+    }
+
+    pub fn colors(&self) -> [(&'static str, Color); 39] {
+        [
+            ("chrome", self.chrome),
+            ("base", self.base),
+            ("paper", self.paper),
+            ("raised", self.raised),
+            ("fg", self.fg),
+            ("fg-2", self.fg_2),
+            ("fg-3", self.fg_3),
+            ("hover", self.hover),
+            ("pressed", self.pressed),
+            ("selected", self.selected),
+            ("selected-fg", self.selected_fg),
+            ("well", self.well),
+            ("line", self.line),
+            ("line-2", self.line_2),
+            ("field", self.field),
+            ("field-bg", self.field_bg),
+            ("float-line", self.float_line),
+            ("scroll-thumb", self.scroll_thumb),
+            ("accent", self.accent),
+            ("accent-fg", self.accent_fg),
+            ("accent-hover", self.accent_hover),
+            ("accent-text", self.accent_text),
+            ("focus", self.focus),
+            ("danger", self.danger),
+            ("ok", self.ok),
+            ("document-bg", self.document_bg),
+            ("syn-keyword", self.syn_keyword),
+            ("syn-string", self.syn_string),
+            ("syn-atom", self.syn_atom),
+            ("syn-comment", self.syn_comment),
+            ("syn-punct", self.syn_punct),
+            ("cream", self.cream),
+            ("peach", self.peach),
+            ("tangerine", self.tangerine),
+            ("ember", self.ember),
+            ("leaf", self.leaf),
+            ("ink", self.ink),
+            ("diff-add", self.diff_add),
+            ("diff-del", self.diff_del),
+        ]
+    }
+}
+
+pub const LIGHT: Theme = Theme {
+    mode: Mode::Light,
+    chrome: Color::hex(0xf3e4d1),
+    base: Color::hex(0xf8ecdc),
+    paper: Color::hex(0xfffaf3),
+    raised: Color::hex(0xfffcf8),
+    fg: Color::hex(0x2a1a12),
+    fg_2: Color::hex(0x5e4335),
+    fg_3: Color::hex(0x6f5444),
+    hover: Color::alpha(0x2a1a12, 0.06),
+    pressed: Color::alpha(0x2a1a12, 0.1),
+    selected: Color::hex(0xf6dcc3),
+    selected_fg: Color::hex(0x2a1a12),
+    well: Color::alpha(0x2a1a12, 0.05),
+    line: Color::alpha(0x2a1a12, 0.1),
+    line_2: Color::alpha(0x2a1a12, 0.16),
+    field: Color::alpha(0x2a1a12, 0.45),
+    field_bg: Color::hex(0xfffcf8),
+    float_line: Color::alpha(0x2a1a12, 0.16),
+    scroll_thumb: Color::alpha(0x2a1a12, 0.2),
+    accent: Color::hex(0xf47b3e),
+    accent_fg: Color::hex(0x2a1a12),
+    accent_hover: Color::hex(0xf68a52),
+    accent_text: Color::hex(0xa83a0f),
+    focus: Color::hex(0xc9481a),
+    danger: Color::hex(0xa8340c),
+    ok: Color::hex(0x3f6a2c),
+    document_bg: Color::hex(0xe6e0d6),
+    syn_keyword: Color::hex(0xa83a0f),
+    syn_string: Color::hex(0x8a5200),
+    syn_atom: Color::hex(0x3f6a2c),
+    syn_comment: Color::hex(0x6f5444),
+    syn_punct: Color::hex(0x5e4335),
+    cream: Color::hex(0xfbf1e4),
+    peach: Color::hex(0xf6dcc3),
+    tangerine: Color::hex(0xf47b3e),
+    ember: Color::hex(0xc9481a),
+    leaf: Color::hex(0x4f7a3a),
+    ink: Color::hex(0x2a1a12),
+    diff_add: Color::alpha(0x3f6a2c, 0.24),
+    diff_del: Color::alpha(0xa8340c, 0.22),
+    float_shadow: &[ShadowLayer { x: 0.0, y: 0.0, blur: 2.0, color: Color::alpha(0x000000, 0.12) }, ShadowLayer { x: 0.0, y: 4.0, blur: 8.0, color: Color::alpha(0x000000, 0.14) }],
+};
+
+pub const DARK: Theme = Theme {
+    mode: Mode::Dark,
+    chrome: Color::hex(0x150e0a),
+    base: Color::hex(0x1a120d),
+    paper: Color::hex(0x211710),
+    raised: Color::hex(0x33261c),
+    fg: Color::hex(0xf6eadb),
+    fg_2: Color::hex(0xd3b9a4),
+    fg_3: Color::hex(0xbea592),
+    hover: Color::alpha(0xfbf1e4, 0.06),
+    pressed: Color::alpha(0xfbf1e4, 0.1),
+    selected: Color::alpha(0xf47b3e, 0.22),
+    selected_fg: Color::hex(0xfff3e6),
+    well: Color::alpha(0xfbf1e4, 0.06),
+    line: Color::alpha(0x000000, 0.42),
+    line_2: Color::alpha(0x000000, 0.55),
+    field: Color::alpha(0x000000, 0.6),
+    field_bg: Color::hex(0x160f0b),
+    float_line: Color::alpha(0x000000, 0.0),
+    scroll_thumb: Color::alpha(0xfbf1e4, 0.16),
+    accent: Color::hex(0xf47b3e),
+    accent_fg: Color::hex(0x1b120d),
+    accent_hover: Color::hex(0xff925c),
+    accent_text: Color::hex(0xffa070),
+    focus: Color::hex(0xffa070),
+    danger: Color::hex(0xff8a66),
+    ok: Color::hex(0x9ccf80),
+    document_bg: Color::hex(0x120c08),
+    syn_keyword: Color::hex(0xffa070),
+    syn_string: Color::hex(0xe8b860),
+    syn_atom: Color::hex(0x9ccf80),
+    syn_comment: Color::hex(0xbea592),
+    syn_punct: Color::hex(0xd3b9a4),
+    cream: Color::hex(0xfbf1e4),
+    peach: Color::hex(0xf6dcc3),
+    tangerine: Color::hex(0xf47b3e),
+    ember: Color::hex(0xc9481a),
+    leaf: Color::hex(0x4f7a3a),
+    ink: Color::hex(0x2a1a12),
+    diff_add: Color::alpha(0x9ccf80, 0.24),
+    diff_del: Color::alpha(0xff8a66, 0.22),
+    float_shadow: &[],
+};
+
+pub const FONT_SANS: &str = "Geist";
+pub const FONT_MONO: &str = "Geist Mono";
+pub const FONT_DISPLAY: &str = "Fraunces 9pt";
+
+pub const T_XS: Pixels = px(12.0);
+pub const T_SM: Pixels = px(13.0);
+pub const T_MD: Pixels = px(14.0);
+pub const T_LG: Pixels = px(20.0);
+pub const T_XL: Pixels = px(30.0);
+
+pub const S1: Pixels = px(4.0);
+pub const S2: Pixels = px(8.0);
+pub const S3: Pixels = px(12.0);
+pub const S4: Pixels = px(16.0);
+pub const S5: Pixels = px(24.0);
+pub const S6: Pixels = px(32.0);
+pub const S7: Pixels = px(48.0);
+
+pub const R_XS: Pixels = px(4.0);
+pub const R_SM: Pixels = px(6.0);
+pub const R_MD: Pixels = px(8.0);
+
+pub const CONTROL_H: Pixels = px(28.0);
+pub const ROW_H: Pixels = px(32.0);
+pub const TAB_MIN: Pixels = px(120.0);
+pub const BAND_H: Pixels = px(40.0);
+
+fn linear(channel: u8) -> f64 {
+    let c = f64::from(channel) / 255.0;
+    if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+fn luminance(c: Color) -> f64 {
+    0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+}
+
+pub fn contrast(a: Color, b: Color) -> f64 {
+    let (x, y) = (luminance(a), luminance(b));
+    let (hi, lo) = if x >= y { (x, y) } else { (y, x) };
+    (hi + 0.05) / (lo + 0.05)
+}

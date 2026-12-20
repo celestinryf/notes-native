@@ -1,0 +1,174 @@
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use notes_core::disk::{Disk, RealDisk};
+use notes_core::store::Store;
+use notes_core::value::serialize_number;
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::read_only::ReadOnlyDisk;
+
+pub const LIBRARY_FILE: &str = "notes.json";
+
+pub struct OpenLibrary {
+    pub store: Store,
+    pub disk: Arc<ReadOnlyDisk>,
+}
+
+pub fn open_read_only(dir: impl Into<PathBuf>) -> OpenLibrary {
+    let disk = Arc::new(ReadOnlyDisk::default());
+    let store = Store::new(dir).with_disk(disk.clone()).load();
+    OpenLibrary { store, disk }
+}
+
+pub fn write_sample_library(dir: &Path, now: i64) -> io::Result<()> {
+    RealDisk.create_dir_all(dir)?;
+    RealDisk.write_atomic(&dir.join(LIBRARY_FILE), &sample_library(now).to_string())
+}
+
+const DAY: i64 = 24 * 60 * 60 * 1000;
+
+#[derive(Serialize)]
+struct JsNumber(#[serde(serialize_with = "serialize_number")] f64);
+
+fn js_number(n: f64) -> Value {
+    serde_json::to_value(JsNumber(n)).unwrap_or(Value::Null)
+}
+
+fn folder(now: i64, id: &str, name: &str, extra: Value) -> Value {
+    let mut f = json!({ "id": id, "name": name, "parentId": null, "createdAt": now - 30 * DAY });
+    merge(&mut f, extra);
+    f
+}
+
+fn merge(into: &mut Value, extra: Value) {
+    if let (Some(into), Value::Object(extra)) = (into.as_object_mut(), extra) {
+        into.extend(extra);
+    }
+}
+
+struct Notes {
+    now: i64,
+    t: i64,
+    list: Vec<Value>,
+}
+
+impl Notes {
+    fn add(&mut self, id: &str, title: &str, body: &str, extra: Value) {
+        let mut n = json!({
+            "id": id,
+            "title": title,
+            "body": body,
+            "tags": [],
+            "folderId": null,
+            "pinned": false,
+            "createdAt": self.now - (40 - self.t) * DAY,
+            "updatedAt": js_number(self.now as f64 - self.t as f64 * 3.7 * 60.0 * 60.0 * 1000.0),
+        });
+        self.t += 1;
+        merge(&mut n, extra);
+        self.list.push(n);
+    }
+}
+
+const PLAN: &str = "## Goals
+Ship the sync rewrite before the holiday freeze, and cut the cold-start time in half.
+
+- [x] Draft the migration plan
+- [x] Review it with the storage team
+- [ ] Benchmark the new index on the large test vault
+- [ ] Write the rollback runbook
+
+## Open questions
+> Do we keep the old format readable for one release, or two?
+
+The index lives in `index.db` next to the notes. A rebuild takes about **40 seconds** on the big vault, which is too slow to run at startup.
+
+| Milestone | Owner | Due |
+| --- | --- | --- |
+| Migration plan | Dana | Oct 24 |
+| Benchmarks | Sam | Nov 2 |
+| Rollback runbook | Dana | Nov 9 |
+
+```js
+const index = await openIndex(vault, { rebuild: false });
+```";
+
+const MATH: &str = r"## Kinematics
+A ball dropped from rest falls $d = \tfrac{1}{2} g t^2$ after $t$ seconds, with $g \approx 9.81\,\mathrm{m/s^2}$.
+
+$$
+v^2 = u^2 + 2as
+$$
+
+## Chemistry
+Burning methane: $\ce{CH4 + 2O2 -> CO2 + 2H2O}$.
+
+The lab kit costs $40 and the goggles $12, so the club pays the rest.";
+
+fn writing_tools() -> String {
+    (1..=6)
+        .map(|part| {
+            format!(
+                "## Part {part}\nA good writing tool disappears while you write and shows up the moment you need it. The interface should never ask for attention it has not earned. Typography carries most of the experience: the measure, the leading and the contrast decide whether a long session feels calm or tiring.\n"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn sample_library(now: i64) -> Value {
+    let folders = vec![
+        folder(now, "f-work", "Work", json!({})),
+        folder(now, "f-proj", "Project Atlas", json!({ "parentId": "f-work" })),
+        folder(now, "f-home", "Home", json!({})),
+        folder(now, "f-book", "Field guide", json!({ "book": true, "pageOrder": ["b1", "b2", "b3"] })),
+    ];
+    let mut notes = Notes { now, t: 0, list: Vec::new() };
+    notes.add("n-plan", "Q4 planning", PLAN, json!({ "tags": ["work", "planning"], "folderId": "f-proj", "pinned": true }));
+    notes.add(
+        "n-1on1",
+        "1:1 with Sam",
+        "Talked through the benchmark setup. Sam wants a second machine with a slow disk to catch the worst case.\n\n- Borrow the old laptop from IT\n- Share the vault generator script",
+        json!({ "tags": ["work"], "folderId": "f-work" }),
+    );
+    notes.add(
+        "n-groceries",
+        "Groceries",
+        "- [ ] Oat milk\n- [ ] Lemons\n- [x] Coffee beans\n- [ ] Rice\n- [ ] Something for Friday dinner",
+        json!({ "folderId": "f-home", "tags": ["errands"] }),
+    );
+    notes.add(
+        "n-reading",
+        "Reading list",
+        "1. *The Design of Everyday Things*, Don Norman\n2. *Thinking with Type*, Ellen Lupton\n3. *A Pattern Language*, Christopher Alexander\n\nStarted Norman again. The chapter on feedback is the one to reread every year.",
+        json!({ "tags": ["books"] }),
+    );
+    notes.add(
+        "n-ideas",
+        "Ideas for the garden",
+        "Move the herbs to the south bed, where they get the afternoon sun. Try garlic in October.\n\nAsk the neighbour about the fence before spring.",
+        json!({ "folderId": "f-home" }),
+    );
+    notes.add(
+        "n-retro",
+        "Sprint retro notes",
+        "## What went well\nThe new review checklist caught two real bugs.\n\n## What to change\nStand-ups ran long. Try a 10 minute cap with a visible timer.",
+        json!({ "tags": ["work", "meetings"], "folderId": "f-work" }),
+    );
+    notes.add("n-quick", "Untitled", "Call the dentist about moving Thursday.", json!({}));
+    notes.add("n-long", "Notes on writing tools", &writing_tools(), json!({ "tags": ["writing"] }));
+    notes.add("b1", "Getting started", "This guide collects what we learned on the trail.\n\nEach page covers one region.", json!({ "folderId": "f-book" }));
+    notes.add("b2", "Birds of the ridge", "Ravens nest on the north face. Listen for the knocking call in the early morning.", json!({ "folderId": "f-book" }));
+    notes.add("b3", "Wildflowers", "Lupine blooms in late June above the tree line.", json!({ "folderId": "f-book" }));
+    notes.add("n-math", "Physics revision", MATH, json!({ "tags": ["school"] }));
+    json!({
+        "schemaVersion": 1,
+        "settings": { "hotkey": "Control+Alt+Shift+F7", "openAtLogin": false, "gitEnabled": false },
+        "folders": folders,
+        "vaults": [],
+        "notes": notes.list,
+    })
+}
