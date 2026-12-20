@@ -19,6 +19,7 @@ writeable.workspace = true
 serde.workspace = true
 uuid.workspace = true
 icu_normalizer.workspace = true
+notify.workspace = true
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 trash.workspace = true
