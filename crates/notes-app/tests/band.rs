@@ -297,3 +297,34 @@ fn only_windows_and_an_app_decorated_linux_window_draw_caption_cells() {
     };
     assert_eq!(Os::CURRENT, current);
 }
+
+#[gpui_kit::test]
+fn on_an_app_decorated_linux_window_the_tab_bar_never_moves_maximizes_or_opens_the_window_menu(cx: &mut TestAppContext) {
+    let (cx, calls, _dir) = open(cx, Os::Linux, Decorated::ByTheApp);
+    let plus = bounds(cx, "tab-add").center();
+    cx.simulate_click(plus, Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("tab-0").is_some(), "the + opens an empty tab");
+    for part in ["tab-add", "tab-0"] {
+        let at = bounds(cx, part).center();
+        drag(cx, at);
+        double_click(cx, at);
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+        assert!(calls.borrow().is_empty(), "{part}: {:?}", calls.borrow());
+    }
+}
+
+#[gpui_kit::test]
+fn the_new_tab_button_is_a_caption_cell_wide_next_to_drawn_captions_and_28_wide_otherwise(cx: &mut TestAppContext) {
+    for (os, decorated, width) in [
+        (Os::Windows, Decorated::ByTheSystem, CAPTION_CELL_W),
+        (Os::Linux, Decorated::ByTheApp, CAPTION_CELL_W),
+        (Os::Linux, Decorated::ByTheSystem, px(28.0)),
+        (Os::MacOs, Decorated::ByTheSystem, px(28.0)),
+    ] {
+        let (cx, _calls, _dir) = open(cx, os, decorated);
+        let plus = bounds(cx, "tab-add");
+        assert_eq!((plus.size.width, plus.size.height), (width, CAPTION_H), "{os:?} {decorated:?}");
+    }
+}

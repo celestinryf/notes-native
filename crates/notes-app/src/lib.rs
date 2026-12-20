@@ -1,6 +1,7 @@
 pub mod args;
 pub mod assets;
 pub mod band;
+pub mod editor;
 pub mod folder_tree;
 pub mod library;
 pub mod note_list;
