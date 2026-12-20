@@ -117,6 +117,7 @@ icons!(
     "square-pen",
     "square-stack",
     "square",
+    "star-filled",
     "star",
     "sticky-note",
     "strikethrough",
