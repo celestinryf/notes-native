@@ -15,6 +15,7 @@ pub struct Faults {
     pub file_writes: AtomicBool,
     pub partial_file_writes: AtomicBool,
     pub byte_reads: AtomicBool,
+    pub dir_removals: AtomicBool,
     pub new_files_before_failure: Mutex<Option<usize>>,
     pub refused_moves: Mutex<Option<&'static str>>,
 }
@@ -133,7 +134,7 @@ impl Disk for FaultyDisk {
     }
 
     fn remove_dir(&self, dir: &Path) -> io::Result<()> {
-        RealDisk.remove_dir(dir)
+        if self.0.dir_removals.load(Ordering::SeqCst) { Err(refused()) } else { RealDisk.remove_dir(dir) }
     }
 
     fn same_entry(&self, a: &Path, b: &Path) -> bool {
