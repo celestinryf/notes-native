@@ -21,6 +21,9 @@ mod library;
 #[path = "recycle_bin/store.rs"]
 mod store;
 
+#[path = "recycle_bin/real_os.rs"]
+mod real_os;
+
 fn s(path: impl AsRef<Path>) -> String {
     path.as_ref().to_string_lossy().into_owned()
 }
