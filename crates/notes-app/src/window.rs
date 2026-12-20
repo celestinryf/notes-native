@@ -12,6 +12,7 @@ use crate::band::{
     segoe_caption_font,
 };
 use crate::library::OpenLibrary;
+use crate::note_list::NoteList;
 use crate::sidebar::Sidebar;
 use crate::theme::{BAND_H, Color, FONT_SANS, Mode, T_MD, Theme};
 
@@ -35,21 +36,29 @@ fn pane_width(pane: Pane) -> Pixels {
 type WindowCalls = Rc<dyn Fn(WindowCall, &mut Window)>;
 
 pub struct NotesWindow {
-    library: OpenLibrary,
+    library: Rc<OpenLibrary>,
     sidebar: Entity<Sidebar>,
+    note_list: Entity<NoteList>,
     theme: &'static Theme,
     os: Os,
     calls: WindowCalls,
     moving: bool,
     _appearance: Subscription,
+    _view: Subscription,
 }
 
 impl NotesWindow {
     pub fn new(library: OpenLibrary, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let appearance = cx.observe_window_appearance(window, |this, window, cx| this.follow_appearance(window.appearance(), cx));
         let theme = Theme::of(Mode::of(window.appearance()));
+        let library = Rc::new(library);
         let sidebar = cx.new(|cx| Sidebar::new(&library.store, theme, cx));
-        Self { library, sidebar, theme, os: Os::CURRENT, calls: Rc::new(WindowCall::run), moving: false, _appearance: appearance }
+        let note_list = cx.new(|cx| NoteList::new(library.clone(), theme, cx));
+        let view = cx.observe(&sidebar, |this: &mut Self, sidebar, cx| {
+            let view = sidebar.read(cx).view().clone();
+            this.note_list.update(cx, |list, cx| list.set_view(view, cx));
+        });
+        Self { library, sidebar, note_list, theme, os: Os::CURRENT, calls: Rc::new(WindowCall::run), moving: false, _appearance: appearance, _view: view }
     }
 
     pub fn for_os(self, os: Os) -> Self {
@@ -65,12 +74,17 @@ impl NotesWindow {
         if self.theme != theme {
             self.theme = theme;
             self.sidebar.update(cx, |sidebar, cx| sidebar.set_theme(theme, cx));
+            self.note_list.update(cx, |list, cx| list.set_theme(theme, cx));
             cx.notify();
         }
     }
 
     pub fn sidebar(&self) -> &Entity<Sidebar> {
         &self.sidebar
+    }
+
+    pub fn note_list(&self) -> &Entity<NoteList> {
+        &self.note_list
     }
 
     pub fn theme(&self) -> &'static Theme {
@@ -84,10 +98,6 @@ impl NotesWindow {
 
 fn hairline(color: Color) -> Div {
     div().flex_none().w(px(1.0)).h_full().bg(color)
-}
-
-fn column(width: Pixels, fill: Color, line: Color) -> Div {
-    div().flex_none().w(width).h_full().bg(fill).flex().flex_row().justify_end().child(hairline(line))
 }
 
 fn drag_area() -> Div {
@@ -251,7 +261,18 @@ impl Render for NotesWindow {
                         .child(div().flex_1().min_w_0().h_full().child(self.sidebar.clone()))
                         .child(hairline(t.line)),
                 )
-                .child(column(list, t.base, t.line).debug_selector(|| "note-list".into()))
+                .child(
+                    div()
+                        .debug_selector(|| "note-list".into())
+                        .flex_none()
+                        .w(list)
+                        .h_full()
+                        .bg(t.base)
+                        .flex()
+                        .flex_row()
+                        .child(div().flex_1().min_w_0().h_full().child(self.note_list.clone()))
+                        .child(hairline(t.line)),
+                )
                 .child(div().debug_selector(|| "editor".into()).flex_1().h_full().bg(t.paper)),
         )
     }
