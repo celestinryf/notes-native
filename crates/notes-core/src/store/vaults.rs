@@ -123,7 +123,7 @@ impl Store {
         self.library.notes.iter().find(|n| n.file_path.as_deref().is_some_and(|p| path_key(p) == key))
     }
 
-    fn overlapping_vault(&self, dir: &str) -> Option<&Vault> {
+    pub(super) fn overlapping_vault(&self, dir: &str) -> Option<&Vault> {
         let key = path_key(dir) + "\\";
         self.library.vaults.iter().find(|v| {
             let other = path_key(&v.path) + "\\";
@@ -131,7 +131,7 @@ impl Store {
         })
     }
 
-    fn overlap_error(name: &str, what: &str) -> StoreError {
+    pub(super) fn overlap_error(name: &str, what: &str) -> StoreError {
         StoreError::new("EOVERLAP", format!("{what} overlaps the vault \"{name}\"{}", if what == "The notes folder" { "." } else { "; one vault cannot sit inside another." }))
     }
 
