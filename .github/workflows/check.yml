@@ -75,6 +75,20 @@ jobs:
           GPUI_KIT_DRIVER: stdin
           GPUI_KIT_DRIVER_SIZE: 1280x800
         run: printf 'windows\nscreenshot target/scenes/main-light.png\n' | cargo run -p notes-app --features gpui-kit/driver --locked
+      - name: describe the screenshot
+        continue-on-error: true
+        shell: bash
+        run: |
+          python -m pip install --quiet pillow
+          python -c "
+          from PIL import Image
+          im = Image.open('target/scenes/main-light.png').convert('RGBA')
+          w, h = im.size
+          print('size', im.size, 'colours', len(im.getcolors(1 << 20) or []))
+          for y in (5, 19, 39, 40, 60):
+              print('y', y, [im.getpixel((x, y)) for x in (10, 300, 600, w - 140, w - 115, w - 92, w - 69, w - 46, w - 23, w - 2)])
+          print('band row 19 runs', sorted(set(im.getpixel((x, 19)) for x in range(w - 138, w)))[:12])
+          "
       - uses: actions/upload-artifact@v6
         with:
           name: scenes-windows-latest
