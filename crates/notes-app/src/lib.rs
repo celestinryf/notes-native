@@ -4,5 +4,6 @@ pub mod band;
 pub mod folder_tree;
 pub mod library;
 pub mod read_only;
+pub mod sidebar;
 pub mod theme;
 pub mod window;

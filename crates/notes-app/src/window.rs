@@ -12,6 +12,7 @@ use crate::band::{
     segoe_caption_font,
 };
 use crate::library::OpenLibrary;
+use crate::sidebar::Sidebar;
 use crate::theme::{BAND_H, Color, FONT_SANS, Mode, T_MD, Theme};
 
 pub const TITLE: &str = "Notes";
@@ -35,6 +36,7 @@ type WindowCalls = Rc<dyn Fn(WindowCall, &mut Window)>;
 
 pub struct NotesWindow {
     library: OpenLibrary,
+    sidebar: Entity<Sidebar>,
     theme: &'static Theme,
     os: Os,
     calls: WindowCalls,
@@ -45,7 +47,9 @@ pub struct NotesWindow {
 impl NotesWindow {
     pub fn new(library: OpenLibrary, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let appearance = cx.observe_window_appearance(window, |this, window, cx| this.follow_appearance(window.appearance(), cx));
-        Self { library, theme: Theme::of(Mode::of(window.appearance())), os: Os::CURRENT, calls: Rc::new(WindowCall::run), moving: false, _appearance: appearance }
+        let theme = Theme::of(Mode::of(window.appearance()));
+        let sidebar = cx.new(|cx| Sidebar::new(&library.store, theme, cx));
+        Self { library, sidebar, theme, os: Os::CURRENT, calls: Rc::new(WindowCall::run), moving: false, _appearance: appearance }
     }
 
     pub fn for_os(self, os: Os) -> Self {
@@ -60,8 +64,13 @@ impl NotesWindow {
         let theme = Theme::of(Mode::of(appearance));
         if self.theme != theme {
             self.theme = theme;
+            self.sidebar.update(cx, |sidebar, cx| sidebar.set_theme(theme, cx));
             cx.notify();
         }
+    }
+
+    pub fn sidebar(&self) -> &Entity<Sidebar> {
+        &self.sidebar
     }
 
     pub fn theme(&self) -> &'static Theme {
@@ -230,7 +239,18 @@ impl Render for NotesWindow {
                 .w_full()
                 .flex()
                 .flex_row()
-                .child(column(sidebar, t.chrome, t.line).debug_selector(|| "sidebar".into()))
+                .child(
+                    div()
+                        .debug_selector(|| "sidebar".into())
+                        .flex_none()
+                        .w(sidebar)
+                        .h_full()
+                        .bg(t.chrome)
+                        .flex()
+                        .flex_row()
+                        .child(div().flex_1().min_w_0().h_full().child(self.sidebar.clone()))
+                        .child(hairline(t.line)),
+                )
                 .child(column(list, t.base, t.line).debug_selector(|| "note-list".into()))
                 .child(div().debug_selector(|| "editor".into()).flex_1().h_full().bg(t.paper)),
         )
