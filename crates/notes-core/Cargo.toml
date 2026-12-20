@@ -18,6 +18,13 @@ icu_calendar.workspace = true
 writeable.workspace = true
 serde.workspace = true
 uuid.workspace = true
+icu_normalizer.workspace = true
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+trash.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
