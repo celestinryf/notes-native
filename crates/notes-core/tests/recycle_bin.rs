@@ -222,12 +222,54 @@ fn bin_reachable_is_true_only_while_the_bin_folder_can_be_opened() {
 }
 
 #[cfg(unix)]
+const BIN_REACHABLE_PROBE: &str = "NOTES_BIN_REACHABLE_PROBE";
+
+#[cfg(unix)]
+const ORDINARY_USER: u32 = 65534;
+
+#[cfg(unix)]
+#[test]
+fn bin_reachable_probe_for_an_ordinary_user() {
+    if let Ok(bin_path) = std::env::var(BIN_REACHABLE_PROBE) {
+        println!("bin_reachable={}", bin_reachable(&bin_path));
+    }
+}
+
+#[cfg(unix)]
+fn bin_reachable_without_root_reads(bin_path: &Path, owned_dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::process::CommandExt;
+    if fs::metadata(owned_dir).expect("stat").uid() != 0 {
+        return bin_reachable(&s(bin_path));
+    }
+    let probe_exe = owned_dir.join("probe");
+    fs::copy(std::env::current_exe().expect("this test binary"), &probe_exe).expect("a copy an ordinary user may run");
+    let probe = std::process::Command::new(&probe_exe)
+        .args(["--exact", "bin_reachable_probe_for_an_ordinary_user", "--nocapture", "--test-threads=1"])
+        .env(BIN_REACHABLE_PROBE, bin_path)
+        .uid(ORDINARY_USER)
+        .gid(ORDINARY_USER)
+        .output()
+        .expect("run the probe as an ordinary user");
+    let out = String::from_utf8_lossy(&probe.stdout);
+    assert!(probe.status.success(), "the probe failed: {out}{}", String::from_utf8_lossy(&probe.stderr));
+    match (out.contains("bin_reachable=true"), out.contains("bin_reachable=false")) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => panic!("the probe gave no answer: {out}"),
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn bin_reachable_is_false_for_a_bin_folder_this_user_may_not_read_as_with_a_trash_behind_full_disk_access() {
     use std::os::unix::fs::PermissionsExt;
     let m = mac_setup();
+    fs::set_permissions(m.root.path(), fs::Permissions::from_mode(0o755)).expect("open the temp dir");
+    let plan = m.trash.join("Plan.md");
+    assert!(bin_reachable_without_root_reads(&plan, m.root.path()));
     fs::set_permissions(&m.trash, fs::Permissions::from_mode(0o000)).expect("lock");
-    let reachable = bin_reachable(&s(m.trash.join("Plan.md")));
+    let reachable = bin_reachable_without_root_reads(&plan, m.root.path());
     fs::set_permissions(&m.trash, fs::Permissions::from_mode(0o755)).expect("unlock");
     assert!(!reachable);
 }
