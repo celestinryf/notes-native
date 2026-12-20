@@ -869,11 +869,6 @@ impl NoteList {
 
     fn sort_popup(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
-        let shadows = t
-            .float_shadow
-            .iter()
-            .map(|s| gpui_kit::BoxShadow { color: s.color.into(), offset: gpui_kit::point(px(s.x), px(s.y)), blur_radius: px(s.blur), spread_radius: px(0.0), inset: false })
-            .collect::<Vec<_>>();
         let options: Vec<_> = SORTS.iter().enumerate().map(|(at, (sort, label))| self.sort_option(at, label, *sort, window, cx)).collect();
         div().absolute().top(SORT_H).left_0().child(
             deferred(
@@ -896,7 +891,7 @@ impl NoteList {
                         .border(MENU_LINE)
                         .border_color(t.float_line)
                         .rounded(R_MD)
-                        .shadow(shadows)
+                        .shadow(t.float_shadows())
                         .font_family(crate::theme::FONT_SANS)
                         .line_height(relative(BODY_LINE_HEIGHT))
                         .children(options)
