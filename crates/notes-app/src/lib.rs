@@ -1,5 +1,6 @@
 pub mod args;
 pub mod assets;
+pub mod band;
 pub mod library;
 pub mod read_only;
 pub mod theme;

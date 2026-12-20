@@ -58,3 +58,24 @@ jobs:
           name: scenes-${{ matrix.os }}
           path: target/scenes
           if-no-files-found: error
+
+  scenes-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: screenshot a real window through the gpui-kit driver
+        timeout-minutes: 10
+        shell: bash
+        env:
+          GPUI_KIT_DRIVER: stdin
+          GPUI_KIT_DRIVER_SIZE: 1280x800
+        run: printf 'screenshot target/scenes/main-light.png\n' | cargo run -p notes-app --features gpui-kit/driver --locked
+      - uses: actions/upload-artifact@v6
+        with:
+          name: scenes-windows-latest
+          path: target/scenes
+          if-no-files-found: error
