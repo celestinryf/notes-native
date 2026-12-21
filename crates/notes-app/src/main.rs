@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui_kit::{App, TaskExt as _};
 use notes_app::args::{self, Launch};
 use notes_app::assets::{Assets, load_fonts};
-use notes_app::library::{open_read_only, write_sample_library};
+use notes_app::library::{open, write_sample_library};
 use notes_app::window;
 use tempfile::TempDir;
 
@@ -36,6 +36,7 @@ fn main() -> ExitCode {
             }
         },
     };
+    let is_sample = sample.is_some();
     gpui_kit::application().with_assets(Assets).run(move |cx: &mut App| {
         gpui_kit::init(cx);
         if let Err(err) = load_fonts(cx) {
@@ -53,7 +54,7 @@ fn main() -> ExitCode {
         })
         .detach();
         let options = window::window_options(cx);
-        window::open(open_read_only(dir), options, cx).detach_and_log_err(cx);
+        window::open(open(dir, is_sample), options, cx).detach_and_log_err(cx);
     });
     ExitCode::SUCCESS
 }

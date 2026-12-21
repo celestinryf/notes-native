@@ -1,8 +1,10 @@
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use notes_core::disk::{Disk, RealDisk};
+use notes_core::process;
 use notes_core::store::Store;
 use notes_core::value::serialize_number;
 use serde::Serialize;
@@ -11,16 +13,87 @@ use serde_json::{Value, json};
 use crate::read_only::ReadOnlyDisk;
 
 pub const LIBRARY_FILE: &str = "notes.json";
+pub const RUNTIME_FILE: &str = "runtime.json";
+pub const LOCK_FILE: &str = "notes-native.lock";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadOnlyReason {
+    Asked,
+    NotesAppRunning,
+    OtherCopyRunning,
+    CannotLock,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Writable,
+    ReadOnly { reason: ReadOnlyReason },
+}
 
 pub struct OpenLibrary {
     pub store: Store,
-    pub disk: Arc<ReadOnlyDisk>,
+    pub disk: Option<Arc<ReadOnlyDisk>>,
+    pub mode: Mode,
+    lock: Option<File>,
+}
+
+impl OpenLibrary {
+    pub fn holds_lock(&self) -> bool {
+        self.lock.is_some()
+    }
 }
 
 pub fn open_read_only(dir: impl Into<PathBuf>) -> OpenLibrary {
+    read_only(dir.into(), ReadOnlyReason::Asked)
+}
+
+fn read_only(dir: PathBuf, reason: ReadOnlyReason) -> OpenLibrary {
     let disk = Arc::new(ReadOnlyDisk::default());
     let store = Store::new(dir).with_disk(disk.clone()).load();
-    OpenLibrary { store, disk }
+    OpenLibrary { store, disk: Some(disk), mode: Mode::ReadOnly { reason }, lock: None }
+}
+
+fn writable(dir: PathBuf, lock: Option<File>) -> OpenLibrary {
+    let store = Store::new(dir).with_disk(Arc::new(RealDisk)).load();
+    OpenLibrary { store, disk: None, mode: Mode::Writable, lock }
+}
+
+pub fn notes_app_running(dir: &Path, is_alive: &dyn Fn(u32) -> io::Result<bool>) -> bool {
+    let Ok(Some(text)) = RealDisk.read(&dir.join(RUNTIME_FILE)) else { return false };
+    let Ok(Value::Object(runtime)) = serde_json::from_str::<Value>(&text) else { return false };
+    if runtime.get("exiting") == Some(&Value::Bool(true)) {
+        return false;
+    }
+    let Some(pid) = runtime.get("pid").and_then(Value::as_u64).and_then(|pid| u32::try_from(pid).ok()) else { return false };
+    is_alive(pid).unwrap_or(true)
+}
+
+fn take_lock(dir: &Path) -> Result<File, ReadOnlyReason> {
+    RealDisk.create_dir_all(dir).map_err(|_| ReadOnlyReason::CannotLock)?;
+    let file = OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCK_FILE)).map_err(|_| ReadOnlyReason::CannotLock)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(ReadOnlyReason::OtherCopyRunning),
+        Err(std::fs::TryLockError::Error(_)) => Err(ReadOnlyReason::CannotLock),
+    }
+}
+
+pub fn open(dir: impl Into<PathBuf>, sample: bool) -> OpenLibrary {
+    open_with(dir, sample, &process::is_alive)
+}
+
+pub fn open_with(dir: impl Into<PathBuf>, sample: bool, is_alive: &dyn Fn(u32) -> io::Result<bool>) -> OpenLibrary {
+    let dir = dir.into();
+    if sample {
+        return writable(dir, None);
+    }
+    if notes_app_running(&dir, is_alive) {
+        return read_only(dir, ReadOnlyReason::NotesAppRunning);
+    }
+    match take_lock(&dir) {
+        Ok(lock) => writable(dir, Some(lock)),
+        Err(reason) => read_only(dir, reason),
+    }
 }
 
 pub fn write_sample_library(dir: &Path, now: i64) -> io::Result<()> {
