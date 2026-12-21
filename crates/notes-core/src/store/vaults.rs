@@ -5,6 +5,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 
 use super::file_steps::{FileSteps, mtime_of, read_text, renamed_name, unique_name};
+use super::removal_copies::RECORD_FILE;
 use super::{Library, NoteInput, Store, StoreError, StoreResult, Tags, tags_in_file};
 use crate::files::safe_filename;
 use crate::front_matter::note_tags;
@@ -100,7 +101,7 @@ fn vault_error(code: &'static str, message: &str) -> StoreError {
 
 impl Store {
     pub(super) fn file_steps(&self) -> FileSteps {
-        FileSteps::new(Arc::clone(&self.disk), Arc::clone(&self.bin))
+        FileSteps::new(Arc::clone(&self.disk), Arc::clone(&self.bin), self.dir.join(RECORD_FILE))
     }
 
     pub fn get_vault(&self, id: &str) -> Option<&Vault> {
@@ -506,7 +507,7 @@ impl Store {
             return Ok(());
         }
         if self.has_trashed_file(n) || self.has_live_vault_file(n) {
-            files.remove_after_commit(Path::new(path))?;
+            files.remove_after_commit(Path::new(path), &n.id, n.vault_id.as_deref())?;
         }
         Ok(())
     }
@@ -531,7 +532,7 @@ impl Store {
             let mtime = if text == disk.body {
                 disk.mtime
             } else {
-                let mut files = FileSteps::new(Arc::clone(&self.disk), Arc::clone(&self.bin));
+                let mut files = FileSteps::new(Arc::clone(&self.disk), Arc::clone(&self.bin), self.dir.join(RECORD_FILE));
                 let Ok(mtime) = files.write_text(Path::new(&path), &text) else { continue };
                 files.finish();
                 mtime
