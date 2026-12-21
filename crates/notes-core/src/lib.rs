@@ -15,6 +15,7 @@ pub mod note_index;
 pub mod panes;
 pub mod recycle_bin;
 pub mod search;
+pub mod search_index;
 pub mod sorting;
 pub mod store;
 pub mod text;
