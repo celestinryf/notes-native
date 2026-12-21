@@ -13,6 +13,7 @@ pub mod math;
 pub mod model;
 pub mod note_index;
 pub mod panes;
+pub mod process;
 pub mod recycle_bin;
 pub mod search;
 pub mod search_index;

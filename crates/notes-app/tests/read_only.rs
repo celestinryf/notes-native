@@ -137,7 +137,7 @@ fn opening_a_damaged_library_leaves_the_folder_byte_for_byte_as_it_was() {
     assert_eq!(folder::snapshot(dir.path()), before);
     assert!(opened.store.load_error.is_some());
     assert!(opened.store.library.notes.is_empty());
-    let refused = opened.disk.refused();
+    let refused = opened.disk.as_ref().expect("a read-only disk").refused();
     assert!(
         refused.iter().any(|(write, path)| *write == Write::Copy && path.to_string_lossy().contains(".corrupt-")),
         "the store tried to set the damaged file aside: {refused:?}"
@@ -152,5 +152,5 @@ fn opening_a_folder_that_does_not_exist_creates_nothing() {
     let opened = open_read_only(&missing);
     assert!(!missing.exists());
     assert!(opened.store.library.notes.is_empty());
-    assert_eq!(opened.disk.refused().first(), Some(&(Write::CreateDirAll, missing.clone())));
+    assert_eq!(opened.disk.as_ref().expect("a read-only disk").refused().first(), Some(&(Write::CreateDirAll, missing.clone())));
 }

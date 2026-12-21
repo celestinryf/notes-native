@@ -114,7 +114,7 @@ async fn the_window_never_writes_to_the_library_it_opens(cx: &mut TestAppContext
     cx.simulate_resize(size(px(760.0), px(480.0)));
     cx.run_until_parked();
     assert_eq!(folder::snapshot(dir.path()), before, "every file keeps its bytes and modified time, and nothing was added");
-    let refused = view.read_with(cx, |v, _| v.library().disk.refused());
+    let refused = view.read_with(cx, |v, _| v.library().disk.as_ref().expect("a read-only disk").refused());
     let folder = (Write::CreateDirAll, dir.path().to_path_buf());
     assert_eq!(refused, [folder.clone(), folder], "the load makes sure of the folder, then the save that upgrades the sample's old schema starts the same way");
     assert_eq!(view.read_with(cx, |v, _| v.library().store.library.notes.len()), 12);

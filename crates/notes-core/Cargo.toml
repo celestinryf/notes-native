@@ -27,8 +27,11 @@ base64.workspace = true
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 trash.workspace = true
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 rustix.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
