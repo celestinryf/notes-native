@@ -219,6 +219,14 @@ impl Store {
     }
 
     pub fn scan_vault(&mut self, id: &str, opts: &ScanOpts) -> StoreResult<Option<VaultScan>> {
+        let scanned = self.scan_vault_now(id, opts);
+        if matches!(scanned, Ok(Some(_))) {
+            self.clean_removal_copies(false);
+        }
+        scanned
+    }
+
+    fn scan_vault_now(&mut self, id: &str, opts: &ScanOpts) -> StoreResult<Option<VaultScan>> {
         let Some(vault) = self.get_vault(id).cloned() else { return Ok(None) };
         let known = self.known_mtimes();
         let disk = &*self.disk;

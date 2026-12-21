@@ -2,6 +2,7 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::removal_copies::{CopyState, RemovalCopy, update_copies};
 use super::{StoreError, StoreResult};
 use crate::disk::{Disk, Stamp};
 use crate::recycle_bin::{Bin, forget_bin_record, remove_from_bin};
@@ -47,7 +48,7 @@ pub(crate) fn renamed_name(disk: &dyn Disk, from: &Path, current: &str, base: &s
     if case_only && (!disk.may_exist(&target) || disk.same_entry(from, &target)) { exact } else { unique_name(disk, dir, base, ext) }
 }
 
-fn move_path(disk: &dyn Disk, from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn move_path(disk: &dyn Disk, from: &Path, to: &Path) -> io::Result<()> {
     match disk.rename(from, to) {
         Err(err) if err.kind() == ErrorKind::CrossesDevices && disk.kind(from) == Some(crate::disk::EntryKind::File) => {
             disk.copy(from, to)?;
@@ -79,13 +80,15 @@ enum AfterCommit {
 pub(crate) struct FileSteps {
     disk: Arc<dyn Disk>,
     bin: Arc<dyn Bin>,
+    record: PathBuf,
     undo: Vec<Undo>,
     after_commit: Vec<AfterCommit>,
+    recorded: Vec<String>,
 }
 
 impl FileSteps {
-    pub fn new(disk: Arc<dyn Disk>, bin: Arc<dyn Bin>) -> Self {
-        Self { disk, bin, undo: Vec::new(), after_commit: Vec::new() }
+    pub fn new(disk: Arc<dyn Disk>, bin: Arc<dyn Bin>, record: PathBuf) -> Self {
+        Self { disk, bin, record, undo: Vec::new(), after_commit: Vec::new(), recorded: Vec::new() }
     }
 
     pub fn create_dir_all(&mut self, dir: &Path) -> io::Result<()> {
@@ -142,11 +145,35 @@ impl FileSteps {
         Ok(())
     }
 
-    pub fn remove_after_commit(&mut self, file: &Path) -> io::Result<()> {
+    pub fn remove_after_commit(&mut self, file: &Path, note_id: &str, vault_id: Option<&str>) -> io::Result<()> {
         let dir = file.parent().unwrap_or(Path::new(""));
         let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let aside = dir.join(unique_name(&*self.disk, dir, &format!(".{name}"), ".notes-removed"));
-        self.move_path(file, &aside)?;
+        let stamp = self.disk.stamp(file).ok_or_else(|| io::Error::new(ErrorKind::NotFound, format!("{} is not a file", file.display())))?;
+        let copy = aside.to_string_lossy().into_owned();
+        let entry = RemovalCopy {
+            copy: copy.clone(),
+            from: file.to_string_lossy().into_owned(),
+            note_id: note_id.to_owned(),
+            vault_id: vault_id.map(str::to_owned),
+            size: stamp.size,
+            mtime: stamp.mtime_ms,
+            state: CopyState::Pending,
+        };
+        update_copies(&*self.disk, &self.record, |copies| copies.push(entry))?;
+        if let Err(err) = self.move_path(file, &aside) {
+            let _ = update_copies(&*self.disk, &self.record, |copies| copies.retain(|c| c.copy != copy));
+            return Err(err);
+        }
+        if let Some(moved) = self.disk.stamp(&aside).filter(|s| s.size != stamp.size || s.mtime_ms.to_bits() != stamp.mtime_ms.to_bits()) {
+            let _ = update_copies(&*self.disk, &self.record, |copies| {
+                for c in copies.iter_mut().filter(|c| c.copy == copy) {
+                    c.size = moved.size;
+                    c.mtime = moved.mtime_ms;
+                }
+            });
+        }
+        self.recorded.push(copy);
         self.after_commit.push(AfterCommit::Remove(aside));
         Ok(())
     }
@@ -184,17 +211,42 @@ impl FileSteps {
             complete &= undone;
         }
         self.after_commit.clear();
+        let recorded = std::mem::take(&mut self.recorded);
+        if !recorded.is_empty() {
+            let disk = &*self.disk;
+            let _ = update_copies(disk, &self.record, |copies| {
+                copies.retain_mut(|c| {
+                    if !recorded.contains(&c.copy) {
+                        return true;
+                    }
+                    c.state = CopyState::Kept;
+                    disk.may_exist(Path::new(&c.copy))
+                });
+            });
+        }
         complete
     }
 
     pub fn finish(mut self) {
         self.undo.clear();
+        let recorded = std::mem::take(&mut self.recorded);
+        if !recorded.is_empty() {
+            let _ = update_copies(&*self.disk, &self.record, |copies| {
+                for c in copies.iter_mut().filter(|c| recorded.contains(&c.copy)) {
+                    c.state = CopyState::Committed;
+                }
+            });
+        }
+        let mut removed = Vec::new();
         for step in std::mem::take(&mut self.after_commit) {
             let _ = match step {
-                AfterCommit::Remove(file) => self.disk.remove(&file),
+                AfterCommit::Remove(file) => self.disk.remove(&file).map(|()| removed.push(file.to_string_lossy().into_owned())),
                 AfterCommit::RemoveFromBin(bin_path) => remove_from_bin(&*self.bin, &*self.disk, &bin_path),
                 AfterCommit::ForgetBinRecord(bin_path) => forget_bin_record(&*self.bin, &*self.disk, &bin_path),
             };
+        }
+        if !removed.is_empty() {
+            let _ = update_copies(&*self.disk, &self.record, |copies| copies.retain(|c| !removed.contains(&c.copy)));
         }
     }
 }

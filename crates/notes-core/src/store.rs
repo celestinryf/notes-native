@@ -24,6 +24,7 @@ mod file_steps;
 mod linked;
 pub(crate) mod move_home;
 mod related;
+mod removal_copies;
 mod scan;
 mod vaults;
 
@@ -580,7 +581,15 @@ impl Store {
         if (self.recovered_from_backup || upgrade) && self.save_blocked.is_none() {
             let _ = self.save();
         }
+        if self.load_error.is_none() && self.save_blocked.is_none() {
+            self.clean_removal_copies(true);
+        }
         self
+    }
+
+    fn clean_removal_copies(&self, at_load: bool) {
+        let loaded: Option<HashSet<&str>> = at_load.then(|| self.library.notes.iter().map(|n| n.id.as_str()).collect());
+        removal_copies::clean_copies(&*self.disk, &self.dir.join(removal_copies::RECORD_FILE), loaded.as_ref());
     }
 
     fn base_read(&mut self, stamp: Option<Stamp>, text: &str) -> serde_json::Result<Value> {
@@ -926,6 +935,14 @@ impl Store {
     }
 
     fn commit(&mut self, change: Option<&Change>) -> StoreResult<()> {
+        let saved = self.commit_now(change);
+        if saved.is_ok() {
+            self.clean_removal_copies(false);
+        }
+        saved
+    }
+
+    fn commit_now(&mut self, change: Option<&Change>) -> StoreResult<()> {
         if let Some(reason) = self.save_blocked {
             return Err(StoreError::new("ESAVEBLOCKED", reason));
         }
