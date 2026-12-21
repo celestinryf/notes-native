@@ -11,6 +11,7 @@ pub mod links;
 pub mod locale;
 pub mod math;
 pub mod model;
+pub mod note_index;
 pub mod panes;
 pub mod recycle_bin;
 pub mod search;
