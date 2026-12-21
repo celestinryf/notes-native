@@ -64,7 +64,7 @@ fn parts_between(from: &str, to: &str) -> Vec<String> {
     ups.chain(b[common..].iter().map(|c| c.as_os_str().to_string_lossy().into_owned())).collect()
 }
 
-fn relative(from: &str, to: &str) -> String {
+pub(crate) fn relative(from: &str, to: &str) -> String {
     parts_between(from, to).iter().collect::<PathBuf>().to_string_lossy().into_owned()
 }
 

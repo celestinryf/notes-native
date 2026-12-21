@@ -22,4 +22,5 @@ pub mod tree_items;
 mod unique;
 pub mod value;
 pub mod vault_files;
+pub mod vault_links;
 pub mod vault_watch;
