@@ -362,6 +362,8 @@ fn list_rows_for_the_cards_carry_a_snippet_and_the_rows_every_note_loads_for_the
     assert_eq!(store.page(&ListOpts::default(), None, &[], 10).rows[0].snippet.as_deref(), Some("Ship it before the freeze."));
     assert_eq!(store.rows(&ListOpts::default(), None)[0].snippet, None);
     assert!(store.rows_for(std::slice::from_ref(&n.id), Some("freeze"))[0].excerpt.as_deref().expect("an excerpt").contains("freeze"));
+    assert_eq!(store.rows_for(&[], Some("freeze")), Vec::new(), "no ids, no rows");
+    assert_eq!(store.rows_for(&["missing".to_owned()], None), Vec::new(), "an unknown id gives no row");
 }
 
 #[test]

@@ -1558,6 +1558,9 @@ impl Store {
     }
 
     pub fn rows_for(&self, ids: &[String], query: Option<&str>) -> Vec<ListRow> {
+        if ids.is_empty() {
+            return Vec::new();
+        }
         let found: HashMap<&str, &Arc<Note>> = self.library.notes.iter().map(|n| (n.id.as_str(), n)).collect();
         ids.iter().filter_map(|id| found.get(id.as_str())).map(|n| self.row(n, query, true)).collect()
     }
