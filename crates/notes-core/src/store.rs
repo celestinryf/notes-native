@@ -22,13 +22,15 @@ use crate::value::{finite, object_like};
 
 mod file_steps;
 mod linked;
-mod move_home;
+pub(crate) mod move_home;
+mod related;
 mod scan;
 mod vaults;
 
 use file_steps::FileSteps;
 pub use linked::{FileRow, FileText, LinkOpts, NoFileText};
 pub use move_home::{MoveReport, Renamed, RenamedKind};
+pub use related::{Related, RelatedItem};
 pub use scan::{ScanOpts, VaultScan};
 use vaults::ONLY_WITHIN_VAULT;
 

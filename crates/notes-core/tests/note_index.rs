@@ -291,6 +291,8 @@ fn an_index_rebuilt_from_scratch_answers_exactly_like_one_kept_up_to_date_and_li
     }
     for n in &store.library.notes {
         assert_eq!(sorted(index.index.incoming(&n.id, &[]).expect("kept")), sorted(rebuilt.incoming(&n.id, &[]).expect("rebuilt")), "incoming for {}", n.id);
+        let linking: HashSet<String> = index.index.incoming(&n.id, &[]).expect("incoming").unwrap_or_default().into_iter().collect();
+        assert_eq!(store.related(&n.id, None, Some(&linking)), store.related(&n.id, None, None), "related for {}", n.id);
     }
     assert_eq!(index.index.size(), store.library.notes.len());
 }
