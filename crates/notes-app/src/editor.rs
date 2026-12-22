@@ -27,6 +27,7 @@ use notes_core::text::{count_lines, count_words};
 
 use crate::highlight::{Syntax, grammar_for, highlighter_factory};
 use crate::library::{OpenLibrary, SharedLibrary};
+use crate::live::{LiveEdited, LiveNote};
 use crate::note_list::SCROLL_GUTTER;
 use crate::note_rows::away_mark;
 use crate::rendered::{RenderedNote, rendered_list, rendered_view};
@@ -355,6 +356,8 @@ pub struct NoteView {
     shows_source: bool,
     rendered: Option<Rc<RenderedNote>>,
     rendered_list: ListState,
+    live_note: Option<Entity<LiveNote>>,
+    _live_note: Option<Subscription>,
     editable: bool,
     live: Option<(String, String)>,
     save: SaveState,
@@ -363,6 +366,7 @@ pub struct NoteView {
     pending: BTreeMap<String, String>,
     save_timer: Option<Task<()>>,
     retry_timer: Option<Task<()>>,
+    counting: Option<Task<()>>,
     width: Pixels,
     markdown_spelling: Option<Rc<Spelling>>,
     text_spelling: Option<Rc<Spelling>>,
@@ -432,6 +436,8 @@ impl NoteView {
             shows_source: false,
             rendered: None,
             rendered_list: rendered_list(),
+            live_note: None,
+            _live_note: None,
             editable: false,
             live: None,
             save: SaveState::Saved,
@@ -440,6 +446,7 @@ impl NoteView {
             pending: BTreeMap::new(),
             save_timer: None,
             retry_timer: None,
+            counting: None,
             width: window.viewport_size().width,
             markdown_spelling,
             text_spelling,
@@ -486,6 +493,9 @@ impl NoteView {
             self.mark_front_matter(cx);
             self.marked.clear();
             self.show_spelling(cx);
+            if let Some(live) = &self.live_note {
+                live.update(cx, |live, cx| live.set_theme(theme, cx));
+            }
             cx.notify();
         }
     }
@@ -515,7 +525,10 @@ impl NoteView {
     }
 
     pub fn focus_body(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.shows_source {
+        if let Some(live) = &self.live_note {
+            let focus = gpui_kit::Focusable::focus_handle(live.read(cx), cx);
+            focus.focus(window, cx);
+        } else if self.shows_source {
             self.source.update(cx, |source, cx| source.focus(window, cx));
         } else if self.rendered.is_none() && self.note.is_some() {
             self.body.update(cx, |body, cx| body.focus(window, cx));
@@ -527,11 +540,23 @@ impl NoteView {
     }
 
     pub fn shows_rendered(&self) -> bool {
-        self.rendered.is_some()
+        self.rendered.is_some() || self.live_note.is_some()
+    }
+
+    pub fn live_note(&self) -> Option<&Entity<LiveNote>> {
+        self.live_note.as_ref()
     }
 
     fn renders(&self, note: &Note) -> bool {
-        is_markdown_note(note) && !self.library.borrow().is_writable()
+        let library = self.library.borrow();
+        is_markdown_note(note) && (!library.is_writable() || library.store.settings().editor_mode != "source")
+    }
+
+    fn text_now(&self, cx: &App) -> String {
+        match &self.live_note {
+            Some(live) => live.read(cx).text().to_owned(),
+            None => self.source.read(cx).value().to_string(),
+        }
     }
 
     pub fn spelling(&self) -> Option<Prose> {
@@ -584,13 +609,30 @@ impl NoteView {
         self.dirty = false;
         self.save = SaveState::Saved;
         self.live = None;
+        self.counting = None;
         let renders = note.as_deref().is_some_and(|n| self.renders(n));
         self.shows_source = !renders && note.as_deref().is_some_and(uses_source);
-        self.editable = self.shows_source && note.as_deref().is_some_and(|n| self.can_edit(n));
+        let writable = note.as_deref().is_some_and(|n| self.can_edit(n));
+        let live = renders && writable;
+        self.editable = (self.shows_source || live) && writable;
+        self.live_note = None;
+        self._live_note = None;
         let pending = note.as_ref().and_then(|n| self.pending.get(&n.id).cloned());
         let text = pending.clone().unwrap_or_else(|| note.as_ref().map_or_else(String::new, |n| n.body.clone()));
         self.rendered = None;
-        if renders {
+        if live {
+            let id = note.as_ref().map(|n| n.id.clone()).unwrap_or_default();
+            let library = self.library.clone();
+            let theme = self.theme;
+            let entity = cx.new(|cx| LiveNote::new(library, id, text.clone(), theme, cx));
+            self._live_note = Some(cx.subscribe(&entity, |this: &mut Self, _, _: &LiveEdited, cx| this.edited(cx)));
+            self.live_note = Some(entity);
+            self.body.update(cx, |body, cx| body.set_value(String::new(), window, cx));
+            self.source.update(cx, |source, cx| {
+                source.set_readonly(true, cx);
+                source.set_value(String::new(), window, cx);
+            });
+        } else if renders {
             let id = note.as_ref().map(|n| n.id.clone()).unwrap_or_default();
             let library = self.library.clone();
             let rendered = RenderedNote::new(text.clone(), |names| library.borrow().store.resolve_wiki_links(&id, names));
@@ -699,12 +741,29 @@ impl NoteView {
         }
     }
 
+    fn recount_in_background(&mut self, text: String, cx: &mut Context<Self>) {
+        let code = self.note.as_deref().is_some_and(is_code_file);
+        self.counting = Some(cx.spawn(async move |this, cx| {
+            let (n, characters) = cx.background_executor().spawn(async move { (if code { count_lines(&text) } else { count_words(&text) }, js::len16(&text)) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.counting = None;
+                let (one, many) = if code { ("line", "lines") } else { ("word", "words") };
+                this.live = Some((counted(&this.numbers, n, one, many), counted(&this.numbers, characters, "character", "characters")));
+                cx.notify();
+            });
+        }));
+    }
+
     fn edited(&mut self, cx: &mut Context<Self>) {
         if !self.editable || self.note.is_none() {
             return;
         }
-        let text = self.source.read(cx).value();
-        self.recount(&text);
+        let text = self.text_now(cx);
+        if self.live_note.is_some() {
+            self.recount_in_background(text, cx);
+        } else {
+            self.recount(&text);
+        }
         self.mark_front_matter(cx);
         self.dirty = true;
         self.save = SaveState::Saving;
@@ -721,7 +780,7 @@ impl NoteView {
             return true;
         }
         let Some(id) = self.note.as_ref().map(|n| n.id.clone()) else { return true };
-        let text = self.source.read(cx).value().to_string();
+        let text = self.text_now(cx);
         let saved = self.library.borrow_mut().store.update(&id, NotePatch { body: Some(text.clone()), ..NotePatch::default() });
         match saved {
             Ok(updated) => {
@@ -788,7 +847,9 @@ impl NoteView {
     }
 
     pub fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
-        if self.rendered.is_some() {
+        if let Some(live) = &self.live_note {
+            live.update(cx, |live, cx| live.scroll_to_end(cx));
+        } else if self.rendered.is_some() {
             self.rendered_list.scroll_to_end();
             cx.notify();
         } else if self.shows_source {
@@ -962,6 +1023,9 @@ impl NoteView {
 
     fn body_element(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
+        if let Some(live) = self.live_note.clone() {
+            return div().size_full().child(live).into_any_element();
+        }
         if let Some(rendered) = self.rendered.clone() {
             return rendered_view(rendered, self.rendered_list.clone(), t);
         }

@@ -10,6 +10,8 @@ pub mod history;
 pub mod journal;
 pub mod js;
 pub mod links;
+pub mod live_edit;
+pub mod live_marks;
 pub mod locale;
 pub mod markdown;
 pub mod math;

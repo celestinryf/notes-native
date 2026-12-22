@@ -201,7 +201,7 @@ fn the_tab_keys_work_while_the_note_body_has_focus(cx: &mut TestAppContext) {
     click(cx, "row-p:n-plan");
     click_with(cx, "row-n:n-reading", modifiers);
     click(cx, "note-body");
-    let focused = window.read_with(cx, |w, cx| w.note_view().read(cx).source().clone());
+    let focused = window.read_with(cx, |w, cx| w.note_view().read(cx).live_note().cloned().expect("a writable Markdown note opens rendered"));
     assert!(cx.update(|window, cx| focused.read(cx).focus_handle(cx).is_focused(window)), "a click in the body focuses it");
     keys(cx, "secondary-w");
     assert_eq!(tabs(cx, &window), (ids(&["n-plan"]), 0));
@@ -245,7 +245,7 @@ fn the_note_view_shows_the_crumb_title_tags_body_and_status(cx: &mut TestAppCont
     let (crumb_text, body, status) = window.read_with(cx, |w, cx| {
         let view = w.note_view().read(cx);
         let note = view.note().expect("a note is open").clone();
-        (crumb(&w.library(), &note), view.source().read(cx).value().to_string(), view.status())
+        (crumb(&w.library(), &note), view.live_note().expect("a writable Markdown note opens rendered").read(cx).text().to_string(), view.status())
     });
     assert_eq!((crumb_text.path.as_str(), crumb_text.book), ("Work / Project Atlas", false));
     assert!(body.starts_with("## Goals\nShip the sync rewrite"), "the body is the Markdown source");
@@ -306,7 +306,7 @@ fn opening_a_million_character_note_lays_out_only_the_lines_on_screen(cx: &mut T
     let body: String = (0..lines).map(|_| line).collect::<Vec<_>>().join("\n");
     let body = format!("{body}{}", "x".repeat(1_000_000 - body.len()));
     assert_eq!(body.len(), 1_000_000);
-    let (cx, window, _dir) = open_writable(cx, with_notes(vec![note("n-big", "Big", &body)], json!({})), (1100.0, 720.0));
+    let (cx, window, _dir) = open_writable(cx, with_notes(vec![note("n-big", "Big", &body)], json!({ "editorMode": "source" })), (1100.0, 720.0));
     window.update_in(cx, |w, window, cx| w.open_note("n-big", false, window, cx));
     cx.run_until_parked();
     let view = window.read_with(cx, |w, _| w.note_view().clone());

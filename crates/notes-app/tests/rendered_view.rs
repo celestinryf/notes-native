@@ -183,7 +183,7 @@ fn raw_html_is_drawn_as_its_source_text_where_notes_app_turns_it_into_rich_text_
     let unresolved = HashSet::new();
     let inline = "A <b>bold</b> word";
     let blocks = parse(inline);
-    let look = Look { theme: &LIGHT, note: inline, unresolved: &unresolved };
+    let look = Look { theme: &LIGHT, note: inline, unresolved: &unresolved, live: None };
     let out = drawn(&blocks[0].inlines, &look, HighlightStyle::default());
     assert_eq!(out.text, inline);
     assert_eq!(out.mono, vec![2..5, 9..13], "the tags are in the code font");

@@ -1,0 +1,754 @@
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ListState, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Task, UTF16Selection, Window, canvas, div, list, point, px, relative,
+};
+use notes_core::live_edit::{self, History, shift, shift_range};
+use notes_core::live_marks::{line_around, ordered, shown};
+use notes_core::markdown::{Block, BlockKind, parse};
+use notes_core::source_edit::{self, Edit};
+
+use crate::editor::{BODY_LINE_HEIGHT, EDITOR_FONT};
+use crate::library::SharedLibrary;
+use crate::rendered::{Hit, LiveLook, Look, block_row, gap_row, rendered_list, row_gaps, unresolved_names};
+use crate::theme::{FONT_SANS, Theme};
+
+pub const MOVE_LIMIT: usize = 256;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveEdited;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Row {
+    Block(usize),
+    Gap(usize),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Key {
+    Block(Range<usize>, u8),
+    Gap(usize),
+}
+
+fn kind_tag(kind: &BlockKind) -> u8 {
+    match kind {
+        BlockKind::Paragraph => 0,
+        BlockKind::Heading { level } => 1 + *level,
+        BlockKind::Quote => 10,
+        BlockKind::BulletList { .. } => 11,
+        BlockKind::OrderedList { .. } => 12,
+        BlockKind::ListItem { .. } => 13,
+        BlockKind::CodeFence { .. } => 14,
+        BlockKind::IndentedCode { .. } => 15,
+        BlockKind::MathBlock { .. } => 16,
+        BlockKind::Html { .. } => 17,
+        BlockKind::Rule => 18,
+        BlockKind::Table => 19,
+        _ => 20,
+    }
+}
+
+pub fn rows_for(blocks: &[Block], caret: usize) -> Vec<Row> {
+    let in_block = blocks.iter().any(|b| b.range.start <= caret && caret <= b.range.end);
+    let mut rows = Vec::with_capacity(blocks.len() + 1);
+    let mut gap_placed = in_block;
+    for (i, b) in blocks.iter().enumerate() {
+        if !gap_placed && b.range.start > caret {
+            rows.push(Row::Gap(caret));
+            gap_placed = true;
+        }
+        rows.push(Row::Block(i));
+    }
+    if !gap_placed {
+        rows.push(Row::Gap(caret));
+    }
+    rows
+}
+
+pub struct LiveNote {
+    library: SharedLibrary,
+    id: String,
+    theme: &'static Theme,
+    text: String,
+    blocks: Vec<Block>,
+    gaps: Vec<Pixels>,
+    unresolved: HashSet<String>,
+    selection: Range<usize>,
+    marked: Option<Range<usize>>,
+    history: History,
+    list: ListState,
+    rows: Vec<Row>,
+    hits: Rc<RefCell<Vec<Hit>>>,
+    focus: FocusHandle,
+    version: u64,
+    parsing: Option<Task<()>>,
+    goal_x: Option<Pixels>,
+    selecting: bool,
+    frame: Option<Rc<LiveLook>>,
+}
+
+impl EventEmitter<LiveEdited> for LiveNote {}
+
+impl Focusable for LiveNote {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl LiveNote {
+    pub fn new(library: SharedLibrary, id: String, text: String, theme: &'static Theme, cx: &mut Context<Self>) -> Self {
+        let blocks = parse(&text);
+        let unresolved = unresolved_names(&blocks, |names| library.borrow().store.resolve_wiki_links(&id, names));
+        let gaps = row_gaps(&blocks);
+        let rows = rows_for(&blocks, 0);
+        let list = rendered_list();
+        list.reset(rows.len());
+        Self {
+            library,
+            id,
+            theme,
+            text,
+            blocks,
+            gaps,
+            unresolved,
+            selection: 0..0,
+            marked: None,
+            history: History::default(),
+            list,
+            rows,
+            hits: Rc::new(RefCell::new(Vec::new())),
+            focus: cx.focus_handle(),
+            version: 0,
+            parsing: None,
+            goal_x: None,
+            selecting: false,
+            frame: None,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn blocks(&self) -> &[Block] {
+        &self.blocks
+    }
+
+    pub fn selection(&self) -> Range<usize> {
+        self.selection.clone()
+    }
+
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
+    pub fn listed_rows(&self) -> usize {
+        self.list.item_count()
+    }
+
+    pub fn is_parsing(&self) -> bool {
+        self.parsing.is_some()
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub fn set_theme(&mut self, theme: &'static Theme, cx: &mut Context<Self>) {
+        if self.theme != theme {
+            self.theme = theme;
+            self.list.reset(self.rows.len());
+            cx.notify();
+        }
+    }
+
+    pub fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
+        self.list.scroll_to_end();
+        cx.notify();
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.focus.focus(window, cx);
+    }
+
+    fn keys(&self) -> Vec<Key> {
+        self.rows
+            .iter()
+            .map(|row| match row {
+                Row::Block(i) => self.blocks.get(*i).map_or(Key::Gap(usize::MAX), |b| Key::Block(b.range.clone(), kind_tag(&b.kind))),
+                Row::Gap(at) => Key::Gap(*at),
+            })
+            .collect()
+    }
+
+    fn touches_row(&self, key: &Key, touched: &[Range<usize>]) -> bool {
+        let range = match key {
+            Key::Block(r, _) => r.clone(),
+            Key::Gap(at) => *at..*at,
+        };
+        touched.iter().any(|t| t.start <= range.end && t.end >= range.start)
+    }
+
+    fn sync_rows(&mut self, old: Vec<Key>, touched: &[Range<usize>]) {
+        self.rows = rows_for(&self.blocks, self.selection.end);
+        let new = self.keys();
+        if old.len() == new.len() {
+            for (i, (a, b)) in old.iter().zip(&new).enumerate() {
+                if a != b || self.touches_row(b, touched) {
+                    self.list.splice(i..i + 1, 1);
+                }
+            }
+            return;
+        }
+        let same = |a: &Key, b: &Key| a == b && !self.touches_row(b, touched);
+        let prefix = old.iter().zip(&new).take_while(|(a, b)| same(a, b)).count();
+        let room = old.len().min(new.len()) - prefix;
+        let suffix = old.iter().rev().zip(new.iter().rev()).take(room).take_while(|(a, b)| same(a, b)).count();
+        self.list.splice(prefix..old.len() - suffix, new.len() - prefix - suffix);
+    }
+
+    fn select(&mut self, selection: Range<usize>, cx: &mut Context<Self>) {
+        let before = self.selection.clone();
+        let old = self.keys();
+        self.selection = selection;
+        self.marked = None;
+        let touched = [ordered(&before), ordered(&self.selection)];
+        self.sync_rows(old, &touched);
+        self.reveal();
+        cx.notify();
+    }
+
+    fn reveal(&self) {
+        let caret = self.selection.end;
+        if let Some(ix) = self.rows.iter().position(|row| match row {
+            Row::Block(i) => self.blocks.get(*i).is_some_and(|b| b.range.start <= caret && caret <= b.range.end),
+            Row::Gap(at) => *at == caret,
+        }) {
+            self.list.scroll_to_reveal_item(ix);
+        }
+    }
+
+    pub fn apply(&mut self, edit: Edit, record: bool, cx: &mut Context<Self>) {
+        if edit.range.end > self.text.len() || !self.text.is_char_boundary(edit.range.start) || !self.text.is_char_boundary(edit.range.end) {
+            return;
+        }
+        if record {
+            self.history.record(&self.text, &edit, &self.selection);
+        }
+        let old: Vec<Key> = self
+            .keys()
+            .into_iter()
+            .map(|k| match k {
+                Key::Block(r, tag) => Key::Block(shift_range(&r, &edit.range, edit.text.len()), tag),
+                Key::Gap(at) => Key::Gap(at),
+            })
+            .collect();
+        let before = ordered(&self.selection);
+        self.text = edit.apply(&self.text);
+        shift(&mut self.blocks, &edit.range, edit.text.len());
+        self.selection = edit.selection.clone();
+        self.marked = None;
+        self.goal_x = None;
+        let changed = edit.range.start..edit.range.start + edit.text.len();
+        self.sync_rows(old, &[changed, shift_range(&before, &edit.range, edit.text.len()), ordered(&self.selection)]);
+        self.reparse(cx);
+        self.reveal();
+        cx.emit(LiveEdited);
+        cx.notify();
+    }
+
+    fn edit(&mut self, edit: Option<Edit>, cx: &mut Context<Self>) {
+        if let Some(edit) = edit {
+            self.apply(edit, true, cx);
+        }
+    }
+
+    fn reparse(&mut self, cx: &mut Context<Self>) {
+        self.version += 1;
+        let version = self.version;
+        let text = self.text.clone();
+        self.parsing = Some(cx.spawn(async move |this, cx| {
+            let blocks = cx.background_executor().spawn(async move { parse(&text) }).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.version == version {
+                    this.parsing = None;
+                    this.take_parse(blocks, cx);
+                }
+            });
+        }));
+    }
+
+    fn take_parse(&mut self, blocks: Vec<Block>, cx: &mut Context<Self>) {
+        let old = self.keys();
+        self.blocks = blocks;
+        self.gaps = row_gaps(&self.blocks);
+        let library = self.library.clone();
+        let id = self.id.clone();
+        self.unresolved = unresolved_names(&self.blocks, |names| library.borrow().store.resolve_wiki_links(&id, names));
+        self.sync_rows(old, &[ordered(&self.selection)]);
+        cx.notify();
+    }
+
+    pub fn set_selection(&mut self, selection: Range<usize>, cx: &mut Context<Self>) {
+        let len = self.text.len();
+        let clamp = |at: usize| {
+            let mut at = at.min(len);
+            while !self.text.is_char_boundary(at) {
+                at -= 1;
+            }
+            at
+        };
+        self.select(clamp(selection.start)..clamp(selection.end), cx);
+    }
+
+    fn in_gap(&self, at: usize) -> bool {
+        !self.blocks.iter().any(|b| b.range.start <= at && at <= b.range.end)
+    }
+
+    fn is_marker_start(&self, at: usize) -> bool {
+        let mut found = false;
+        for b in &self.blocks {
+            b.walk(&mut |b| {
+                if matches!(b.kind, BlockKind::ListItem { .. }) && b.marks.first().is_some_and(|m| m.start == at && !m.is_empty()) {
+                    found = true;
+                }
+            });
+        }
+        found
+    }
+
+    fn invisible(&self, at: usize) -> bool {
+        at != 0 && at != self.text.len() && (self.in_gap(at) || self.is_marker_start(at))
+    }
+
+    fn step(&self, from: usize, forward: bool) -> usize {
+        let mut at = from;
+        for _ in 0..MOVE_LIMIT {
+            let next = if forward { live_edit::next_boundary(&self.text, at) } else { live_edit::prev_boundary(&self.text, at) };
+            if next == at {
+                return at;
+            }
+            at = next;
+            if !self.invisible(at) {
+                return at;
+            }
+        }
+        at
+    }
+
+    fn move_horizontally(&mut self, forward: bool, extend: bool, cx: &mut Context<Self>) {
+        let range = ordered(&self.selection);
+        let head = if !extend && !range.is_empty() { if forward { range.end } else { range.start } } else { self.step(self.selection.end, forward) };
+        let anchor = if extend { self.selection.start } else { head };
+        self.goal_x = None;
+        self.select(anchor..head, cx);
+    }
+
+    fn hit_for(&self, at: usize) -> Option<Hit> {
+        self.hits.borrow().iter().find(|h| h.map.claims(at)).cloned()
+    }
+
+    fn position_of(&self, at: usize) -> Option<(Point<Pixels>, Pixels, Bounds<Pixels>)> {
+        let hit = self.hit_for(at)?;
+        let p = hit.layout.position_for_index(hit.map.to_display(at))?;
+        Some((p, hit.layout.line_height(), hit.layout.bounds()))
+    }
+
+    pub fn index_at(&self, p: Point<Pixels>) -> Option<usize> {
+        let hits = self.hits.borrow();
+        let distance = |b: &Bounds<Pixels>| {
+            let dy = if p.y < b.top() {
+                b.top() - p.y
+            } else if p.y > b.bottom() {
+                p.y - b.bottom()
+            } else {
+                px(0.0)
+            };
+            let dx = if p.x < b.left() {
+                b.left() - p.x
+            } else if p.x > b.right() {
+                p.x - b.right()
+            } else {
+                px(0.0)
+            };
+            (dy, dx)
+        };
+        let hit = hits.iter().min_by(|a, b| distance(&a.layout.bounds()).partial_cmp(&distance(&b.layout.bounds())).unwrap_or(std::cmp::Ordering::Equal))?;
+        let b = hit.layout.bounds();
+        let inside = point(p.x.clamp(b.left(), b.right()), p.y.clamp(b.top(), (b.bottom() - px(1.0)).max(b.top())));
+        let ix = match hit.layout.index_for_position(inside) {
+            Ok(ix) | Err(ix) => ix,
+        };
+        Some(hit.map.to_source(ix.min(hit.map.display_len)))
+    }
+
+    fn move_vertically(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
+        let head = self.selection.end;
+        let target = self.position_of(head).and_then(|(p, line, _)| {
+            let x = self.goal_x.unwrap_or(p.x);
+            let y = if down { p.y + line * 1.5 } else { p.y - line * 0.5 };
+            let hits = self.hits.borrow();
+            let below = |h: &&Hit| if down { h.layout.bounds().bottom() > y } else { h.layout.bounds().top() < y };
+            let any = hits.iter().any(|h| below(&h));
+            drop(hits);
+            if !any {
+                return Some((self.next_line(head, down), x));
+            }
+            self.index_at(point(x, y)).map(|at| (at, x))
+        });
+        let (at, x) = target.unwrap_or_else(|| (self.next_line(head, down), px(0.0)));
+        let anchor = if extend { self.selection.start } else { at };
+        self.select(anchor..at, cx);
+        self.goal_x = Some(x);
+    }
+
+    fn next_line(&self, head: usize, down: bool) -> usize {
+        let mut line = line_around(&self.text, head);
+        loop {
+            line = if down {
+                if line.end >= self.text.len() {
+                    return self.text.len();
+                }
+                line_around(&self.text, line.end + 1)
+            } else {
+                if line.start == 0 {
+                    return 0;
+                }
+                line_around(&self.text, line.start - 1)
+            };
+            if !self.text[line.clone()].trim().is_empty() {
+                break;
+            }
+        }
+        if self.invisible(line.start) { self.step(line.start, true) } else { line.start }
+    }
+
+    fn line_edge(&mut self, end: bool, extend: bool, cx: &mut Context<Self>) {
+        let head = self.selection.end;
+        let at = match self.position_of(head) {
+            Some((p, line, bounds)) => {
+                let x = if end { bounds.right() + px(1000.0) } else { bounds.left() - px(1000.0) };
+                self.index_at(point(x, p.y + line / 2.0)).unwrap_or(head)
+            }
+            None => {
+                let line = line_around(&self.text, head);
+                if end { line.end } else { line.start }
+            }
+        };
+        let anchor = if extend { self.selection.start } else { at };
+        self.goal_x = None;
+        self.select(anchor..at, cx);
+    }
+
+    pub fn type_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let edit = live_edit::replace(&self.selection, text);
+        self.apply(edit, true, cx);
+    }
+
+    pub fn enter(&mut self, cx: &mut Context<Self>) {
+        let edit = live_edit::enter(&self.text, &self.blocks, &self.selection);
+        self.apply(edit, true, cx);
+    }
+
+    pub fn line_break(&mut self, cx: &mut Context<Self>) {
+        let edit = live_edit::line_break(&self.blocks, &self.selection);
+        self.apply(edit, true, cx);
+    }
+
+    pub fn backspace(&mut self, cx: &mut Context<Self>) {
+        let edit = live_edit::backspace(&self.text, &self.blocks, &self.selection);
+        self.edit(edit, cx);
+    }
+
+    pub fn delete(&mut self, cx: &mut Context<Self>) {
+        let edit = live_edit::delete_forward(&self.text, &self.selection);
+        self.edit(edit, cx);
+    }
+
+    pub fn wrap(&mut self, before: &str, after: &str, cx: &mut Context<Self>) {
+        let edit = source_edit::wrap_selection(&self.text, &self.selection, before, after);
+        self.apply(edit, true, cx);
+    }
+
+    fn tab(&mut self, lift: bool, cx: &mut Context<Self>) -> bool {
+        let path = live_edit::path_at(&self.blocks, ordered(&self.selection).start);
+        if path.iter().any(|b| b.kind == BlockKind::Table) {
+            return false;
+        }
+        if !lift && path.iter().any(|b| matches!(b.kind, BlockKind::CodeFence { .. } | BlockKind::IndentedCode { .. })) {
+            self.type_text("\t", cx);
+            return true;
+        }
+        let edit = if lift { live_edit::lift(&self.text, &self.blocks, &self.selection) } else { live_edit::nest(&self.text, &self.blocks, &self.selection) };
+        self.edit(edit, cx);
+        true
+    }
+
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        if let Some(edit) = self.history.undo() {
+            self.apply(edit, false, cx);
+        }
+    }
+
+    pub fn redo(&mut self, cx: &mut Context<Self>) {
+        if let Some(edit) = self.history.redo() {
+            self.apply(edit, false, cx);
+        }
+    }
+
+    pub fn selected_text(&self) -> &str {
+        self.text.get(ordered(&self.selection)).unwrap_or("")
+    }
+
+    fn copy(&self, cx: &mut Context<Self>) {
+        let selected = self.selected_text();
+        if !selected.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
+        }
+    }
+
+    fn cut(&mut self, cx: &mut Context<Self>) {
+        if ordered(&self.selection).is_empty() {
+            return;
+        }
+        self.copy(cx);
+        self.type_text("", cx);
+    }
+
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.type_text(&text, cx);
+        }
+    }
+
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.select(0..self.text.len(), cx);
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let mods = &event.keystroke.modifiers;
+        let primary = mods.secondary(cx);
+        let other = if primary { mods.control && mods.platform } else { mods.control || mods.platform };
+        if other {
+            return;
+        }
+        match (event.keystroke.key.as_str(), primary, mods.shift, mods.alt) {
+            ("left", false, shift, false) => self.move_horizontally(false, shift, cx),
+            ("right", false, shift, false) => self.move_horizontally(true, shift, cx),
+            ("up", false, shift, false) => self.move_vertically(false, shift, cx),
+            ("down", false, shift, false) => self.move_vertically(true, shift, cx),
+            ("home", false, shift, false) => self.line_edge(false, shift, cx),
+            ("end", false, shift, false) => self.line_edge(true, shift, cx),
+            ("backspace", false, _, false) => self.backspace(cx),
+            ("delete", false, _, false) => self.delete(cx),
+            ("enter", false, false, false) => self.enter(cx),
+            ("enter", false, true, false) => self.line_break(cx),
+            ("tab", false, lift, false) => {
+                if !self.tab(lift, cx) {
+                    return;
+                }
+            }
+            ("b", true, false, false) => self.wrap("**", "**", cx),
+            ("i", true, false, false) => self.wrap("_", "_", cx),
+            ("z", true, false, false) => self.undo(cx),
+            ("z", true, true, false) | ("y", true, false, false) => self.redo(cx),
+            ("a", true, false, false) => self.select_all(cx),
+            ("c", true, false, false) => self.copy(cx),
+            ("x", true, false, false) => self.cut(cx),
+            ("v", true, false, false) => self.paste(cx),
+            _ => return,
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        let Some(at) = self.index_at(event.position) else { return };
+        self.goal_x = None;
+        if event.click_count >= 2 {
+            let word = live_edit::word_at(&self.text, at);
+            self.select(word, cx);
+            return;
+        }
+        let anchor = if event.modifiers.shift { self.selection.start } else { at };
+        self.selecting = true;
+        self.select(anchor..at, cx);
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.selecting || event.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        if let Some(at) = self.index_at(event.position)
+            && at != self.selection.end
+        {
+            let anchor = self.selection.start;
+            self.select(anchor..at, cx);
+        }
+    }
+
+    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.selecting = false;
+    }
+
+    fn frame(&self, focused: bool) -> Rc<LiveLook> {
+        let shown = shown(&self.text, &self.blocks, &self.selection);
+        Rc::new(LiveLook::new(shown, ordered(&self.selection), focused.then_some(self.selection.end), self.hits.clone()))
+    }
+
+    fn row(&mut self, ix: usize, window: &mut Window, _: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let live = match &self.frame {
+            Some(frame) => frame.clone(),
+            None => self.frame(self.focus.is_focused(window)),
+        };
+        let look = Look { theme: self.theme, note: &self.text, unresolved: &self.unresolved, live: Some(&live) };
+        match self.rows.get(ix) {
+            Some(Row::Block(i)) => {
+                if let Some(block) = self.blocks.get(*i) {
+                    live.cover(&self.text, block);
+                }
+                block_row(&self.blocks, &self.gaps, *i, &look)
+            }
+            Some(Row::Gap(at)) => gap_row(*at, ix == 0, &look, &live),
+            None => div().into_any_element(),
+        }
+    }
+
+    fn frame_window(&self) -> Range<usize> {
+        let sel = ordered(&self.selection);
+        let marked = self.marked.clone().unwrap_or(sel.clone());
+        let start = line_around(&self.text, sel.start.min(marked.start)).start;
+        let end = line_around(&self.text, sel.end.max(marked.end)).end;
+        start..end
+    }
+
+    fn to_utf16(&self, frame: &Range<usize>, at: usize) -> usize {
+        self.text.get(frame.start..at.clamp(frame.start, frame.end)).map_or(0, |s| s.encode_utf16().count())
+    }
+
+    fn byte_at_utf16(&self, frame: &Range<usize>, units: usize) -> usize {
+        let mut count = 0;
+        for (i, c) in self.text[frame.clone()].char_indices() {
+            if count >= units {
+                return frame.start + i;
+            }
+            count += c.len_utf16();
+        }
+        frame.end
+    }
+
+    fn bytes_at_utf16(&self, frame: &Range<usize>, range: &Range<usize>) -> Range<usize> {
+        self.byte_at_utf16(frame, range.start)..self.byte_at_utf16(frame, range.end)
+    }
+}
+
+impl EntityInputHandler for LiveNote {
+    fn text_for_range(&mut self, range: Range<usize>, adjusted: &mut Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) -> Option<String> {
+        let frame = self.frame_window();
+        let bytes = self.bytes_at_utf16(&frame, &range);
+        *adjusted = Some(self.to_utf16(&frame, bytes.start)..self.to_utf16(&frame, bytes.end));
+        self.text.get(bytes).map(str::to_owned)
+    }
+
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+        let frame = self.frame_window();
+        let sel = ordered(&self.selection);
+        Some(UTF16Selection { range: self.to_utf16(&frame, sel.start)..self.to_utf16(&frame, sel.end), reversed: self.selection.end < self.selection.start })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        let frame = self.frame_window();
+        self.marked.as_ref().map(|m| self.to_utf16(&frame, m.start)..self.to_utf16(&frame, m.end))
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.marked = None;
+    }
+
+    fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        let frame = self.frame_window();
+        let target = range.map(|r| self.bytes_at_utf16(&frame, &r)).or_else(|| self.marked.clone()).unwrap_or_else(|| ordered(&self.selection));
+        let edit = live_edit::replace(&target, text);
+        self.apply(edit, true, cx);
+    }
+
+    fn replace_and_mark_text_in_range(&mut self, range: Option<Range<usize>>, new_text: &str, new_selected: Option<Range<usize>>, _: &mut Window, cx: &mut Context<Self>) {
+        let frame = self.frame_window();
+        let target = range.map(|r| self.bytes_at_utf16(&frame, &r)).or_else(|| self.marked.clone()).unwrap_or_else(|| ordered(&self.selection));
+        let mut edit = live_edit::replace(&target, new_text);
+        let inserted = target.start..target.start + new_text.len();
+        if let Some(sel) = new_selected {
+            let local = target.start..target.start + new_text.len();
+            let from = |units: usize| {
+                let mut count = 0;
+                for (i, c) in new_text.char_indices() {
+                    if count >= units {
+                        return local.start + i;
+                    }
+                    count += c.len_utf16();
+                }
+                local.end
+            };
+            edit.selection = from(sel.start)..from(sel.end);
+        }
+        self.apply(edit, true, cx);
+        self.marked = (!new_text.is_empty()).then_some(inserted);
+    }
+
+    fn bounds_for_range(&mut self, range: Range<usize>, _: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+        let frame = self.frame_window();
+        let at = self.byte_at_utf16(&frame, range.start);
+        let (p, line, _) = self.position_of(at)?;
+        Some(Bounds { origin: p, size: gpui_kit::size(px(2.0), line) })
+    }
+
+    fn character_index_for_point(&mut self, p: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        let frame = self.frame_window();
+        let at = self.index_at(p)?;
+        frame.contains(&at).then(|| self.to_utf16(&frame, at))
+    }
+}
+
+impl Render for LiveNote {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.hits.borrow_mut().clear();
+        self.frame = Some(self.frame(self.focus.is_focused(window)));
+        let t = self.theme;
+        let entity = cx.entity();
+        let focus = self.focus.clone();
+        div()
+            .debug_selector(|| "rendered-view".into())
+            .id("live-note")
+            .track_focus(&self.focus)
+            .key_context("LiveNote")
+            .size_full()
+            .font_family(FONT_SANS)
+            .text_size(EDITOR_FONT)
+            .line_height(relative(BODY_LINE_HEIGHT))
+            .text_color(t.fg)
+            .cursor_text()
+            .on_key_down(cx.listener(Self::key))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .child(list(self.list.clone(), cx.processor(|this, ix: usize, window, cx| this.row(ix, window, cx))).size_full())
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, cx| {
+                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+    }
+}

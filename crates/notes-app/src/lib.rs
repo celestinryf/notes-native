@@ -10,6 +10,7 @@ pub mod highlight;
 pub mod hotkey;
 pub mod icon;
 pub mod library;
+pub mod live;
 pub mod note_list;
 pub mod note_rows;
 pub mod palette;

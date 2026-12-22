@@ -5047,6 +5047,7 @@ dependencies = [
  "sys-locale",
  "tempfile",
  "trash",
+ "unicode-segmentation",
  "ureq",
  "url",
  "uuid",
