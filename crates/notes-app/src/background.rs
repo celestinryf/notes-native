@@ -216,7 +216,7 @@ mod platform {
     use super::Shown;
 
     fn hwnd(window: &Window) -> Option<HWND> {
-        match window.window_handle().ok()?.as_raw() {
+        match HasWindowHandle::window_handle(window).ok()?.as_raw() {
             RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut std::ffi::c_void)),
             _ => None,
         }
