@@ -13,6 +13,7 @@ pub mod note_list;
 pub mod note_rows;
 pub mod panes;
 pub mod read_only;
+pub mod rendered;
 pub mod sidebar;
 pub mod spelling;
 pub mod tabs;

@@ -52,6 +52,7 @@ mod scenes {
         LongFolder,
         Source,
         Spelling,
+        Table,
     }
 
     struct Shot {
@@ -79,6 +80,8 @@ mod scenes {
         Shot { name: "source", library: Library::Source, size: FULL, scene: source, pointer: None },
         Shot { name: "code-js", library: Library::Source, size: FULL, scene: code_js, pointer: None },
         Shot { name: "spelling", library: Library::Spelling, size: FULL, scene: spelling, pointer: None },
+        Shot { name: "short-note", library: Library::Sample, size: FULL, scene: short_note, pointer: None },
+        Shot { name: "table-aligned", library: Library::Table, size: FULL, scene: short_note, pointer: None },
     ];
 
     const MISSPELLED: [&str; 4] = ["teh", "seperate", "wrod", "lsit"];
@@ -116,6 +119,18 @@ mod scenes {
         let mut library = sample_library(now);
         if let Some(notes) = library["notes"].as_array_mut() {
             notes.push(json!({ "id": "n-trip", "title": "Trip notes", "body": TRIP_NOTES, "tags": [], "folderId": null, "pinned": true, "createdAt": now, "updatedAt": now }));
+        }
+        library
+    }
+
+    const ALIGNED_TABLE: &str = "Times on the ridge loop this month.\n\n| Day     | Distance | Time  | Note        |\n| :------ | -------: | ----: | :---------: |\n| Monday  |   6.2 km | 41:10 |    easy     |\n| Friday  |  11.8 km | 79:45 | ![ridge](ridge.png) |\n| Sunday  |   8.0 km | 52:03 |   windy     |";
+
+    fn with_aligned_table(now: i64) -> Value {
+        let mut library = sample_library(now);
+        if let Some(notes) = library["notes"].as_array_mut() {
+            for note in notes.iter_mut().filter(|n| n["id"] == "n-groceries") {
+                note["body"] = json!(ALIGNED_TABLE);
+            }
         }
         library
     }
@@ -195,6 +210,11 @@ mod scenes {
         view.sidebar().update(cx, |sidebar, cx| sidebar.choose_folder("f-home", cx));
     }
 
+    fn short_note(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.sidebar().update(cx, |sidebar, cx| sidebar.choose_folder("f-home", cx));
+        view.open_note("n-groceries", false, window, cx);
+    }
+
     fn empty(_: &mut NotesWindow, _: &mut Window, _: &mut Context<NotesWindow>) {}
 
     fn long_note(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
@@ -237,7 +257,7 @@ mod scenes {
                 show: false,
                 ..window::window_options(cx)
             };
-            let opened = if matches!(shot.library, Library::Spelling) { writable_at(library, SCENE_NOW) } else { open_at(library, SCENE_NOW) };
+            let opened = if matches!(shot.library, Library::Spelling | Library::Source) { writable_at(library, SCENE_NOW) } else { open_at(library, SCENE_NOW) };
             window::open(opened, options, cx)
         });
         cx.run_until_parked();
@@ -273,6 +293,8 @@ mod scenes {
         write(files.path(), &with_source_files(files.path(), SCENE_NOW));
         let trip = tempfile::tempdir().expect("a scratch folder");
         write(trip.path(), &with_trip_notes(SCENE_NOW));
+        let table = tempfile::tempdir().expect("a scratch folder");
+        write(table.path(), &with_aligned_table(SCENE_NOW));
         for shot in SCENES {
             let library = match shot.library {
                 Library::Sample => sample.path(),
@@ -280,6 +302,7 @@ mod scenes {
                 Library::LongFolder => long.path(),
                 Library::Source => files.path(),
                 Library::Spelling => trip.path(),
+                Library::Table => table.path(),
             };
             for (theme, appearance) in THEMES {
                 render(shot, theme, appearance, library, &out);

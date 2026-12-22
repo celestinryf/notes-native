@@ -1,11 +1,12 @@
 use gpui_kit::{Bounds, Entity, Focusable as _, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, WindowAppearance, px, size};
 use notes_app::editor::{EMPTY_SUB, EMPTY_TITLE, NO_FOLDER, Numbers, SOURCE_FONT, crumb, language_for, status};
-use notes_app::library::sample_library;
+use notes_app::library::{open as open_folder, sample_library};
 use notes_app::theme::{DARK, LIGHT, TAB_MIN};
 use notes_app::window::{NEW_TAB, NotesWindow};
 use notes_core::dates::Dates;
 use notes_core::locale::en_us;
 use notes_core::model::{Note, sanitize_note};
+use notes_core::store::Store;
 use serde_json::{Value, json};
 
 #[path = "support/libraries.rs"]
@@ -23,6 +24,19 @@ fn open_library(cx: &mut TestAppContext, library: Value, (w, h): (f32, f32)) -> 
     let dir = tempfile::tempdir().expect("a scratch folder");
     write(dir.path(), &library);
     let opened = open_at(dir.path(), NOW);
+    let (view, cx) = cx.add_window_view(move |window, cx| NotesWindow::new(opened, window, cx));
+    cx.simulate_resize(size(px(w), px(h)));
+    cx.run_until_parked();
+    (cx, view, dir)
+}
+
+fn open_writable(cx: &mut TestAppContext, library: Value, (w, h): (f32, f32)) -> (&mut VisualTestContext, Entity<NotesWindow>, tempfile::TempDir) {
+    cx.update(gpui_kit::init);
+    let dir = tempfile::tempdir().expect("a scratch folder");
+    write(dir.path(), &library);
+    let mut opened = open_folder(dir.path(), false);
+    let store = std::mem::replace(&mut opened.store, Store::new(dir.path()));
+    opened.store = store.with_clock(std::sync::Arc::new(|| NOW));
     let (view, cx) = cx.add_window_view(move |window, cx| NotesWindow::new(opened, window, cx));
     cx.simulate_resize(size(px(w), px(h)));
     cx.run_until_parked();
@@ -182,7 +196,7 @@ fn the_tab_keys_do_what_the_model_says(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_tab_keys_work_while_the_note_body_has_focus(cx: &mut TestAppContext) {
-    let (cx, window, _dir) = open(cx);
+    let (cx, window, _dir) = open_writable(cx, sample_library(NOW), (1100.0, 720.0));
     let (modifiers, _) = secondary(cx);
     click(cx, "row-p:n-plan");
     click_with(cx, "row-n:n-reading", modifiers);
@@ -226,7 +240,7 @@ fn the_tabs_start_from_the_saved_left_side_and_drop_notes_that_are_gone(cx: &mut
 
 #[gpui_kit::test]
 fn the_note_view_shows_the_crumb_title_tags_body_and_status(cx: &mut TestAppContext) {
-    let (cx, window, _dir) = open_library(cx, sample_library(NOW), (1280.0, 800.0));
+    let (cx, window, _dir) = open_writable(cx, sample_library(NOW), (1280.0, 800.0));
     click(cx, "row-p:n-plan");
     let (crumb_text, body, status) = window.read_with(cx, |w, cx| {
         let view = w.note_view().read(cx);
@@ -265,8 +279,14 @@ fn a_book_page_shows_the_book_icon_and_a_root_note_says_no_folder(cx: &mut TestA
 
 #[gpui_kit::test]
 fn in_a_read_only_library_the_body_is_selectable_and_copyable_but_not_editable(cx: &mut TestAppContext) {
-    let (cx, window, _dir) = open(cx);
-    click(cx, "row-n:n-reading");
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let path = scratch.path().join("trail.js").to_string_lossy().into_owned();
+    std::fs::write(&path, "const loop = 640;\n").expect("the file");
+    let mut js = note("n-js", "trail.js", "const loop = 640;\n");
+    js["filePath"] = json!(path);
+    js["fileKind"] = json!("text");
+    let (cx, window, _dir) = open_library(cx, with_notes(vec![js], json!({})), (1100.0, 720.0));
+    click(cx, "row-n:n-js");
     let body = window.read_with(cx, |w, cx| w.note_view().read(cx).source().clone());
     let text = body.read_with(cx, |b, _| b.value().to_string());
     click(cx, "note-body");
@@ -286,7 +306,7 @@ fn opening_a_million_character_note_lays_out_only_the_lines_on_screen(cx: &mut T
     let body: String = (0..lines).map(|_| line).collect::<Vec<_>>().join("\n");
     let body = format!("{body}{}", "x".repeat(1_000_000 - body.len()));
     assert_eq!(body.len(), 1_000_000);
-    let (cx, window, _dir) = open_library(cx, with_notes(vec![note("n-big", "Big", &body)], json!({})), (1100.0, 720.0));
+    let (cx, window, _dir) = open_writable(cx, with_notes(vec![note("n-big", "Big", &body)], json!({})), (1100.0, 720.0));
     window.update_in(cx, |w, window, cx| w.open_note("n-big", false, window, cx));
     cx.run_until_parked();
     let view = window.read_with(cx, |w, _| w.note_view().clone());

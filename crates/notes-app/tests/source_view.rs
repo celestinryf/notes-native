@@ -288,7 +288,9 @@ fn a_failed_edit_comes_back_when_its_note_is_opened_again(cx: &mut TestAppContex
 #[gpui_kit::test]
 fn nothing_saves_in_a_read_only_library(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().expect("a scratch folder");
-    write(dir.path(), &library(vec![note("n1", "One", "hello")]));
+    let path = dir.path().join("one.js").to_string_lossy().into_owned();
+    std::fs::write(&path, "hello").expect("the file");
+    write(dir.path(), &library(vec![file("n1", &path, "hello"), note("n2", "Two", "hello")]));
     let (cx, window) = window_on(cx, open_at(dir.path(), NOW));
     let (view, source) = show(cx, &window, "n1");
     let refused = |cx: &mut VisualTestContext| window.read_with(cx, |w, _| w.library().disk.as_ref().map(|d| d.refused()).unwrap_or_default());
@@ -301,6 +303,14 @@ fn nothing_saves_in_a_read_only_library(cx: &mut TestAppContext) {
     assert_eq!(text(cx, &source), "hello");
     assert_eq!(view.read_with(cx, |v, _| v.save_state()), SaveState::Saved);
     assert_eq!(refused(cx), before, "typing tried no write");
+    let (view, _) = show(cx, &window, "n2");
+    assert!(view.read_with(cx, |v, _| v.shows_rendered() && !v.is_editable()));
+    cx.simulate_input("!");
+    type_keys(cx, "enter tab backspace");
+    wait(cx, SAVE_PAUSE + SAVE_RETRY);
+    assert_eq!(stored(cx, &window, "n2"), "hello");
+    assert_eq!(view.read_with(cx, |v, _| v.save_state()), SaveState::Saved);
+    assert_eq!(refused(cx), before, "typing in the rendered view tried no write");
 }
 
 #[gpui_kit::test]
