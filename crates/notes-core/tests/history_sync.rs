@@ -397,6 +397,26 @@ fn two_new_notes_of_one_name_in_a_folder_renamed_two_ways_are_both_kept() {
     assert_eq!(b.text(copy), "from FOLDER\n");
 }
 
+#[cfg(not(any(windows, target_os = "macos")))]
+#[test]
+fn a_note_moved_into_a_renamed_folder_never_replaces_the_one_already_there() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    a.put("folder/Note.md", "upper\n");
+    a.put("folder/note.md", "lower\n");
+    a.sync(T0);
+    b.sync(T0);
+    a.put("folder/note.md", "lower\nedited on A\n");
+    fs::rename(b.at("folder"), b.at("Folder")).expect("rename");
+    b.put("Folder/note.md", "a new text from B\n");
+    settle(remote.path(), &mut a, &mut b);
+    assert_eq!(b.text("Folder/note.md"), "a new text from B\n");
+    let mut texts: Vec<String> = b.files().iter().map(|f| b.text(f)).collect();
+    texts.sort();
+    assert_eq!(texts, ["a new text from B\n", "lower\nedited on A\n", "upper\n"]);
+}
+
 #[test]
 fn deleting_one_of_two_spellings_of_a_note_elsewhere_keeps_the_other_one_here() {
     let remote = bare();
@@ -421,6 +441,13 @@ fn deleting_one_of_two_spellings_of_a_note_elsewhere_keeps_the_other_one_here() 
     assert_eq!(a.files(), ["Note.md"]);
     assert_eq!(a.text("Note.md"), "text\n");
     assert_eq!(git(remote.path(), &["ls-tree", "--name-only", "main"]), "Note.md");
+    elsewhere(&["NOTE.md", "Note.md"]);
+    assert_eq!(a.sync(T0 + 4000), SyncResult::Done);
+    elsewhere(&["note.md"]);
+    assert_eq!(a.sync(T0 + 5000), SyncResult::Done);
+    assert_eq!(a.sync(T0 + 6000), SyncResult::Done);
+    assert_eq!(a.files(), ["note.md"]);
+    assert_eq!(a.text("note.md"), "text\n");
 }
 
 #[test]

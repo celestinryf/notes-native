@@ -314,10 +314,12 @@ fn settle_spellings(ctx: &PullContext<'_>, merged_tree: &str, ours: &str, theirs
     files.retain(|f| is_tracked(&f.path));
     let settled: Vec<String> = files.iter().map(|f| sides.settled_path(ctx, &f.path)).collect();
     let mut kept: HashMap<String, usize> = HashMap::new();
+    let mut holders: HashMap<&String, usize> = HashMap::new();
     for (i, path) in settled.iter().enumerate() {
-        let keep = kept.entry(path.to_lowercase()).or_insert(i);
-        if sides.rank(&files[i].path) < sides.rank(&files[*keep].path) {
-            *keep = i;
+        for keep in [kept.entry(path.to_lowercase()).or_insert(i), holders.entry(path).or_insert(i)] {
+            if sides.rank(&files[i].path) < sides.rank(&files[*keep].path) {
+                *keep = i;
+            }
         }
     }
     let mut taken: HashSet<String> = kept.keys().cloned().collect();
@@ -326,9 +328,10 @@ fn settle_spellings(ctx: &PullContext<'_>, merged_tree: &str, ours: &str, theirs
     let mut copies: Vec<String> = Vec::new();
     for (i, file) in files.iter().enumerate() {
         let key = settled[i].to_lowercase();
-        let at = kept[&key];
-        let (keep, keep_path) = (&files[at], &settled[at]);
         let texts = sides.one_note(&key);
+        let holder = holders[&settled[i]];
+        let at = if texts.is_none() && holder != i { holder } else { kept[&key] };
+        let (keep, keep_path) = (&files[at], &settled[at]);
         let is_double = i != at
             && (settled[i] == *keep_path || !sides.side_by_side(&keep.path, &file.path) && (texts.is_some() || ctx.disk.same_entry(&ctx.abs(&keep.path), &ctx.abs(&file.path))));
         if !is_double && settled[i] == file.path {
@@ -535,11 +538,9 @@ fn apply_changes(ctx: &PullContext<'_>, changes: &[TreeChange], stamp: &str) -> 
     let mut applied = Applied { changed: Vec::new(), copies: Vec::new() };
     respell_folders(ctx, &relevant).map_err(|e| applied.failure(io_text(&e)))?;
     for (_, group) in &groups {
-        let gone = group.iter().find(|c| c.new_oid.is_none());
-        let arriving = group.iter().find(|c| c.new_oid.is_some());
-        if let (Some(gone), Some(arriving)) = (gone, arriving)
-            && gone.path != arriving.path
-        {
+        let (leaving, arrivals): (Vec<&TreeChange>, Vec<&TreeChange>) = group.iter().partition(|c| c.new_oid.is_none());
+        let paired = leaving.len().min(arrivals.len());
+        for (gone, arriving) in leaving.iter().zip(&arrivals) {
             let (from, to) = (ctx.abs(&gone.path), ctx.abs(&arriving.path));
             let look = look_of(&from);
             let data = blob_of(ctx, arriving).map_err(|e| applied.failure(e))?;
@@ -556,9 +557,9 @@ fn apply_changes(ctx: &PullContext<'_>, changes: &[TreeChange], stamp: &str) -> 
                 let copy = write_copy(ctx, &to, &data, stamp).map_err(|e| applied.failure(io_text(&e)))?;
                 applied.copies.push(copy);
             }
-            continue;
         }
-        for c in group {
+        let still_held = |c: &TreeChange| arrivals.iter().any(|arrival| ctx.disk.same_entry(&ctx.abs(&arrival.path), &ctx.abs(&c.path)));
+        for c in leaving[paired..].iter().filter(|c| !still_held(c)).chain(&arrivals[paired..]) {
             let file = ctx.abs(&c.path);
             let look = look_of(&file);
             let untouched = look.as_ref().map(|l| &l.oid) == c.old_oid.as_ref();

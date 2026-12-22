@@ -352,10 +352,16 @@ fn linked_versions(h: &History, id: &str) -> Vec<String> {
 }
 
 #[cfg(unix)]
+fn write_from_another_process(path: &Path, text: &str) {
+    let written = Command::new("sh").args(["-c", "printf %s \"$1\" > \"$0\""]).arg(path).arg(text).status().expect("sh runs");
+    assert!(written.success());
+}
+
+#[cfg(unix)]
 fn failing_git(dir: &Path, flag: &Path, failing_arg: &str) -> Git {
     use std::os::unix::fs::PermissionsExt;
     let script = dir.join("git-that-fails");
-    write(
+    write_from_another_process(
         &script,
         &format!("#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = {failing_arg} ] && [ -e '{}' ]; then echo boom >&2; exit 1; fi; done\nexec git \"$@\"\n", flag.display()),
     );
