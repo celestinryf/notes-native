@@ -102,6 +102,7 @@ pub struct Theme {
     pub diff_add: Color,
     pub diff_del: Color,
     pub float_shadow: &'static [ShadowLayer],
+    pub backdrop: Color,
 }
 
 impl Theme {
@@ -206,6 +207,7 @@ pub const LIGHT: Theme = Theme {
     diff_add: Color::alpha(0x3f6a2c, 0.24),
     diff_del: Color::alpha(0xa8340c, 0.22),
     float_shadow: &[ShadowLayer { x: 0.0, y: 0.0, blur: 2.0, color: Color::alpha(0x000000, 0.12) }, ShadowLayer { x: 0.0, y: 4.0, blur: 8.0, color: Color::alpha(0x000000, 0.14) }],
+    backdrop: Color::alpha(0x2a1a12, 0.16),
 };
 
 pub const DARK: Theme = Theme {
@@ -250,6 +252,7 @@ pub const DARK: Theme = Theme {
     diff_add: Color::alpha(0x9ccf80, 0.24),
     diff_del: Color::alpha(0xff8a66, 0.22),
     float_shadow: &[],
+    backdrop: Color::alpha(0x000000, 0.45),
 };
 
 pub const FONT_SANS: &str = "Geist";

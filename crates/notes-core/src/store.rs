@@ -1570,6 +1570,15 @@ impl Store {
         }
     }
 
+    pub fn search_ids(&self, query: &str, candidates: Option<&HashSet<String>>) -> Vec<String> {
+        self.library
+            .notes
+            .iter()
+            .filter(|n| !n.is_trashed() && candidates.is_none_or(|c| c.contains(&n.id)) && matches_query(&n.title, &n.body, &n.tags, query))
+            .map(|n| n.id.clone())
+            .collect()
+    }
+
     pub fn rows(&self, opts: &ListOpts, candidates: Option<&HashSet<String>>) -> Vec<ListRow> {
         self.list(opts, candidates).iter().map(|n| self.row(n, opts.query.as_deref(), false)).collect()
     }

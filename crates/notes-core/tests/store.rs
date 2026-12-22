@@ -635,3 +635,22 @@ fn a_note_keeps_its_compile_options_across_a_reload_and_bad_values_fall_back_to_
     store.set_tex_options(&n.id, &json!({ "engine": "lualatex" })).expect("set");
     assert_eq!(store.get(&n.id).expect("n").updated_at, before, "no change, no write");
 }
+
+#[test]
+fn search_ids_list_live_notes_that_match_within_the_candidates() {
+    let bench = Bench::new();
+    let mut store = bench.open();
+    let plan = store.create(written("Q4", "the plan for spring", ["work"])).expect("create").id.clone();
+    let tagged = store.create(written("Groceries", "milk", ["plan"])).expect("create").id.clone();
+    let gone = store.create(written("Old plan", "", "")).expect("create").id.clone();
+    store.create(written("Ideas", "nothing here", "")).expect("create");
+    store.trash(&gone).expect("trash");
+    let mut found = store.search_ids("plan", None);
+    found.sort();
+    let mut want = vec![plan.clone(), tagged.clone()];
+    want.sort();
+    assert_eq!(found, want, "title, body and tags match; trashed notes never do");
+    let only: std::collections::HashSet<String> = [tagged.clone(), gone].into_iter().collect();
+    assert_eq!(store.search_ids("plan", Some(&only)), vec![tagged]);
+    assert_eq!(store.search_ids("PLAN SPRING", None), vec![plan]);
+}
