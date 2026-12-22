@@ -330,21 +330,6 @@ fn look_at_all(paths: &[PathBuf]) -> Vec<Look> {
     looks
 }
 
-fn make_writable(path: &Path) {
-    let Ok(meta) = fs::metadata(path) else { return };
-    let mut perms = meta.permissions();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        perms.set_mode(0o666);
-    }
-    #[cfg(not(unix))]
-    {
-        perms.set_readonly(false);
-    }
-    let _ = fs::set_permissions(path, perms);
-}
-
 pub fn parse_version(chunk: &str) -> RawVersion {
     let tokens: Vec<&str> = chunk.split('\0').collect();
     let mut head = tokens[0].trim().split('\u{1f}');
@@ -977,19 +962,18 @@ impl History {
         if !self.source.exists() {
             return Ok(false);
         }
-        if self.snapshot.exists() {
-            make_writable(&self.snapshot);
-        }
         let ids: HashSet<String> = (self.hooks.kept_out)().into_iter().map(|k| k.id).collect();
-        if ids.is_empty() {
-            fs::copy(&self.source, &self.snapshot).map_err(|e| e.to_string())?;
+        let text = if ids.is_empty() {
+            fs::read(&self.source).map_err(|e| e.to_string())?
         } else {
             let text = fs::read_to_string(&self.source).map_err(|e| e.to_string())?;
             let doc: Ordered = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-            let out = serde_json::to_string_pretty(&without_kept_out(doc, &ids)).map_err(|e| e.to_string())?;
-            fs::write(&self.snapshot, out).map_err(|e| e.to_string())?;
+            serde_json::to_vec_pretty(&without_kept_out(doc, &ids)).map_err(|e| e.to_string())?
+        };
+        if self.snapshot.exists() {
+            fs::remove_file(&self.snapshot).map_err(|e| e.to_string())?;
         }
-        make_writable(&self.snapshot);
+        fs::write(&self.snapshot, text).map_err(|e| e.to_string())?;
         Ok(true)
     }
 

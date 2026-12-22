@@ -127,6 +127,20 @@ fn a_read_only_notes_file_does_not_poison_later_snapshots() {
 }
 
 #[test]
+fn a_read_only_snapshot_left_behind_is_replaced_by_the_next_one() {
+    let dir = tmp();
+    let file = dir.path().join("notes.json");
+    write(&file, r#"{"v":1}"#);
+    let mut h = history(dir.path());
+    h.configure(true, "");
+    assert_eq!(h.commit(T0, None), CommitResult::Committed);
+    set_read_only(&h.dir().join("notes.json"), true);
+    write(&file, r#"{"v":2}"#);
+    assert_eq!(h.commit(T0, None), CommitResult::Committed);
+    assert_eq!(git(h.dir(), &["show", "HEAD:notes.json"]), r#"{"v":2}"#);
+}
+
+#[test]
 fn a_missing_notes_file_is_not_an_error() {
     let dir = tmp();
     let mut h = history(dir.path());
