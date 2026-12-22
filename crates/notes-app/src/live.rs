@@ -15,13 +15,22 @@ use notes_core::source_edit::{self, Edit};
 
 use crate::editor::{BODY_LINE_HEIGHT, EDITOR_FONT};
 use crate::library::SharedLibrary;
-use crate::rendered::{Hit, LiveLook, Look, block_row, gap_row, rendered_list, row_gaps, unresolved_names};
+use crate::pictures::Pictures;
+use crate::rendered::{Hit, LinkTarget, LiveLook, Look, TaskFn, block_row, gap_row, link_at, rendered_list, row_gaps, unresolved_names};
 use crate::theme::{FONT_SANS, Theme};
 
 pub const MOVE_LIMIT: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LiveEdited;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiveRequest {
+    Follow(LinkTarget),
+    Notice(&'static str),
+}
+
+pub const NO_LINK_AT_CARET: &str = "Put the caret on a link to open it.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Row {
@@ -90,9 +99,12 @@ pub struct LiveNote {
     goal_x: Option<Pixels>,
     selecting: bool,
     frame: Option<Rc<LiveLook>>,
+    pictures: Option<Rc<Pictures>>,
+    on_task: TaskFn,
 }
 
 impl EventEmitter<LiveEdited> for LiveNote {}
+impl EventEmitter<LiveRequest> for LiveNote {}
 
 impl Focusable for LiveNote {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -128,7 +140,52 @@ impl LiveNote {
             goal_x: None,
             selecting: false,
             frame: None,
+            pictures: None,
+            on_task: {
+                let this = cx.weak_entity();
+                Rc::new(move |at, _: &mut Window, cx: &mut App| {
+                    let _ = this.update(cx, |this, cx| this.toggle_task(at, cx));
+                })
+            },
         }
+    }
+
+    pub fn with_pictures(mut self, pictures: Rc<Pictures>) -> Self {
+        self.pictures = Some(pictures);
+        self
+    }
+
+    pub fn toggle_task(&mut self, at: usize, cx: &mut Context<Self>) {
+        let next = match self.text.get(at..at + 1) {
+            Some(" ") => "x",
+            Some("x" | "X") => " ",
+            _ => return,
+        };
+        let edit = Edit { range: at..at + 1, text: next.to_owned(), selection: self.selection.clone() };
+        self.apply(edit, true, cx);
+    }
+
+    pub fn caret_link(&self) -> Option<LinkTarget> {
+        let selection = ordered(&self.selection);
+        if !selection.is_empty() {
+            return None;
+        }
+        link_at(&self.blocks, selection.start)
+    }
+
+    pub fn open_link_at_caret(&mut self, cx: &mut Context<Self>) {
+        match self.caret_link() {
+            Some(target) => cx.emit(LiveRequest::Follow(target)),
+            None => cx.emit(LiveRequest::Notice(NO_LINK_AT_CARET)),
+        }
+    }
+
+    pub fn refresh_links(&mut self, cx: &mut Context<Self>) {
+        let library = self.library.clone();
+        let id = self.id.clone();
+        self.unresolved = unresolved_names(&self.blocks, |names| library.borrow().store.resolve_wiki_links(&id, names));
+        self.list.reset(self.rows.len());
+        cx.notify();
     }
 
     pub fn text(&self) -> &str {
@@ -369,6 +426,10 @@ impl LiveNote {
         Some((p, hit.layout.line_height(), hit.layout.bounds()))
     }
 
+    pub fn point_for(&self, at: usize) -> Option<Point<Pixels>> {
+        self.position_of(at).map(|(p, line, _)| point(p.x, p.y + line / 2.0))
+    }
+
     pub fn index_at(&self, p: Point<Pixels>) -> Option<usize> {
         let hits = self.hits.borrow();
         let distance = |b: &Bounds<Pixels>| {
@@ -557,6 +618,7 @@ impl LiveNote {
             ("backspace", false, _, false) => self.backspace(cx),
             ("delete", false, _, false) => self.delete(cx),
             ("enter", false, false, false) => self.enter(cx),
+            ("enter", false, false, true) => self.open_link_at_caret(cx),
             ("enter", false, true, false) => self.line_break(cx),
             ("tab", false, lift, false) => {
                 if !self.tab(lift, cx) {
@@ -581,6 +643,12 @@ impl LiveNote {
         self.focus.focus(window, cx);
         let Some(at) = self.index_at(event.position) else { return };
         self.goal_x = None;
+        if event.modifiers.secondary(cx)
+            && let Some(target) = link_at(&self.blocks, at)
+        {
+            cx.emit(LiveRequest::Follow(target));
+            return;
+        }
         if event.click_count >= 2 {
             let word = live_edit::word_at(&self.text, at);
             self.select(word, cx);
@@ -612,12 +680,25 @@ impl LiveNote {
         Rc::new(LiveLook::new(shown, ordered(&self.selection), focused.then_some(self.selection.end), self.hits.clone()))
     }
 
-    fn row(&mut self, ix: usize, window: &mut Window, _: &mut Context<Self>) -> gpui_kit::AnyElement {
+    fn row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let live = match &self.frame {
             Some(frame) => frame.clone(),
             None => self.frame(self.focus.is_focused(window)),
         };
-        let look = Look { theme: self.theme, note: &self.text, unresolved: &self.unresolved, live: Some(&live) };
+        if let (Some(pictures), Some(Row::Block(i))) = (&self.pictures, self.rows.get(ix))
+            && let Some(block) = self.blocks.get(*i)
+        {
+            pictures.want_block(block, window, cx);
+        }
+        let look = Look {
+            theme: self.theme,
+            note: &self.text,
+            unresolved: &self.unresolved,
+            live: Some(&live),
+            pictures: self.pictures.as_deref(),
+            on_task: Some(&self.on_task),
+            follow: None,
+        };
         match self.rows.get(ix) {
             Some(Row::Block(i)) => {
                 if let Some(block) = self.blocks.get(*i) {

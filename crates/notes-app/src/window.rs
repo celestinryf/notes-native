@@ -9,8 +9,10 @@ use gpui_kit::{
     TitlebarOptions, Toggled, Window, WindowAppearance, WindowBounds, WindowControlArea, WindowOptions, canvas, div, linear_color_stop, linear_gradient, point, px, size, svg,
 };
 use notes_core::dates::Dates;
+use notes_core::links::{is_openable_link, new_note_name, wiki_link_label, wiki_link_name};
 use notes_core::panes::Pane;
 use notes_core::sorting::SortKey;
+use notes_core::store::NoteInput;
 use notes_core::store::{FolderNode, ListOpts};
 use notes_core::text::derive_title;
 
@@ -23,15 +25,18 @@ use crate::band::{
 use crate::commands::{self, Act, Chord, Facts, FolderFact};
 use crate::editor::{NoteSaved, NoteView, SHOW_RENDERED, SHOW_SOURCE, bind_source_keys};
 use crate::library::{OpenLibrary, SharedLibrary};
+use crate::live::LiveRequest;
 use crate::note_list::{NoteList, OpenNote, ScopeToNote, key_text};
 use crate::palette::{NoteItem, Palette, PaletteEvent};
 use crate::panes::{
     BUSY_RETRY, HIDE_LIST_LABEL, HIDE_LIST_TITLE, LEAVE_DELAY, PEEK_DELAY, Panes, Peek, RESIZER_TITLE, Resize, SidebarLayout, TOGGLE_LIST_LABEL, TOGGLE_LIST_TITLE,
     TOGGLE_SIDEBAR_LABEL, near_edge,
 };
+use crate::rendered::LinkTarget;
 use crate::sidebar::{OpenPalette, Sidebar, View};
 use crate::tabs::{Show, Tabs};
 use crate::theme::{BAND_H, CONTROL_H, Color, FONT_SANS, Mode, R_MD, R_SM, S1, S2, S3, S6, T_MD, T_SM, T_XS, TAB_MIN, Theme};
+use crate::toast::{Action, Toast};
 
 pub const TITLE: &str = "Notes";
 pub const DEFAULT_SIZE: (f32, f32) = (1100.0, 720.0);
@@ -47,6 +52,8 @@ pub const NEW_TAB: &str = "New tab";
 pub const PLUS_ICON: Pixels = px(16.0);
 pub const TOGGLE_ICON: Pixels = px(16.0);
 pub const FLOAT_LINE: Pixels = px(1.0);
+pub const NOTE_GONE: &str = "That note no longer exists.";
+pub const CREATE_NOTE: &str = "Create note";
 pub const RESIZER_W: Pixels = px(8.0);
 pub const RESIZER_MARK: Pixels = px(2.0);
 pub const PEEK_EDGE_STRIP: Pixels = S2;
@@ -97,7 +104,7 @@ impl Render for Tip {
     }
 }
 
-fn tip(text: impl Into<SharedString>, theme: &'static Theme) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+pub fn tip(text: impl Into<SharedString>, theme: &'static Theme) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = text.into();
     move |_, cx| cx.new(|_| Tip { text: text.clone(), theme }).into()
 }
@@ -148,6 +155,7 @@ pub struct NotesWindow {
     note_list: Entity<NoteList>,
     note_view: Entity<NoteView>,
     palette: Entity<Palette>,
+    toast: Entity<Toast>,
     dates: Dates,
     tabs: Tabs,
     tab_scroll: ScrollHandle,
@@ -167,6 +175,7 @@ pub struct NotesWindow {
     _saved: Subscription,
     _scope: Subscription,
     _palette: Subscription,
+    _requests: Subscription,
     _trigger: Subscription,
     _quitting: Subscription,
 }
@@ -187,6 +196,11 @@ impl NotesWindow {
         let note_list = cx.new(|cx| NoteList::new(library.clone(), theme, window, cx));
         let note_view = cx.new(|cx| NoteView::new(library.clone(), theme, window, cx));
         let palette = cx.new(|cx| Palette::new(library.clone(), theme, window, cx));
+        let toast = cx.new(|_| Toast::new(theme));
+        let requests = cx.subscribe_in(&note_view, window, |this: &mut Self, _, request: &LiveRequest, window, cx| match request {
+            LiveRequest::Follow(target) => this.follow_link(target.clone(), window, cx),
+            LiveRequest::Notice(message) => this.show_toast(*message, None, cx),
+        });
         let chosen = cx.subscribe_in(&palette, window, |this: &mut Self, _, event: &PaletteEvent, window, cx| this.palette_chose(event, window, cx));
         let trigger = cx.subscribe_in(&sidebar, window, |this: &mut Self, _, _: &OpenPalette, window, cx| this.open_palette(window, cx));
         let view = cx.observe(&sidebar, |this: &mut Self, sidebar, cx| {
@@ -227,6 +241,7 @@ impl NotesWindow {
             note_list,
             note_view,
             palette,
+            toast,
             dates: Dates::system(),
             tabs,
             tab_scroll: ScrollHandle::new(),
@@ -245,6 +260,7 @@ impl NotesWindow {
             _open: open,
             _scope: scope,
             _palette: chosen,
+            _requests: requests,
             _trigger: trigger,
             _saved: saved,
             _quitting: quitting,
@@ -269,6 +285,7 @@ impl NotesWindow {
             self.note_list.update(cx, |list, cx| list.set_theme(theme, cx));
             self.note_view.update(cx, |view, cx| view.set_theme(theme, cx));
             self.palette.update(cx, |palette, cx| palette.set_theme(theme, cx));
+            self.toast.update(cx, |toast, cx| toast.set_theme(theme, cx));
             cx.notify();
         }
     }
@@ -423,6 +440,70 @@ impl NotesWindow {
     pub fn switch_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.note_view.update(cx, |view, cx| view.switch_view(window, cx));
         cx.notify();
+    }
+
+    pub fn toast(&self) -> &Entity<Toast> {
+        &self.toast
+    }
+
+    pub fn show_toast(&mut self, message: impl Into<SharedString>, action: Option<Action>, cx: &mut Context<Self>) {
+        let message = message.into();
+        self.toast.update(cx, |toast, cx| toast.show(message, action, cx));
+    }
+
+    pub fn follow_link(&mut self, target: LinkTarget, window: &mut Window, cx: &mut Context<Self>) {
+        match target {
+            LinkTarget::Wiki(raw) => self.follow_wiki_link(&raw, window, cx),
+            LinkTarget::Href(href) => {
+                let lower = href.to_lowercase();
+                if let Some(rest) = lower.starts_with("note://").then(|| &href["note://".len()..]) {
+                    let id = rest.trim_end_matches('/').to_owned();
+                    if self.library.borrow().store.get(&id).is_none() {
+                        self.show_toast(NOTE_GONE, None, cx);
+                        return;
+                    }
+                    self.scope_list_to(&id, cx);
+                    self.open_note(&id, false, window, cx);
+                } else if is_openable_link(&href) {
+                    cx.open_url(&href);
+                }
+            }
+        }
+    }
+
+    fn follow_wiki_link(&mut self, raw: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(current) = self.note_view.read(cx).note().map(|n| (**n).clone()) else { return };
+        let found = self.library.borrow().store.resolve_wiki_links(&current.id, &[wiki_link_name(raw)]);
+        if let Some(Some(id)) = found.into_iter().next() {
+            self.follow_link(LinkTarget::Href(format!("note://{id}")), window, cx);
+            return;
+        }
+        let message = format!("No note named \"{}\" in this vault.", wiki_link_label(raw));
+        let writable = self.library.borrow().is_writable();
+        let folder = current.vault_id.as_ref().and(current.folder_id.clone()).filter(|_| writable);
+        let (Some(folder), Some(name)) = (folder, new_note_name(raw)) else {
+            self.show_toast(message, None, cx);
+            return;
+        };
+        let this = cx.weak_entity();
+        let action = Action::new(CREATE_NOTE, move |window, cx| {
+            let name = name.clone();
+            let folder = folder.clone();
+            let _ = this.update(cx, |this, cx| this.create_from_link(name, folder, window, cx));
+        });
+        self.show_toast(message, Some(action), cx);
+    }
+
+    fn create_from_link(&mut self, name: String, folder: String, window: &mut Window, cx: &mut Context<Self>) {
+        let created = self.library.borrow_mut().store.create(NoteInput { title: Some(name), folder_id: Some(folder), ..NoteInput::default() });
+        match created {
+            Ok(note) => {
+                self.note_view.update(cx, |view, cx| view.refresh_links(cx));
+                self.note_list.update(cx, |list, cx| list.refresh(cx));
+                self.follow_link(LinkTarget::Href(format!("note://{}", note.id)), window, cx);
+            }
+            Err(err) => self.show_toast(format!("Could not create the note: {}", err.message), None, cx),
+        }
     }
 
     pub fn palette(&self) -> &Entity<Palette> {
@@ -1288,6 +1369,7 @@ impl Render for NotesWindow {
                 root.child(self.floating_sidebar(bounds, captions, window, cx)).child(self.resizer(Pane::Sidebar, point(bounds.right(), bounds.top()), bounds.size.height, cx))
             })
             .child(self.pointer_watch(cx))
+            .child(self.toast.clone())
             .child(self.palette.clone())
     }
 }

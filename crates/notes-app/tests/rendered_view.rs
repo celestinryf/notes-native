@@ -63,7 +63,7 @@ fn bounds(cx: &mut VisualTestContext, selector: &str) -> Bounds<Pixels> {
 
 fn plain(body: &str) -> String {
     let note = RenderedNote::new(body.to_owned(), |names| vec![None; names.len()]);
-    let look = note.look(&LIGHT);
+    let look = note.look(&LIGHT, None, None);
     let mut texts = Vec::new();
     for block in &note.blocks {
         block.walk(&mut |b| {
@@ -183,7 +183,7 @@ fn raw_html_is_drawn_as_its_source_text_where_notes_app_turns_it_into_rich_text_
     let unresolved = HashSet::new();
     let inline = "A <b>bold</b> word";
     let blocks = parse(inline);
-    let look = Look { theme: &LIGHT, note: inline, unresolved: &unresolved, live: None };
+    let look = Look { theme: &LIGHT, note: inline, unresolved: &unresolved, live: None, pictures: None, on_task: None, follow: None };
     let out = drawn(&blocks[0].inlines, &look, HighlightStyle::default());
     assert_eq!(out.text, inline);
     assert_eq!(out.mono, vec![2..5, 9..13], "the tags are in the code font");
@@ -201,7 +201,7 @@ fn outside_a_vault_every_wikilink_is_unresolved_as_in_notes_app(cx: &mut TestApp
     let view = show(cx, &window, "n1");
     let rendered = view.read_with(cx, |v, _| v.rendered().cloned()).expect("the rendered view");
     assert_eq!(rendered.unresolved, HashSet::from(["two".to_owned()]));
-    let look = rendered.look(&LIGHT);
+    let look = rendered.look(&LIGHT, None, None);
     let out = drawn(&rendered.blocks[0].inlines, &look, HighlightStyle::default());
     assert_eq!(out.text, "See Two and again.");
     let link = out.runs.iter().find(|(r, _)| r == &(4..7)).map(|(_, s)| *s).expect("the link run");

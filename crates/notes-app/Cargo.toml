@@ -41,6 +41,7 @@ icu_decimal.workspace = true
 icu_locale_core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+image.workspace = true
 tempfile.workspace = true
 tree-sitter.workspace = true
 global-hotkey.workspace = true
