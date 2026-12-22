@@ -10,8 +10,8 @@ use gpui_kit::base::input::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Edges, Entity, EventEmitter, FontFeatures, FontStyle, FontWeight, Global, HighlightStyle, KeyBinding, Pixels, Render, Role, ShapedLine, SharedString,
-    Subscription, Task, TextRun, TextStyle, UnderlineStyle, Window, actions, div, px, relative, svg,
+    AnyElement, App, Context, Edges, Entity, EventEmitter, FontFeatures, FontStyle, FontWeight, Global, HighlightStyle, KeyBinding, ListState, Pixels, Render, Role, ShapedLine,
+    SharedString, Subscription, Task, TextRun, TextStyle, UnderlineStyle, Window, actions, div, px, relative, svg,
 };
 use icu_decimal::DecimalFormatter;
 use icu_decimal::input::Decimal;
@@ -29,6 +29,7 @@ use crate::highlight::{Syntax, grammar_for, highlighter_factory};
 use crate::library::{OpenLibrary, SharedLibrary};
 use crate::note_list::SCROLL_GUTTER;
 use crate::note_rows::away_mark;
+use crate::rendered::{RenderedNote, rendered_list, rendered_view};
 use crate::spelling::{CHECK_BUDGET, Prose, Spelling, words_for};
 use crate::theme::{CONTROL_H, Color, FONT_DISPLAY, FONT_MONO, FONT_SANS, Mode, S1, S2, S3, S4, S5, S7, T_LG, T_SM, T_XL, T_XS, Theme};
 
@@ -352,6 +353,8 @@ pub struct NoteView {
     source: Entity<EditorState>,
     front: TextDecorationCollection,
     shows_source: bool,
+    rendered: Option<Rc<RenderedNote>>,
+    rendered_list: ListState,
     editable: bool,
     live: Option<(String, String)>,
     save: SaveState,
@@ -427,6 +430,8 @@ impl NoteView {
             source,
             front,
             shows_source: false,
+            rendered: None,
+            rendered_list: rendered_list(),
             editable: false,
             live: None,
             save: SaveState::Saved,
@@ -509,6 +514,18 @@ impl NoteView {
         self.editable
     }
 
+    pub fn rendered(&self) -> Option<&Rc<RenderedNote>> {
+        self.rendered.as_ref()
+    }
+
+    pub fn shows_rendered(&self) -> bool {
+        self.rendered.is_some()
+    }
+
+    fn renders(&self, note: &Note) -> bool {
+        is_markdown_note(note) && !self.library.borrow().is_writable()
+    }
+
     pub fn spelling(&self) -> Option<Prose> {
         self.spelling
     }
@@ -559,11 +576,24 @@ impl NoteView {
         self.dirty = false;
         self.save = SaveState::Saved;
         self.live = None;
-        self.shows_source = note.as_deref().is_some_and(uses_source);
+        let renders = note.as_deref().is_some_and(|n| self.renders(n));
+        self.shows_source = !renders && note.as_deref().is_some_and(uses_source);
         self.editable = self.shows_source && note.as_deref().is_some_and(|n| self.can_edit(n));
         let pending = note.as_ref().and_then(|n| self.pending.get(&n.id).cloned());
         let text = pending.clone().unwrap_or_else(|| note.as_ref().map_or_else(String::new, |n| n.body.clone()));
-        if self.shows_source {
+        self.rendered = None;
+        if renders {
+            let id = note.as_ref().map(|n| n.id.clone()).unwrap_or_default();
+            let library = self.library.clone();
+            let rendered = RenderedNote::new(text.clone(), |names| library.borrow().store.resolve_wiki_links(&id, names));
+            self.rendered_list.reset(rendered.blocks.len());
+            self.rendered = Some(Rc::new(rendered));
+            self.body.update(cx, |body, cx| body.set_value(String::new(), window, cx));
+            self.source.update(cx, |source, cx| {
+                source.set_readonly(true, cx);
+                source.set_value(String::new(), window, cx);
+            });
+        } else if self.shows_source {
             let grammar = note.as_deref().and_then(|n| if is_code_file(n) { grammar_for(n.file_path.as_deref()) } else { grammar_for(None) });
             let editable = self.editable;
             self.source.update(cx, |source, cx| {
@@ -750,7 +780,10 @@ impl NoteView {
     }
 
     pub fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
-        if self.shows_source {
+        if self.rendered.is_some() {
+            self.rendered_list.scroll_to_end();
+            cx.notify();
+        } else if self.shows_source {
             self.source.update(cx, |source, cx| source.set_scroll_y_f64(f64::from(f32::MIN), cx));
         } else {
             self.body.update(cx, |body, cx| body.set_scroll_y_f64(f64::from(f32::MIN), cx));
@@ -921,6 +954,9 @@ impl NoteView {
 
     fn body_element(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
+        if let Some(rendered) = self.rendered.clone() {
+            return rendered_view(rendered, self.rendered_list.clone(), t);
+        }
         if self.shows_source {
             return div()
                 .key_context(SOURCE_CONTEXT)
