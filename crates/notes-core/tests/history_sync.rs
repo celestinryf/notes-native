@@ -1,0 +1,538 @@
+#[path = "support/faulty_disk.rs"]
+mod faulty_disk;
+
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+
+use faulty_disk::{Faults, FaultyDisk};
+use notes_core::git::Git;
+use notes_core::history::{
+    CommitResult, History, HistoryOptions, Hooks, KeptOut, Pulled, StageEntry, SyncResult, TreeChange, conflict_name, parse_diff_tree, parse_merge_tree, stamp_of,
+};
+use notes_core::version_timing::uniform_timing;
+use proptest::prelude::*;
+
+const T0: i64 = 1_700_000_000_000;
+
+fn tmp() -> tempfile::TempDir {
+    tempfile::tempdir().expect("a temp dir")
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").args(args).current_dir(dir).output().expect("git runs");
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn git_fails(dir: &Path, args: &[&str]) -> bool {
+    !Command::new("git").args(args).current_dir(dir).output().expect("git runs").status.success()
+}
+
+fn bare() -> tempfile::TempDir {
+    let dir = tmp();
+    git(dir.path(), &["init", "-q", "--bare", "-b", "main"]);
+    dir
+}
+
+fn write(path: &Path, text: &str) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("mkdir");
+    }
+    fs::write(path, text).expect("write a file");
+}
+
+fn read(path: &Path) -> String {
+    fs::read_to_string(path).expect("read a file")
+}
+
+fn files_in(dir: &Path) -> Vec<String> {
+    let mut out: Vec<String> = walk(dir, dir);
+    out.sort();
+    out
+}
+
+fn walk(root: &Path, dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .expect("read dir")
+        .flat_map(|e| {
+            let path = e.expect("entry").path();
+            if path.is_dir() { walk(root, &path) } else { vec![path.strip_prefix(root).expect("inside").to_string_lossy().replace('\\', "/")] }
+        })
+        .collect()
+}
+
+struct Computer {
+    _data: tempfile::TempDir,
+    tree: tempfile::TempDir,
+    history: History,
+    pulled: Arc<Mutex<Vec<Pulled>>>,
+}
+
+impl Computer {
+    fn with_disk(remote: &Path, disk: Option<Arc<FaultyDisk>>, kept: Vec<String>) -> Self {
+        let data = tmp();
+        let tree = tmp();
+        let tree_path = tree.path().to_path_buf();
+        let pulled = Arc::new(Mutex::new(Vec::new()));
+        let record = Arc::clone(&pulled);
+        let kept_root = tree.path().to_path_buf();
+        let hooks = Hooks {
+            work_tree: Box::new(move || Some(tree_path.clone())),
+            kept_out: Box::new(move || kept.iter().map(|rel| KeptOut { id: rel.clone(), file_path: Some(kept_root.join(rel)) }).collect()),
+            on_pulled: Box::new(move |p| {
+                record.lock().expect("pulled").push(p.clone());
+                Ok(())
+            }),
+            ..Hooks::default()
+        };
+        let mut options = HistoryOptions { timing: uniform_timing(10), git: Git::find(), hooks, ..HistoryOptions::default() };
+        if let Some(disk) = disk {
+            options.disk = disk;
+        }
+        let mut history = History::new(data.path(), options);
+        history.configure(true, &remote.to_string_lossy());
+        Self { _data: data, tree, history, pulled }
+    }
+
+    fn new(remote: &Path) -> Self {
+        Self::with_disk(remote, None, Vec::new())
+    }
+
+    fn at(&self, rel: &str) -> PathBuf {
+        self.tree.path().join(rel)
+    }
+
+    fn put(&self, rel: &str, text: &str) {
+        write(&self.at(rel), text);
+    }
+
+    fn text(&self, rel: &str) -> String {
+        read(&self.at(rel))
+    }
+
+    fn files(&self) -> Vec<String> {
+        files_in(self.tree.path())
+    }
+
+    fn sync(&mut self, now: i64) -> SyncResult {
+        self.history.sync(now)
+    }
+}
+
+fn copy_name(rel: &str, now: i64, n: u32) -> String {
+    let count = if n > 1 { format!(" {n}") } else { String::new() };
+    let (stem, ext) = rel.rsplit_once('.').map_or((rel.to_owned(), String::new()), |(s, e)| (s.to_owned(), format!(".{e}")));
+    format!("{stem} (conflict {}{count}){ext}", stamp_of(now))
+}
+
+#[test]
+fn an_edit_synced_on_one_computer_reaches_the_other() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    a.put("Plan.md", "from A\n");
+    assert_eq!(a.sync(T0), SyncResult::Done);
+    assert_eq!(git(remote.path(), &["rev-list", "--count", "main"]), "1");
+    assert_eq!(b.sync(T0 + 1000), SyncResult::Done);
+    assert_eq!(b.text("Plan.md"), "from A\n");
+    assert_eq!(b.pulled.lock().expect("pulled").last().map(|p| p.changed.clone()), Some(vec!["Plan.md".to_owned()]));
+    assert_eq!(b.history.status().commits, 1);
+}
+
+#[test]
+fn edits_to_different_notes_on_both_computers_both_survive_on_both() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    a.put("Shared.md", "start\n");
+    a.sync(T0);
+    b.sync(T0);
+    a.put("A.md", "only on A\n");
+    b.put("B.md", "only on B\n");
+    assert_eq!(a.sync(T0 + 1000), SyncResult::Done);
+    assert_eq!(b.sync(T0 + 2000), SyncResult::Done);
+    assert!(b.pulled.lock().expect("pulled").last().is_some_and(|p| p.merged && p.changed == ["A.md"]));
+    assert_eq!(a.sync(T0 + 3000), SyncResult::Done);
+    for c in [&a, &b] {
+        assert_eq!(c.files(), ["A.md", "B.md", "Shared.md"]);
+        assert_eq!(c.text("A.md"), "only on A\n");
+        assert_eq!(c.text("B.md"), "only on B\n");
+    }
+    assert!(git(a.history.dir(), &["log", "-1", "--format=%s"]).starts_with("sync "));
+}
+
+#[test]
+fn the_same_note_edited_on_both_keeps_one_text_and_makes_the_other_a_conflict_copy_numbered_within_a_minute() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    a.put("Note.md", "start\n");
+    a.sync(T0);
+    b.sync(T0);
+    a.put("Note.md", "A's words\n");
+    b.put("Note.md", "B's words\n");
+    a.sync(T0 + 1000);
+    assert_eq!(b.sync(T0 + 2000), SyncResult::Done);
+    let first = copy_name("Note.md", T0 + 2000, 1);
+    assert_eq!(b.text("Note.md"), "B's words\n", "this computer keeps its own text");
+    assert_eq!(b.text(&first), "A's words\n", "the other computer's text is a copy");
+    assert!(b.files().iter().all(|f| !f.contains(".tmp")));
+    assert!(!b.text("Note.md").contains("<<<<<<<"));
+    a.sync(T0 + 3000);
+    assert_eq!(a.text("Note.md"), "B's words\n");
+    assert_eq!(a.text(&first), "A's words\n");
+
+    a.put("Note.md", "A again\n");
+    b.put("Note.md", "B again\n");
+    a.sync(T0 + 4000);
+    assert_eq!(b.sync(T0 + 5000), SyncResult::Done);
+    assert_eq!(stamp_of(T0 + 5000), stamp_of(T0 + 2000), "both conflicts fall in the same minute");
+    let second = copy_name("Note.md", T0 + 5000, 2);
+    assert_eq!(b.text(&second), "A again\n");
+    assert_eq!(b.text(&first), "A's words\n");
+    assert_eq!(b.text("Note.md"), "B again\n");
+}
+
+#[test]
+fn two_computers_that_saved_versions_before_ever_syncing_merge_their_notes() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    a.history.state.remote.clear();
+    b.history.state.remote.clear();
+    a.put("From A.md", "a\n");
+    b.put("From B.md", "b\n");
+    assert_eq!(a.history.commit(T0, None), CommitResult::Committed);
+    assert_eq!(b.history.commit(T0, None), CommitResult::Committed);
+    a.history.state.remote = remote.path().to_string_lossy().into_owned();
+    b.history.state.remote = remote.path().to_string_lossy().into_owned();
+    assert_eq!(a.sync(T0 + 1000), SyncResult::Done);
+    assert_eq!(b.sync(T0 + 2000), SyncResult::Done, "{:?}", b.history.status().last_error);
+    assert_eq!(b.files(), ["From A.md", "From B.md"]);
+    assert_eq!(a.sync(T0 + 3000), SyncResult::Done);
+    assert_eq!(a.files(), ["From A.md", "From B.md"]);
+}
+
+#[test]
+fn a_note_deleted_on_one_computer_and_edited_on_the_other_keeps_the_edit() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    a.put("Doomed.md", "start\n");
+    a.sync(T0);
+    b.sync(T0);
+    fs::remove_file(a.at("Doomed.md")).expect("remove");
+    b.put("Doomed.md", "kept by an edit\n");
+    a.sync(T0 + 1000);
+    assert_eq!(b.sync(T0 + 2000), SyncResult::Done);
+    assert_eq!(b.text("Doomed.md"), "kept by an edit\n");
+    assert_eq!(b.files(), ["Doomed.md"]);
+    a.sync(T0 + 3000);
+    assert_eq!(a.text("Doomed.md"), "kept by an edit\n");
+}
+
+#[test]
+fn a_note_deleted_on_one_computer_leaves_the_other_when_it_was_untouched_there() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    let discarded = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&discarded);
+    b.history.hooks.discard_file = Some(Box::new(move |file: &Path| {
+        seen.lock().expect("discarded").push(file.to_path_buf());
+        fs::remove_file(file)
+    }));
+    a.put("Old.md", "old\n");
+    a.put("Keep.md", "keep\n");
+    a.sync(T0);
+    b.sync(T0);
+    fs::remove_file(a.at("Old.md")).expect("remove");
+    a.sync(T0 + 1000);
+    b.sync(T0 + 2000);
+    assert_eq!(b.files(), ["Keep.md"]);
+    assert_eq!(*discarded.lock().expect("discarded"), [b.at("Old.md")]);
+}
+
+#[test]
+fn renames_on_one_computer_reach_the_other_including_a_case_only_rename() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    a.put("folder/First.md", "first\n");
+    a.put("case.md", "case\n");
+    a.sync(T0);
+    b.sync(T0);
+    fs::rename(a.at("folder/First.md"), a.at("Moved.md")).expect("rename");
+    fs::rename(a.at("case.md"), a.at("Case.md")).expect("rename");
+    assert_eq!(a.sync(T0 + 1000), SyncResult::Done);
+    assert_eq!(b.sync(T0 + 2000), SyncResult::Done);
+    assert_eq!(b.files(), ["Case.md", "Moved.md"]);
+    assert_eq!(b.text("Moved.md"), "first\n");
+    assert_eq!(b.text("Case.md"), "case\n");
+}
+
+#[test]
+fn a_note_kept_out_of_history_never_reaches_the_remote() {
+    let remote = bare();
+    let mut a = Computer::with_disk(remote.path(), None, vec!["Diary.md".to_owned()]);
+    a.put("Diary.md", "private words\n");
+    a.put("Open.md", "public\n");
+    assert_eq!(a.sync(T0), SyncResult::Done);
+    a.put("Diary.md", "more private words\n");
+    a.put("Open.md", "public, edited\n");
+    assert_eq!(a.sync(T0 + 1000), SyncResult::Done);
+    let commits = git(remote.path(), &["rev-list", "--all"]);
+    for commit in commits.lines() {
+        let names = git(remote.path(), &["ls-tree", "-r", "--name-only", commit]);
+        assert!(!names.contains("Diary"), "{names}");
+    }
+    let mut b = Computer::new(remote.path());
+    b.sync(T0 + 2000);
+    assert_eq!(b.files(), ["Open.md"]);
+}
+
+#[test]
+fn a_pulled_note_whose_write_fails_halfway_is_never_left_cut_short() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let long = "a line that makes the note long enough to cut in half\n".repeat(200);
+    a.put("Long.md", &long);
+    a.put("Other.md", "other\n");
+    a.sync(T0);
+    let faults = Arc::new(Faults::default());
+    let mut b = Computer::with_disk(remote.path(), Some(Arc::new(FaultyDisk(Arc::clone(&faults)))), Vec::new());
+    faults.partial_file_writes.store(true, Ordering::SeqCst);
+    let failed = b.sync(T0 + 1000);
+    assert!(matches!(&failed, SyncResult::Failed(e) if e.contains("locked")), "{failed:?}");
+    assert!(b.history.status().last_error.as_deref().is_some_and(|e| e.starts_with("sync failed: ")));
+    for file in b.files() {
+        assert!(!file.contains(".tmp"), "no temporary file is left: {file}");
+        let text = b.text(&file);
+        assert!(text == long || text == "other\n", "{file} is whole");
+    }
+    assert!(git_fails(b.history.dir(), &["rev-parse", "--verify", "-q", "HEAD"]), "the repository did not move");
+    assert_eq!(b.sync(T0 + 2000), SyncResult::Done);
+    assert_eq!(b.text("Long.md"), long);
+    assert_eq!(b.text("Other.md"), "other\n");
+}
+
+fn refusing_server() -> (u16, std::thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let handle = std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut seen = Vec::new();
+            let mut buf = [0_u8; 4096];
+            while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => seen.extend_from_slice(&buf[..n]),
+                }
+            }
+            let _ = stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"GitHub\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    (port, handle)
+}
+
+fn closed_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.local_addr().expect("addr").port()
+}
+
+type RemoteEnv = Box<dyn Fn(&str) -> Vec<(String, String)> + Send>;
+
+fn point_github_at(port: u16) -> RemoteEnv {
+    Box::new(move |_| {
+        [
+            ("GIT_CONFIG_COUNT", "2".to_owned()),
+            ("GIT_CONFIG_KEY_0", format!("url.http://127.0.0.1:{port}/.insteadOf")),
+            ("GIT_CONFIG_VALUE_0", "https://github.com/".to_owned()),
+            ("GIT_CONFIG_KEY_1", "credential.helper".to_owned()),
+            ("GIT_CONFIG_VALUE_1", String::new()),
+            ("GIT_TERMINAL_PROMPT", "0".to_owned()),
+            ("GCM_INTERACTIVE", "never".to_owned()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect()
+    })
+}
+
+#[test]
+fn pushes_to_a_remote_after_committing_and_reports_push_failures() {
+    let dir = tmp();
+    let remote = bare();
+    write(&dir.path().join("notes.json"), r#"{"v":1}"#);
+    let mut h = History::new(dir.path(), HistoryOptions { timing: uniform_timing(10), ..HistoryOptions::default() });
+    h.configure(true, &remote.path().to_string_lossy());
+    assert_eq!(git(h.dir(), &["remote", "get-url", "origin"]), remote.path().to_string_lossy());
+    assert_eq!(h.commit(T0, None), CommitResult::Committed);
+    assert!(h.status().last_push_at.is_some(), "pushed after commit");
+    assert_eq!(git(remote.path(), &["rev-list", "--count", "main"]), "1");
+
+    h.configure(true, &remote.path().join("does-not-exist").to_string_lossy());
+    write(&dir.path().join("notes.json"), r#"{"v":2}"#);
+    h.commit(T0, None);
+    assert!(h.status().last_error.as_deref().is_some_and(|e| e.contains("push failed")), "{:?}", h.status().last_error);
+
+    h.configure(true, "");
+    assert!(git_fails(h.dir(), &["remote", "get-url", "origin"]), "remote removed when cleared");
+}
+
+#[test]
+fn a_push_or_sync_that_github_refuses_for_the_sign_in_asks_for_the_sign_in_to_be_checked_once_per_attempt() {
+    let (port, _server) = refusing_server();
+    let dir = tmp();
+    let tree = tmp();
+    write(&tree.path().join("Groceries.md"), "Lemons\n");
+    let checked = Arc::new(Mutex::new(Vec::new()));
+    let record = Arc::clone(&checked);
+    let tree_path = tree.path().to_path_buf();
+    let remote = "https://github.com/me/notes.git";
+    let hooks = Hooks {
+        work_tree: Box::new(move || Some(tree_path.clone())),
+        remote_env: point_github_at(port),
+        on_auth_failed: Box::new(move |url| {
+            record.lock().expect("checked").push(url.to_owned());
+            Ok(true)
+        }),
+        ..Hooks::default()
+    };
+    let mut h = History::new(dir.path(), HistoryOptions { timing: uniform_timing(10), hooks, ..HistoryOptions::default() });
+    h.configure(true, remote);
+    h.commit_with(T0, None, false);
+    let error = h.status().last_error.unwrap_or_default();
+    assert!(error.starts_with("push failed: ") && error.contains("could not read Username"), "{error}");
+    assert_eq!(*checked.lock().expect("checked"), [remote]);
+    assert!(!h.sync(T0).ok());
+    assert!(h.status().last_error.unwrap_or_default().starts_with("sync failed: "));
+    assert_eq!(*checked.lock().expect("checked"), [remote, remote]);
+}
+
+#[test]
+fn a_push_that_fails_for_any_other_reason_does_not_check_the_sign_in_and_a_failing_check_never_breaks_the_sync() {
+    let port = closed_port();
+    let checks = Arc::new(Mutex::new(0));
+    let failing_check = |checks: &Arc<Mutex<u32>>| {
+        let checks = Arc::clone(checks);
+        Box::new(move |_: &str| {
+            *checks.lock().expect("checks") += 1;
+            Err("the check itself failed".to_owned())
+        }) as Box<dyn FnMut(&str) -> Result<bool, String> + Send>
+    };
+    let dir = tmp();
+    write(&dir.path().join("notes.json"), r#"{"v":1}"#);
+    let hooks = Hooks { remote_env: point_github_at(port), on_auth_failed: failing_check(&checks), ..Hooks::default() };
+    let mut h = History::new(dir.path(), HistoryOptions { timing: uniform_timing(10), hooks, ..HistoryOptions::default() });
+    h.configure(true, "https://github.com/me/notes.git");
+    h.commit_with(T0, None, false);
+    assert!(h.status().last_error.unwrap_or_default().starts_with("push failed: "));
+    assert_eq!(*checks.lock().expect("checks"), 0, "an unreachable remote is not a refused sign-in");
+
+    let (port, _server) = refusing_server();
+    let other = tmp();
+    write(&other.path().join("notes.json"), r#"{"v":2}"#);
+    let hooks = Hooks { remote_env: point_github_at(port), on_auth_failed: failing_check(&checks), ..Hooks::default() };
+    let mut refusing = History::new(other.path(), HistoryOptions { timing: uniform_timing(10), hooks, ..HistoryOptions::default() });
+    refusing.configure(true, "https://github.com/me/notes.git");
+    assert_eq!(refusing.commit_with(T0, None, false), CommitResult::Committed, "the version is still saved on this PC");
+    assert_eq!(*checks.lock().expect("checks"), 1);
+    let error = refusing.status().last_error.unwrap_or_default();
+    assert!(error.starts_with("push failed: ") && error.contains("could not read Username"), "{error}");
+}
+
+#[test]
+fn a_remote_that_looks_like_an_option_is_refused() {
+    let dir = tmp();
+    let mut h = History::new(dir.path(), HistoryOptions { timing: uniform_timing(10), ..HistoryOptions::default() });
+    let status = h.configure(true, "--upload-pack=touch /tmp/x");
+    assert_eq!(status.remote, "");
+    assert_eq!(status.last_error.as_deref(), Some("That does not look like a repository URL."));
+    assert!(git_fails(h.dir(), &["remote", "get-url", "origin"]));
+}
+
+#[test]
+fn conflict_names_count_up_inside_the_brackets_and_keep_the_folder_and_extension() {
+    let none = &mut |_: &str| false;
+    assert_eq!(conflict_name("Note.md", "2026-12-22 09-05", none), "Note (conflict 2026-12-22 09-05).md");
+    assert_eq!(conflict_name("a/b/Note.md", "S", none), "a/b/Note (conflict S).md");
+    assert_eq!(conflict_name(".hidden", "S", none), ".hidden (conflict S)");
+    assert_eq!(conflict_name("archive.tar.gz", "S", none), "archive.tar (conflict S).gz");
+    assert_eq!(conflict_name("dir.d/README", "S", none), "dir.d/README (conflict S)");
+    let mut taken = |c: &str| c == "Note (conflict S).md" || c == "Note (conflict S 2).md";
+    assert_eq!(conflict_name("Note.md", "S", &mut taken), "Note (conflict S 3).md");
+}
+
+#[test]
+fn stamp_of_is_local_minutes_with_dashes() {
+    let stamp = stamp_of(T0);
+    assert!(regex_like_stamp(&stamp), "{stamp}");
+    assert_eq!(stamp_of(T0 + 59_000 - (T0 % 60_000)), stamp_of(T0 - (T0 % 60_000)));
+    let zone = jiff::tz::TimeZone::system();
+    let local = jiff::Timestamp::from_millisecond(T0).expect("a time").to_zoned_datetime(zone);
+    assert_eq!(stamp, format!("{:04}-{:02}-{:02} {:02}-{:02}", local.year(), local.month(), local.day(), local.hour(), local.minute()));
+}
+
+fn regex_like_stamp(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 16
+        && b.iter().enumerate().all(|(i, c)| match i {
+            4 | 7 | 13 => *c == b'-',
+            10 => *c == b' ',
+            _ => c.is_ascii_digit(),
+        })
+}
+
+#[test]
+fn merge_tree_and_diff_tree_output_parse_like_notes_app() {
+    let out = ["abc123", "100644 1111 2\tNote.md", "100644 2222 3\tNote.md", "", "Auto-merging Note.md", ""].join("\0");
+    let (tree, entries) = parse_merge_tree(&out);
+    assert_eq!(tree, "abc123");
+    assert_eq!(
+        entries,
+        [
+            StageEntry { mode: "100644".to_owned(), oid: "1111".to_owned(), stage: 2, path: "Note.md".to_owned() },
+            StageEntry { mode: "100644".to_owned(), oid: "2222".to_owned(), stage: 3, path: "Note.md".to_owned() },
+        ]
+    );
+    let diff = ":100644 100644 aaaa bbbb M\0a.md\0:000000 100644 0000 cccc A\0b c.md\0:100644 000000 dddd 0000 D\0gone.md\0";
+    assert_eq!(
+        parse_diff_tree(diff),
+        [
+            TreeChange { path: "a.md".to_owned(), old_oid: Some("aaaa".to_owned()), new_oid: Some("bbbb".to_owned()), mode: "100644".to_owned() },
+            TreeChange { path: "b c.md".to_owned(), old_oid: None, new_oid: Some("cccc".to_owned()), mode: "100644".to_owned() },
+            TreeChange { path: "gone.md".to_owned(), old_oid: Some("dddd".to_owned()), new_oid: None, mode: "100644".to_owned() },
+        ]
+    );
+}
+
+proptest! {
+    #[test]
+    fn a_conflict_name_is_never_taken_and_keeps_the_extension(
+        dir in prop::sample::select(vec!["", "a/", "a b/c/"]),
+        stem in "[A-Za-z ]{1,8}",
+        ext in prop::sample::select(vec!["", ".md", ".txt", ".tar.gz"]),
+        taken_count in 0usize..6,
+    ) {
+        let rel = format!("{dir}{stem}{ext}");
+        let stamp = "2026-12-22 09-05";
+        let taken: Vec<String> = (1..=taken_count).map(|n| {
+            let mut none = |_: &str| false;
+            let first = conflict_name(&rel, stamp, &mut none);
+            if n == 1 { first } else { first.replacen(&format!("{stamp})"), &format!("{stamp} {n})"), 1) }
+        }).collect();
+        let name = conflict_name(&rel, stamp, &mut |c| taken.iter().any(|t| t == c));
+        prop_assert!(!taken.contains(&name));
+        let last_ext = ext.rfind('.').map_or("", |i| &ext[i..]);
+        let ending = format!("){last_ext}");
+        prop_assert!(name.ends_with(&ending));
+        prop_assert!(name.starts_with(dir));
+    }
+}
