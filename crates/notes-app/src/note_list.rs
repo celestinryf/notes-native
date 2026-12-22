@@ -1,16 +1,21 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::time::Duration;
 
 use gpui_kit::base::Select;
 use gpui_kit::base::actions::{SelectDown, SelectUp};
+use gpui_kit::base::input::{Input, InputEditorStyle, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, Bounds, ClickEvent, Context, Div, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, ListAlignment, ListState, MouseDownEvent, Pixels, Render, Role,
-    ScrollStrategy, SharedString, TestSupportExt as _, UniformListScrollHandle, Window, anchored, canvas, deferred, div, list, px, relative, svg, uniform_list,
+    Anchor, AnyElement, Bounds, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, HighlightStyle, KeyDownEvent, ListAlignment, ListState, MouseButton,
+    MouseDownEvent, Pixels, Render, Role, ScrollStrategy, SharedString, StyledText, Subscription, Task, TestSupportExt as _, UniformListScrollHandle, Window, anchored, canvas,
+    deferred, div, list, px, relative, svg, uniform_list,
 };
 use notes_core::dates::Dates;
 use notes_core::files::{FileKind, FileRef, ext_of, is_plain_text_file, is_table_file, is_web_link_file};
+use notes_core::js;
 use notes_core::menu_commands::shortcut_text;
+use notes_core::search::tokenize;
 use notes_core::sorting::SortKey;
 use notes_core::store::{FolderNode, ListOpts, ListRow, OutlineRow, TreeOutline};
 
@@ -46,6 +51,76 @@ pub const EMPTY_TITLE_GAP: Pixels = px(6.0);
 pub const CARD_OVERDRAW: Pixels = px(100.0);
 pub const PREFETCH: usize = 60;
 pub const SCROLL_GUTTER: Pixels = px(10.0);
+pub const SEARCH_PAUSE: Duration = Duration::from_millis(120);
+pub const FILTER_PLACEHOLDER: &str = "Filter this list";
+pub const FILTER_TITLE: &str = "Filter this list (Ctrl+Shift+F)";
+pub const FILTER_ICON: Pixels = px(16.0);
+pub const FILTER_ICON_LEFT: Pixels = px(10.0);
+pub const FILTER_TEXT_LEFT: Pixels = px(32.0);
+pub const FILTER_PAD_RIGHT: Pixels = px(10.0);
+pub const FILTER_LINE: Pixels = px(1.0);
+pub const FOCUS_HALO: Pixels = px(3.0);
+pub const FOCUS_HALO_SHARE: f32 = 0.22;
+pub const MARK_SHARE: f32 = 0.35;
+pub const ACTIVE_MARK_SHARE: f32 = 0.55;
+pub const RESULTS_TITLE: &str = "Results";
+pub const NO_MATCHES: &str = "No matches";
+
+pub fn no_matches_text(query: &str) -> String {
+    format!("Nothing in this list has \"{query}\".")
+}
+
+fn canonical(unit: u16) -> u16 {
+    let Some(c) = char::from_u32(u32::from(unit)) else { return unit };
+    let mut upper = c.to_uppercase();
+    match (upper.next(), upper.next()) {
+        (Some(u), None) => match u16::try_from(u32::from(u)) {
+            Ok(u) if unit < 128 || u >= 128 => u,
+            _ => unit,
+        },
+        _ => unit,
+    }
+}
+
+pub fn mark_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
+    let tokens: Vec<Vec<u16>> = tokenize(query).iter().map(|t| js::units(t).into_iter().map(canonical).collect()).collect();
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+    let units = js::units(text);
+    let folded: Vec<u16> = units.iter().copied().map(canonical).collect();
+    let mut bytes = Vec::with_capacity(units.len() + 1);
+    let mut at = 0;
+    for c in text.chars() {
+        bytes.push(at);
+        if c.len_utf16() == 2 {
+            bytes.push(at);
+        }
+        at += c.len_utf8();
+    }
+    bytes.push(at);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < folded.len() {
+        match tokens.iter().find(|t| folded[i..].starts_with(t)) {
+            Some(t) => {
+                out.push(bytes[i]..bytes[i + t.len()]);
+                i += t.len();
+            }
+            None => i += 1,
+        }
+    }
+    out
+}
+
+pub fn shows_excerpt(row: &ListRow, query: Option<&str>) -> bool {
+    let Some(query) = query.filter(|q| !q.is_empty()) else { return false };
+    if row.outline.locked && !row.outline.unlocked {
+        return false;
+    }
+    let title = row.outline.title.to_lowercase();
+    !tokenize(query).iter().any(|t| title.contains(t.as_str()))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListMode {
@@ -101,11 +176,12 @@ pub fn empty_text(view: &View, os: Os) -> (&'static str, String) {
     }
 }
 
-pub fn list_opts(view: &View, sort: SortKey) -> ListOpts {
-    let mut opts = ListOpts { sort: Some(sort), ..ListOpts::default() };
+pub fn list_opts(view: &View, sort: SortKey, query: Option<&str>) -> ListOpts {
+    let mut opts = ListOpts { sort: Some(sort), query: query.map(str::to_owned), ..ListOpts::default() };
     match view {
-        View::All => {}
         View::Trash => opts.trashed = true,
+        _ if query.is_some() => {}
+        View::All => {}
         View::Pinned => opts.pinned = true,
         View::Reminders => opts.reminders = true,
         View::Tag(tag) => opts.tag = Some(tag.clone()),
@@ -133,7 +209,11 @@ pub fn file_badge(row: &OutlineRow) -> Option<String> {
 pub struct OpenNote {
     pub id: String,
     pub new_tab: bool,
+    pub focus: bool,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScopeToNote;
 
 struct SortMenu {
     open: bool,
@@ -167,17 +247,30 @@ pub struct NoteList {
     tree_scroll: UniformListScrollHandle,
     card_list: ListState,
     sort_menu: SortMenu,
+    filter: Entity<InputState>,
+    query: Option<String>,
+    candidates: Option<HashSet<String>>,
+    search_timer: Option<Task<()>>,
+    asking: Option<Task<()>>,
+    _filter: Subscription,
 }
 
 impl EventEmitter<OpenNote> for NoteList {}
+impl EventEmitter<ScopeToNote> for NoteList {}
 
 impl NoteList {
-    pub fn new(library: SharedLibrary, theme: &'static Theme, cx: &mut Context<Self>) -> Self {
+    pub fn new(library: SharedLibrary, theme: &'static Theme, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (sort, mode, open) = {
             let shared = library.borrow();
             let settings = shared.store.settings();
             (SortKey::from_name(&settings.sort), ListMode::from_setting(&settings.list_mode), settings.tree_expanded.iter().cloned().collect())
         };
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(FILTER_PLACEHOLDER));
+        let filter_events = cx.subscribe(&filter, |this: &mut Self, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.query_changed(cx);
+            }
+        });
         let mut list = Self {
             library,
             theme,
@@ -202,7 +295,14 @@ impl NoteList {
             tree_scroll: UniformListScrollHandle::new(),
             card_list: ListState::new(0, ListAlignment::Top, CARD_OVERDRAW),
             sort_menu: SortMenu { open: false, cursor: 0, trigger: cx.focus_handle(), menu: cx.focus_handle(), trigger_bounds: None },
+            filter,
+            query: None,
+            candidates: None,
+            search_timer: None,
+            asking: None,
+            _filter: filter_events,
         };
+        list.style_filter(cx);
         list.rebuild();
         list
     }
@@ -210,8 +310,184 @@ impl NoteList {
     pub fn set_theme(&mut self, theme: &'static Theme, cx: &mut Context<Self>) {
         if self.theme != theme {
             self.theme = theme;
+            self.style_filter(cx);
             cx.notify();
         }
+    }
+
+    fn style_filter(&self, cx: &mut Context<Self>) {
+        let t = self.theme;
+        let style = InputEditorStyle {
+            foreground: t.fg.into(),
+            muted_foreground: t.fg_3.into(),
+            background: t.well.into(),
+            border: t.line_2.into(),
+            selection: crate::editor::selection_color(t).into(),
+            caret: t.fg.into(),
+            ..InputEditorStyle::default()
+        };
+        self.filter.update(cx, |filter, cx| {
+            filter.set_editor_style(style);
+            cx.notify();
+        });
+    }
+
+    pub fn filter(&self) -> &Entity<InputState> {
+        &self.filter
+    }
+
+    pub fn query(&self) -> Option<&str> {
+        self.query.as_deref()
+    }
+
+    pub fn candidates(&self) -> Option<&HashSet<String>> {
+        self.candidates.as_ref()
+    }
+
+    fn query_changed(&mut self, cx: &mut Context<Self>) {
+        self.search_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SEARCH_PAUSE).await;
+            let _ = this.update(cx, |this, cx| this.apply_query(cx));
+        }));
+    }
+
+    pub fn apply_query(&mut self, cx: &mut Context<Self>) {
+        self.search_timer = None;
+        let value = self.filter.read(cx).value().trim().to_owned();
+        let next = (!value.is_empty()).then_some(value);
+        if next == self.query {
+            return;
+        }
+        let had = self.query.is_some();
+        self.query = next;
+        self.hovered = None;
+        self.candidates = None;
+        self.ask(cx);
+        if had && self.query.is_none() {
+            cx.emit(ScopeToNote);
+        }
+        cx.notify();
+    }
+
+    fn ask(&mut self, cx: &mut Context<Self>) {
+        self.asking = None;
+        let answer = self.query.clone().and_then(|q| self.library.borrow_mut().candidates(&q));
+        match answer {
+            None => self.rebuild(),
+            Some(answer) => {
+                let asked = self.query.clone();
+                self.asking = Some(cx.spawn(async move |this, cx| {
+                    let found = cx.background_executor().spawn(async move { answer.wait() }).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.query == asked {
+                            this.asking = None;
+                            this.candidates = found;
+                            this.rebuild();
+                            cx.notify();
+                        }
+                    });
+                }));
+            }
+        }
+    }
+
+    pub fn is_asking(&self) -> bool {
+        self.asking.is_some()
+    }
+
+    pub fn search_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter.update(cx, |filter, cx| {
+            filter.focus(window, cx);
+            filter.select_all(window, cx);
+        });
+    }
+
+    pub fn clear_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter.update(cx, |filter, cx| filter.set_value("", window, cx));
+        self.apply_query(cx);
+    }
+
+    fn filter_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let mods = &event.keystroke.modifiers;
+        if mods.control || mods.platform || mods.alt {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "escape" if !self.filter.read(cx).value().is_empty() => self.clear_query(window, cx),
+            "enter" | "down" => {
+                let Some(first) = self.first_id() else { return };
+                cx.emit(OpenNote { id: first, new_tab: false, focus: true });
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn first_id(&self) -> Option<String> {
+        if self.tree_mode() { self.library.borrow().store.page(&self.opts(), None, &[], 0).ids.into_iter().next() } else { self.card_ids.first().cloned() }
+    }
+
+    pub fn filter_field(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let focused = gpui_kit::Focusable::focus_handle(self.filter.read(cx), cx).is_focused(window);
+        let has_text = !self.filter.read(cx).value().is_empty();
+        let halo = crate::theme::Color { a: t.focus.a * FOCUS_HALO_SHARE, ..t.focus };
+        div()
+            .id("list-filter")
+            .debug_selector(|| "list-filter".into())
+            .role(Role::Search)
+            .aria_label(key_text(FILTER_TITLE, Os::CURRENT))
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h(crate::window::band_control_h())
+            .flex()
+            .flex_row()
+            .items_center()
+            .pl(FILTER_TEXT_LEFT - FILTER_LINE)
+            .pr(FILTER_PAD_RIGHT)
+            .rounded(R_MD)
+            .bg(t.well)
+            .border(FILTER_LINE)
+            .border_color(if focused { t.focus } else { crate::theme::Color { a: 0.0, ..t.line_2 } })
+            .when(!focused, |field| field.hover(move |style| style.border_color(t.line_2)))
+            .when(focused, |field| {
+                field.child(
+                    div()
+                        .debug_selector(|| "list-filter-halo".into())
+                        .absolute()
+                        .top(-(FOCUS_HALO + FILTER_LINE))
+                        .left(-(FOCUS_HALO + FILTER_LINE))
+                        .right(-(FOCUS_HALO + FILTER_LINE))
+                        .bottom(-(FOCUS_HALO + FILTER_LINE))
+                        .rounded(R_MD + FOCUS_HALO)
+                        .border(FOCUS_HALO)
+                        .border_color(halo),
+                )
+            })
+            .text_size(T_SM)
+            .text_color(t.fg)
+            .child(svg().path("icons/list-filter.svg").absolute().left(FILTER_ICON_LEFT - FILTER_LINE).size(FILTER_ICON).text_color(t.fg_3))
+            .child(div().flex_1().min_w_0().child(Input::new(&self.filter)))
+            .when(has_text, |field| {
+                field.child(
+                    div()
+                        .id("list-filter-clear")
+                        .debug_selector(|| "list-filter-clear".into())
+                        .role(Role::Button)
+                        .aria_label("Clear the filter")
+                        .group("list-filter-clear")
+                        .flex_none()
+                        .size(FILTER_ICON)
+                        .cursor_pointer()
+                        .child(svg().path("icons/x.svg").size(FILTER_ICON).text_color(t.fg_3).group_hover("list-filter-clear", move |style| style.text_color(t.fg)))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.clear_query(window, cx))),
+                )
+            })
+            .capture_key_down(cx.listener(Self::filter_key))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .into_any_element()
     }
 
     pub fn view(&self) -> &View {
@@ -260,7 +536,7 @@ impl NoteList {
     }
 
     pub fn mode_switch_shown(&self) -> bool {
-        matches!(self.view, View::All | View::Folder(_))
+        self.query.is_none() && matches!(self.view, View::All | View::Folder(_))
     }
 
     pub fn tree_mode(&self) -> bool {
@@ -272,10 +548,16 @@ impl NoteList {
     }
 
     pub fn empty(&self) -> Option<(&'static str, String)> {
-        self.is_empty().then(|| empty_text(&self.view, Os::CURRENT))
+        self.is_empty().then(|| match &self.query {
+            Some(q) => (NO_MATCHES, no_matches_text(q)),
+            None => empty_text(&self.view, Os::CURRENT),
+        })
     }
 
     pub fn title(&self) -> Vec<(String, bool)> {
+        if self.query.is_some() {
+            return vec![(RESULTS_TITLE.to_owned(), false)];
+        }
         match &self.view {
             View::All => vec![("All notes".to_owned(), false)],
             View::Pinned => vec![("Pinned".to_owned(), false)],
@@ -294,7 +576,11 @@ impl NoteList {
         if self.view != view {
             self.view = view;
             self.hovered = None;
-            self.rebuild();
+            if self.query.is_some() {
+                self.ask(cx);
+            } else {
+                self.rebuild();
+            }
             cx.notify();
         }
     }
@@ -359,11 +645,17 @@ impl NoteList {
         cx.notify();
     }
 
+    fn opts(&self) -> ListOpts {
+        list_opts(&self.view, self.sort, self.query.as_deref())
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.tree_mode() {
+        if self.query.is_some() {
+            self.ask(cx);
+        } else if self.tree_mode() {
             self.rebuild();
         } else {
-            let page = self.library.borrow().store.page(&list_opts(&self.view, self.sort), None, &[], 0);
+            let page = self.library.borrow().store.page(&self.opts(), None, &[], 0);
             if page.ids != self.card_ids {
                 self.card_ids = page.ids;
                 self.card_list.reset(self.card_ids.len());
@@ -385,7 +677,7 @@ impl NoteList {
             self.rows.clear();
             self.active = None;
             self.folders = self.library.borrow().store.folder_tree();
-            let page = self.library.borrow().store.page(&list_opts(&self.view, self.sort), None, &[], 0);
+            let page = self.library.borrow().store.page(&self.opts(), self.candidates.as_ref(), &[], 0);
             self.card_ids = page.ids;
             self.cards.clear();
             self.card_list.reset(self.card_ids.len());
@@ -425,7 +717,7 @@ impl NoteList {
         if !self.cards.contains_key(id) {
             let end = (ix + PREFETCH).min(self.card_ids.len());
             let missing: Vec<String> = self.card_ids[ix.saturating_sub(PREFETCH)..end].iter().filter(|id| !self.cards.contains_key(*id)).cloned().collect();
-            for row in self.library.borrow().store.rows_for(&missing, None) {
+            for row in self.library.borrow().store.rows_for(&missing, self.query.as_deref()) {
                 self.cards.insert(row.outline.id.clone(), row);
             }
         }
@@ -446,7 +738,7 @@ impl NoteList {
                 if !new_tab {
                     self.active_key = Some(row.key.clone());
                 }
-                cx.emit(OpenNote { id: note.id.clone(), new_tab });
+                cx.emit(OpenNote { id: note.id.clone(), new_tab, focus: false });
             }
         }
     }
@@ -535,10 +827,19 @@ impl NoteList {
         self.meta(format!("where-{id}"), if away.book { "icons/book-open.svg" } else { "icons/folder.svg" }, away.name.clone(), share, color, faded)
     }
 
+    fn marked(&self, text: String, active: bool) -> StyledText {
+        let t = self.theme;
+        let ranges = self.query.as_deref().map(|q| mark_ranges(&text, q)).unwrap_or_default();
+        let fill = crate::theme::Color { a: if active { ACTIVE_MARK_SHARE } else { MARK_SHARE }, ..t.accent };
+        let style = HighlightStyle { background_color: Some(fill.into()), ..HighlightStyle::default() };
+        StyledText::new(text).with_highlights(ranges.into_iter().map(|r| (r, style)))
+    }
+
     fn title_line(&self, note: &OutlineRow, away: Option<&Away>, trashed: bool, with_pin: bool, active: bool) -> Vec<AnyElement> {
         let t = self.theme;
         let id = &note.id;
-        let mut line = vec![div().flex_1().min_w_0().truncate().child(note.title.clone()).into_any_element()];
+        let title = format!("title-{id}");
+        let mut line = vec![div().debug_selector(move || title.clone()).flex_1().min_w_0().truncate().child(self.marked(note.title.clone(), active)).into_any_element()];
         if let Some(away) = away {
             line.push(self.where_mark(id, away, TREE_META_SHARE, if active { t.selected_fg } else { t.fg_3 }, active).ml(S2).into_any_element());
         }
@@ -691,9 +992,11 @@ impl NoteList {
         let when = card.trashed_at.unwrap_or(if self.sort == SortKey::Created { note.created_at } else { note.updated_at });
         let time = self.dates.relative_time(when, self.library.borrow().store.now());
         let away = match &self.view {
-            View::Folder(_) => None,
+            View::Folder(_) if self.query.is_none() => None,
             _ => away_mark(&self.folders, note.folder_id.as_deref()),
         };
+        let snippet = if shows_excerpt(&card, self.query.as_deref()) { card.excerpt.clone() } else { card.snippet.clone() };
+        let snippet_selector = format!("snippet-{id}");
         let tags = card.tags.iter().map(|tag| format!("#{tag}")).collect::<Vec<_>>().join(" ");
         let meta_color = if active { t.fg_2 } else { t.fg_3 };
         let selector = format!("card-{id}");
@@ -727,9 +1030,10 @@ impl NoteList {
                     .text_color(if active { t.selected_fg } else { t.fg })
                     .children(self.title_line(note, None, card.trashed_at.is_some(), self.view != View::Pinned, active)),
             )
-            .when_some(card.snippet.clone().filter(|s| !s.is_empty()), |c, snippet| {
+            .when_some(snippet.filter(|s| !s.is_empty()), |c, snippet| {
                 c.child(
                     div()
+                        .debug_selector(move || snippet_selector.clone())
                         .mt(SNIPPET_GAP)
                         .text_size(T_SM)
                         .font_weight(FontWeight::NORMAL)
@@ -737,7 +1041,7 @@ impl NoteList {
                         .text_color(t.fg_2)
                         .line_clamp(SNIPPET_LINES)
                         .text_ellipsis()
-                        .child(snippet),
+                        .child(self.marked(snippet, active)),
                 )
             })
             .child(
@@ -762,7 +1066,7 @@ impl NoteList {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| cx.emit(OpenNote { id: id.clone(), new_tab: event.modifiers().secondary(cx) })))
+            .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| cx.emit(OpenNote { id: id.clone(), new_tab: event.modifiers().secondary(cx), focus: false })))
             .test_support()
             .into_any_element()
     }

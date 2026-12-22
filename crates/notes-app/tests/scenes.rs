@@ -82,6 +82,8 @@ mod scenes {
         Shot { name: "spelling", library: Library::Spelling, size: FULL, scene: spelling, pointer: None },
         Shot { name: "short-note", library: Library::Sample, size: FULL, scene: short_note, pointer: None },
         Shot { name: "table-aligned", library: Library::Table, size: FULL, scene: short_note, pointer: None },
+        Shot { name: "search", library: Library::Sample, size: FULL, scene: search, pointer: None },
+        Shot { name: "list-search", library: Library::Sample, size: FULL, scene: list_search, pointer: None },
     ];
 
     const MISSPELLED: [&str; 4] = ["teh", "seperate", "wrod", "lsit"];
@@ -213,6 +215,23 @@ mod scenes {
     fn short_note(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         view.sidebar().update(cx, |sidebar, cx| sidebar.choose_folder("f-home", cx));
         view.open_note("n-groceries", false, window, cx);
+    }
+
+    fn type_filter(view: &mut NotesWindow, text: &str, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        let list = view.note_list().clone();
+        let filter = list.read(cx).filter().clone();
+        filter.update(cx, |filter, cx| filter.set_value(text.to_owned(), window, cx));
+        list.update(cx, |list, cx| list.apply_query(cx));
+    }
+
+    fn search(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.search_list(window, cx);
+        type_filter(view, "bench", window, cx);
+    }
+
+    fn list_search(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_q4_planning(view, window, cx);
+        type_filter(view, "the", window, cx);
     }
 
     fn empty(_: &mut NotesWindow, _: &mut Window, _: &mut Context<NotesWindow>) {}

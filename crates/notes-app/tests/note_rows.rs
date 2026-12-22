@@ -95,12 +95,12 @@ fn a_pinned_note_away_from_its_folder_carries_the_folder_mark() {
 #[test]
 fn the_flat_list_asks_the_store_for_each_view() {
     let base = ListOpts { sort: Some(SortKey::Title), ..ListOpts::default() };
-    assert_eq!(list_opts(&View::All, SortKey::Title), base);
-    assert_eq!(list_opts(&View::Trash, SortKey::Title), ListOpts { trashed: true, ..base.clone() });
-    assert_eq!(list_opts(&View::Pinned, SortKey::Title), ListOpts { pinned: true, ..base.clone() });
-    assert_eq!(list_opts(&View::Reminders, SortKey::Title), ListOpts { reminders: true, ..base.clone() });
-    assert_eq!(list_opts(&View::Tag("work".to_owned()), SortKey::Title), ListOpts { tag: Some("work".to_owned()), ..base.clone() });
-    assert_eq!(list_opts(&View::Folder("f".to_owned()), SortKey::Title), ListOpts { folder_id: Some(Some("f".to_owned())), recursive: false, ..base });
+    assert_eq!(list_opts(&View::All, SortKey::Title, None), base);
+    assert_eq!(list_opts(&View::Trash, SortKey::Title, None), ListOpts { trashed: true, ..base.clone() });
+    assert_eq!(list_opts(&View::Pinned, SortKey::Title, None), ListOpts { pinned: true, ..base.clone() });
+    assert_eq!(list_opts(&View::Reminders, SortKey::Title, None), ListOpts { reminders: true, ..base.clone() });
+    assert_eq!(list_opts(&View::Tag("work".to_owned()), SortKey::Title, None), ListOpts { tag: Some("work".to_owned()), ..base.clone() });
+    assert_eq!(list_opts(&View::Folder("f".to_owned()), SortKey::Title, None), ListOpts { folder_id: Some(Some("f".to_owned())), recursive: false, ..base });
 }
 
 fn file_row(path: Option<&str>, kind: Option<&str>, home: bool) -> OutlineRow {
