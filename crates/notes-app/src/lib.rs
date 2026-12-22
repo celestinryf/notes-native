@@ -9,6 +9,7 @@ pub mod folder_tree;
 pub mod highlight;
 pub mod hotkey;
 pub mod icon;
+pub mod inline_menu;
 pub mod library;
 pub mod live;
 pub mod note_list;

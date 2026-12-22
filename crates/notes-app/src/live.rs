@@ -5,19 +5,27 @@ use std::rc::Rc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ListOffset, ListState, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Task, UTF16Selection, Window, canvas, div, list, point, px, relative,
+    AnyElement, App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ListOffset, ListState,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Role, Task, UTF16Selection, Window, anchored, canvas, deferred, div, list, point, px,
+    relative, svg,
 };
+use notes_core::dates::{DateStyle, Dates};
+use notes_core::inline_menu::{TriggerKind, apply_item, detect_trigger, link_edit, note_link};
 use notes_core::live_edit::{self, History, shift, shift_range};
 use notes_core::live_marks::{line_around, ordered, shown};
 use notes_core::markdown::{Block, BlockKind, parse};
 use notes_core::source_edit::{self, Edit};
+use notes_core::store::NoteInput;
+use notes_core::text::truncate;
 
 use crate::editor::{BODY_LINE_HEIGHT, EDITOR_FONT};
+use crate::inline_menu::{Choice, INLINE_MENU_GAP, INLINE_MENU_MAX_W, INLINE_MENU_MIN_W, INLINE_ROW_H, InlineMenu, picker_menu, slash_menu};
 use crate::library::SharedLibrary;
+use crate::note_list::{MENU_LINE, MENU_MAX_H, key_text};
+use crate::palette::ICON;
 use crate::pictures::Pictures;
 use crate::rendered::{Hit, LinkTarget, LiveLook, Look, TaskFn, block_row, gap_row, link_at, rendered_list, row_gaps, unresolved_names};
-use crate::theme::{FONT_SANS, Theme};
+use crate::theme::{FONT_MONO, FONT_SANS, R_MD, R_SM, S1, S2, T_SM, Theme};
 
 pub const MOVE_LIMIT: usize = 256;
 
@@ -28,9 +36,17 @@ pub struct LiveEdited;
 pub enum LiveRequest {
     Follow(LinkTarget),
     Notice(&'static str),
+    Toast(String),
+    Created(String),
 }
 
 pub const NO_LINK_AT_CARET: &str = "Put the caret on a link to open it.";
+pub const CREATE_FAILED: &str = "Could not create the note: ";
+pub const MENU_RETRIES: u8 = 3;
+
+pub fn created_message(title: &str) -> String {
+    key_text(&format!("Created \"{}\". Ctrl+click the link to open it.", truncate(title, notes_core::inline_menu::NEW_NOTE_TITLE_MAX)), crate::band::Os::CURRENT)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Row {
@@ -101,6 +117,10 @@ pub struct LiveNote {
     frame: Option<Rc<LiveLook>>,
     pictures: Option<Rc<Pictures>>,
     on_task: TaskFn,
+    menu: Option<InlineMenu>,
+    menu_key: Option<(TriggerKind, usize, String)>,
+    dismissed: Option<(TriggerKind, usize)>,
+    dates: Option<Rc<Dates>>,
 }
 
 impl EventEmitter<LiveEdited> for LiveNote {}
@@ -141,6 +161,10 @@ impl LiveNote {
             selecting: false,
             frame: None,
             pictures: None,
+            menu: None,
+            menu_key: None,
+            dismissed: None,
+            dates: None,
             on_task: {
                 let this = cx.weak_entity();
                 Rc::new(move |at, _: &mut Window, cx: &mut App| {
@@ -186,6 +210,187 @@ impl LiveNote {
         self.unresolved = unresolved_names(&self.blocks, |names| library.borrow().store.resolve_wiki_links(&id, names));
         self.list.reset(self.rows.len());
         cx.notify();
+    }
+
+    pub fn menu(&self) -> Option<&InlineMenu> {
+        self.menu.as_ref()
+    }
+
+    fn dates(&mut self) -> Rc<Dates> {
+        self.dates.get_or_insert_with(|| Rc::new(Dates::system())).clone()
+    }
+
+    pub fn update_menu(&mut self, focused: bool) {
+        let trigger = if focused && self.marked.is_none() { detect_trigger(&self.text, &self.blocks, &self.selection) } else { None };
+        let key = trigger.as_ref().map(|t| (t.kind, t.range.start, t.query.clone()));
+        if key == self.menu_key {
+            return;
+        }
+        self.menu_key = key;
+        let Some(trigger) = trigger else {
+            self.dismissed = None;
+            self.menu = None;
+            return;
+        };
+        if self.dismissed == Some((trigger.kind, trigger.range.start)) {
+            self.menu = None;
+            return;
+        }
+        let items = match trigger.kind {
+            TriggerKind::Slash => slash_menu(&trigger.query),
+            TriggerKind::Link => {
+                let dates = self.dates();
+                picker_menu(&trigger.query, &self.library.borrow().store, &self.id, &dates)
+            }
+        };
+        let anchor = self.menu.as_ref().filter(|m| m.trigger.range.start == trigger.range.start).and_then(|m| m.anchor);
+        self.menu = (!items.is_empty()).then(|| {
+            let mut menu = InlineMenu::new(trigger, items);
+            menu.anchor = anchor;
+            menu
+        });
+    }
+
+    fn menu_key_down(&mut self, key: &str, plain: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.marked.is_some() || !plain {
+            return false;
+        }
+        let Some(menu) = self.menu.as_mut() else { return false };
+        match key {
+            "up" | "down" => {
+                menu.step(key == "down");
+                cx.notify();
+            }
+            "enter" | "tab" => {
+                let at = menu.active;
+                self.choose(at, window, cx);
+            }
+            "escape" => {
+                self.dismissed = Some((menu.trigger.kind, menu.trigger.range.start));
+                self.menu = None;
+                cx.notify();
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn choose(&mut self, at: usize, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.menu.take() else { return };
+        let Some(item) = menu.items.get(at) else { return };
+        let range = menu.trigger.range.clone();
+        if self.text.get(range.clone()).is_none() {
+            return;
+        }
+        match item.choice.clone() {
+            Choice::Block(block) => {
+                let today = {
+                    let dates = self.dates();
+                    dates.format_date(DateStyle::LongDate, self.library.borrow().store.now())
+                };
+                self.apply(apply_item(&self.text, &range, block, &today), true, cx);
+            }
+            Choice::Note { id, title } => {
+                let link = self.link_to(&id, &title);
+                self.apply(link_edit(&range, &link), true, cx);
+            }
+            Choice::Create(title) => {
+                let folder_id = self.library.borrow().store.get(&self.id).and_then(|n| n.folder_id.clone());
+                let created = self.library.borrow_mut().store.create(NoteInput { title: Some(title.clone()), folder_id, ..NoteInput::default() });
+                match created {
+                    Ok(note) => {
+                        let link = self.link_to(&note.id, &title);
+                        self.apply(link_edit(&range, &link), true, cx);
+                        cx.emit(LiveRequest::Created(created_message(&title)));
+                    }
+                    Err(err) => {
+                        cx.emit(LiveRequest::Toast(format!("{CREATE_FAILED}{}", err.message)));
+                        cx.notify();
+                    }
+                }
+            }
+        }
+    }
+
+    fn link_to(&self, id: &str, title: &str) -> String {
+        let library = self.library.borrow();
+        let store = &library.store;
+        let in_vault = store.get(&self.id).is_some_and(|n| n.vault_id.is_some());
+        let wiki = if in_vault { store.wiki_link_for(&self.id, id) } else { None };
+        note_link(title, id, wiki.as_deref())
+    }
+
+    fn menu_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.menu.as_ref()?;
+        let (at, line) = menu.anchor?;
+        let t = self.theme;
+        let mono = menu.monospace_keys();
+        let rows = menu.items.iter().enumerate().map(|(ix, item)| {
+            let active = ix == menu.active;
+            let quiet = if active { t.selected_fg } else { t.fg_3 };
+            div()
+                .id(("inline-item", ix))
+                .debug_selector(move || format!("inline-item-{ix}"))
+                .role(Role::ListBoxOption)
+                .aria_selected(active)
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(S2)
+                .min_h(INLINE_ROW_H)
+                .px(S2)
+                .rounded(R_SM)
+                .cursor_pointer()
+                .text_color(if active { t.selected_fg } else { t.fg })
+                .when(active, |row| row.bg(t.selected))
+                .child(svg().path(item.icon.clone()).size(ICON).flex_none().text_color(quiet))
+                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(item.title.clone()))
+                .when(!item.keys.is_empty(), |row| row.child(div().flex_none().text_color(quiet).when(mono, |k| k.font_family(FONT_MONO)).child(item.keys.clone())))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.choose(ix, window, cx);
+                    }),
+                )
+                .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
+                    if let Some(menu) = this.menu.as_mut().filter(|m| m.active != ix) {
+                        menu.active = ix;
+                        cx.notify();
+                    }
+                }))
+        });
+        Some(
+            deferred(
+                anchored().position(point(at.x, at.y + line + INLINE_MENU_GAP)).snap_to_window_with_margin(S2).child(
+                    div()
+                        .id("inline-menu")
+                        .debug_selector(|| "inline-menu".into())
+                        .role(Role::ListBox)
+                        .aria_label(if mono { "Insert" } else { "Link to a note" })
+                        .occlude()
+                        .p(S1)
+                        .flex()
+                        .flex_col()
+                        .min_w(INLINE_MENU_MIN_W)
+                        .max_w(INLINE_MENU_MAX_W)
+                        .max_h(MENU_MAX_H)
+                        .overflow_y_scroll()
+                        .track_scroll(&menu.scroll)
+                        .bg(t.raised)
+                        .border(MENU_LINE)
+                        .border_color(t.float_line)
+                        .rounded(R_MD)
+                        .shadow(t.float_shadows())
+                        .font_family(FONT_SANS)
+                        .text_size(T_SM)
+                        .line_height(relative(BODY_LINE_HEIGHT))
+                        .children(rows),
+                ),
+            )
+            .with_priority(gpui_kit::base::POPUP_PRIORITY)
+            .into_any_element(),
+        )
     }
 
     pub fn text(&self) -> &str {
@@ -608,6 +813,12 @@ impl LiveNote {
         if other {
             return;
         }
+        let plain = !primary && !mods.shift && !mods.alt;
+        if self.menu_key_down(event.keystroke.key.as_str(), plain, window, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         match (event.keystroke.key.as_str(), primary, mods.shift, mods.alt) {
             ("left", false, shift, false) => self.move_horizontally(false, shift, cx),
             ("right", false, shift, false) => self.move_horizontally(true, shift, cx),
@@ -808,8 +1019,20 @@ impl EntityInputHandler for LiveNote {
 
 impl Render for LiveNote {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focused = self.focus.is_focused(window);
+        self.update_menu(focused);
+        let start = self.menu.as_ref().map(|m| m.trigger.range.start);
+        let anchor = start.and_then(|at| self.position_of(at)).map(|(p, line, _)| (p, line));
+        if let (Some(anchor), Some(menu)) = (anchor, self.menu.as_mut()) {
+            menu.anchor = Some(anchor);
+        }
+        if let Some(menu) = self.menu.as_mut().filter(|m| m.anchor.is_none() && m.retries < MENU_RETRIES) {
+            menu.retries += 1;
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+        let menu = self.menu_element(cx);
         self.hits.borrow_mut().clear();
-        self.frame = Some(self.frame(self.focus.is_focused(window)));
+        self.frame = Some(self.frame(focused));
         let t = self.theme;
         let entity = cx.entity();
         let focus = self.focus.clone();
@@ -841,5 +1064,6 @@ impl Render for LiveNote {
                 .left_0()
                 .size_full(),
             )
+            .children(menu)
     }
 }
