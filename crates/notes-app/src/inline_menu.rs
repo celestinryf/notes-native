@@ -1,6 +1,6 @@
 use gpui_kit::{Pixels, Point, ScrollHandle, SharedString, px};
 use notes_core::dates::Dates;
-use notes_core::inline_menu::{BlockItem, NEW_NOTE_TITLE_MAX, PickerNote, Trigger, TriggerKind, new_note_query, picker_notes, slash_items};
+use notes_core::inline_menu::{BlockItem, NEW_NOTE_TITLE_MAX, PickerNote, Trigger, TriggerKind, items_for, new_note_query, picker_notes};
 use notes_core::sorting::SortKey;
 use notes_core::store::{ListOpts, Store};
 use notes_core::text::truncate;
@@ -58,21 +58,23 @@ fn icon_path(name: &str) -> SharedString {
     format!("icons/{name}.svg").into()
 }
 
-pub fn slash_menu(query: &str) -> Vec<MenuItem> {
-    slash_items(query)
+pub fn slash_menu(trigger: &Trigger) -> Vec<MenuItem> {
+    items_for(trigger)
         .into_iter()
         .map(|item| MenuItem { title: item.title.into(), icon: icon_path(item.icon), keys: item.keys.trim_end().to_owned().into(), choice: Choice::Block(item.item) })
         .collect()
 }
 
-pub fn picker_menu(query: &str, store: &Store, current: &str, dates: &Dates) -> Vec<MenuItem> {
-    let now = store.now();
-    let notes: Vec<PickerNote> = store
+pub fn picker_rows(store: &Store) -> Vec<PickerNote> {
+    store
         .rows(&ListOpts { sort: Some(SortKey::Updated), ..ListOpts::default() }, None)
         .into_iter()
         .map(|row| PickerNote { id: row.outline.id, title: row.outline.title, updated_at: row.outline.updated_at, locked: row.outline.locked, trashed: row.trashed_at.is_some() })
-        .collect();
-    let mut items: Vec<MenuItem> = picker_notes(&notes, query, Some(current))
+        .collect()
+}
+
+pub fn picker_menu(query: &str, notes: &[PickerNote], current: &str, now: i64, dates: &Dates) -> Vec<MenuItem> {
+    let mut items: Vec<MenuItem> = picker_notes(notes, query, Some(current))
         .into_iter()
         .map(|n| MenuItem {
             title: n.title.clone().into(),

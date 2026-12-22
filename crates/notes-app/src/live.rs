@@ -5,12 +5,12 @@ use std::rc::Rc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ListOffset, ListState,
+    Anchor, AnyElement, App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ListOffset, ListState,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Role, Task, UTF16Selection, Window, anchored, canvas, deferred, div, list, point, px,
     relative, svg,
 };
 use notes_core::dates::{DateStyle, Dates};
-use notes_core::inline_menu::{TriggerKind, apply_item, detect_trigger, link_edit, note_link};
+use notes_core::inline_menu::{PickerNote, TriggerKind, apply_item, detect_trigger, link_edit, note_link};
 use notes_core::live_edit::{self, History, shift, shift_range};
 use notes_core::live_marks::{line_around, ordered, shown};
 use notes_core::markdown::{Block, BlockKind, parse};
@@ -19,13 +19,13 @@ use notes_core::store::NoteInput;
 use notes_core::text::truncate;
 
 use crate::editor::{BODY_LINE_HEIGHT, EDITOR_FONT};
-use crate::inline_menu::{Choice, INLINE_MENU_GAP, INLINE_MENU_MAX_W, INLINE_MENU_MIN_W, INLINE_ROW_H, InlineMenu, picker_menu, slash_menu};
+use crate::inline_menu::{Choice, INLINE_MENU_GAP, INLINE_MENU_MAX_W, INLINE_MENU_MIN_W, INLINE_ROW_H, InlineMenu, picker_menu, picker_rows, slash_menu};
 use crate::library::SharedLibrary;
 use crate::note_list::{MENU_LINE, MENU_MAX_H, key_text};
 use crate::palette::ICON;
 use crate::pictures::Pictures;
 use crate::rendered::{Hit, LinkTarget, LiveLook, Look, TaskFn, block_row, gap_row, link_at, rendered_list, row_gaps, unresolved_names};
-use crate::theme::{FONT_MONO, FONT_SANS, R_MD, R_SM, S1, S2, T_SM, Theme};
+use crate::theme::{FONT_MONO, FONT_SANS, R_MD, R_SM, S1, S2, S4, T_SM, T_XS, Theme};
 
 pub const MOVE_LIMIT: usize = 256;
 
@@ -45,7 +45,7 @@ pub const CREATE_FAILED: &str = "Could not create the note: ";
 pub const MENU_RETRIES: u8 = 3;
 
 pub fn created_message(title: &str) -> String {
-    key_text(&format!("Created \"{}\". Ctrl+click the link to open it.", truncate(title, notes_core::inline_menu::NEW_NOTE_TITLE_MAX)), crate::band::Os::CURRENT)
+    format!("Created \"{}{}", truncate(title, notes_core::inline_menu::NEW_NOTE_TITLE_MAX), key_text("\". Ctrl+click the link to open it.", crate::band::Os::CURRENT))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,6 +121,7 @@ pub struct LiveNote {
     menu_key: Option<(TriggerKind, usize, String)>,
     dismissed: Option<(TriggerKind, usize)>,
     dates: Option<Rc<Dates>>,
+    picker: Option<(usize, Rc<Vec<PickerNote>>)>,
 }
 
 impl EventEmitter<LiveEdited> for LiveNote {}
@@ -165,6 +166,7 @@ impl LiveNote {
             menu_key: None,
             dismissed: None,
             dates: None,
+            picker: None,
             on_task: {
                 let this = cx.weak_entity();
                 Rc::new(move |at, _: &mut Window, cx: &mut App| {
@@ -227,6 +229,9 @@ impl LiveNote {
             return;
         }
         self.menu_key = key;
+        if trigger.as_ref().is_none_or(|t| t.kind != TriggerKind::Link) {
+            self.picker = None;
+        }
         let Some(trigger) = trigger else {
             self.dismissed = None;
             self.menu = None;
@@ -237,10 +242,16 @@ impl LiveNote {
             return;
         }
         let items = match trigger.kind {
-            TriggerKind::Slash => slash_menu(&trigger.query),
+            TriggerKind::Slash => slash_menu(&trigger),
             TriggerKind::Link => {
                 let dates = self.dates();
-                picker_menu(&trigger.query, &self.library.borrow().store, &self.id, &dates)
+                let notes = match &self.picker {
+                    Some((start, notes)) if *start == trigger.range.start => notes.clone(),
+                    _ => Rc::new(picker_rows(&self.library.borrow().store)),
+                };
+                self.picker = Some((trigger.range.start, notes.clone()));
+                let now = self.library.borrow().store.now();
+                picker_menu(&trigger.query, &notes, &self.id, now, &dates)
             }
         };
         let anchor = self.menu.as_ref().filter(|m| m.trigger.range.start == trigger.range.start).and_then(|m| m.anchor);
@@ -255,7 +266,14 @@ impl LiveNote {
         if self.marked.is_some() || !plain {
             return false;
         }
-        let Some(menu) = self.menu.as_mut() else { return false };
+        if let Some(start) = self.menu.as_ref().filter(|m| m.anchor.is_none()).map(|m| m.trigger.range.start) {
+            let anchor = self.position_of(start).map(|(p, line, _)| (p, line));
+            if let Some(menu) = self.menu.as_mut() {
+                menu.anchor = anchor;
+            }
+            cx.notify();
+        }
+        let Some(menu) = self.menu.as_mut().filter(|m| m.anchor.is_some()) else { return false };
         match key {
             "up" | "down" => {
                 menu.step(key == "down");
@@ -279,7 +297,8 @@ impl LiveNote {
         let Some(menu) = self.menu.take() else { return };
         let Some(item) = menu.items.get(at) else { return };
         let range = menu.trigger.range.clone();
-        if self.text.get(range.clone()).is_none() {
+        if self.text.get(range.clone()) != Some(menu.trigger.typed().as_str()) {
+            cx.notify();
             return;
         }
         match item.choice.clone() {
@@ -299,6 +318,7 @@ impl LiveNote {
                 let created = self.library.borrow_mut().store.create(NoteInput { title: Some(title.clone()), folder_id, ..NoteInput::default() });
                 match created {
                     Ok(note) => {
+                        self.picker = None;
                         let link = self.link_to(&note.id, &title);
                         self.apply(link_edit(&range, &link), true, cx);
                         cx.emit(LiveRequest::Created(created_message(&title)));
@@ -345,7 +365,9 @@ impl LiveNote {
                 .when(active, |row| row.bg(t.selected))
                 .child(svg().path(item.icon.clone()).size(ICON).flex_none().text_color(quiet))
                 .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(item.title.clone()))
-                .when(!item.keys.is_empty(), |row| row.child(div().flex_none().text_color(quiet).when(mono, |k| k.font_family(FONT_MONO)).child(item.keys.clone())))
+                .when(!item.keys.is_empty(), |row| {
+                    row.child(div().flex_none().pl(S4).text_size(T_XS).text_color(quiet).when(mono, |k| k.font_family(FONT_MONO)).child(item.keys.clone()))
+                })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _: &MouseDownEvent, window, cx| {
@@ -362,31 +384,36 @@ impl LiveNote {
         });
         Some(
             deferred(
-                anchored().position(point(at.x, at.y + line + INLINE_MENU_GAP)).snap_to_window_with_margin(S2).child(
-                    div()
-                        .id("inline-menu")
-                        .debug_selector(|| "inline-menu".into())
-                        .role(Role::ListBox)
-                        .aria_label(if mono { "Insert" } else { "Link to a note" })
-                        .occlude()
-                        .p(S1)
-                        .flex()
-                        .flex_col()
-                        .min_w(INLINE_MENU_MIN_W)
-                        .max_w(INLINE_MENU_MAX_W)
-                        .max_h(MENU_MAX_H)
-                        .overflow_y_scroll()
-                        .track_scroll(&menu.scroll)
-                        .bg(t.raised)
-                        .border(MENU_LINE)
-                        .border_color(t.float_line)
-                        .rounded(R_MD)
-                        .shadow(t.float_shadows())
-                        .font_family(FONT_SANS)
-                        .text_size(T_SM)
-                        .line_height(relative(BODY_LINE_HEIGHT))
-                        .children(rows),
-                ),
+                anchored()
+                    .anchor(Anchor::TopLeft)
+                    .attach(Bounds { origin: at, size: gpui_kit::size(px(1.0), line) }, Anchor::BottomLeft)
+                    .offset(point(px(0.0), INLINE_MENU_GAP))
+                    .snap_to_window_with_margin(S2)
+                    .child(
+                        div()
+                            .id("inline-menu")
+                            .debug_selector(|| "inline-menu".into())
+                            .role(Role::ListBox)
+                            .aria_label(if mono { "Insert" } else { "Link to a note" })
+                            .occlude()
+                            .p(S1)
+                            .flex()
+                            .flex_col()
+                            .min_w(INLINE_MENU_MIN_W)
+                            .max_w(INLINE_MENU_MAX_W)
+                            .max_h(MENU_MAX_H)
+                            .overflow_y_scroll()
+                            .track_scroll(&menu.scroll)
+                            .bg(t.raised)
+                            .border(MENU_LINE)
+                            .border_color(t.float_line)
+                            .rounded(R_MD)
+                            .shadow(t.float_shadows())
+                            .font_family(FONT_SANS)
+                            .text_size(T_SM)
+                            .line_height(relative(BODY_LINE_HEIGHT))
+                            .children(rows),
+                    ),
             )
             .with_priority(gpui_kit::base::POPUP_PRIORITY)
             .into_any_element(),
@@ -813,7 +840,7 @@ impl LiveNote {
         if other {
             return;
         }
-        let plain = !primary && !mods.shift && !mods.alt;
+        let plain = !primary && !mods.alt;
         if self.menu_key_down(event.keystroke.key.as_str(), plain, window, cx) {
             window.prevent_default();
             cx.stop_propagation();

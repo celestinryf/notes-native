@@ -25,6 +25,16 @@ pub struct Trigger {
     pub kind: TriggerKind,
     pub query: String,
     pub range: Range<usize>,
+    pub in_table: bool,
+}
+
+impl Trigger {
+    pub fn typed(&self) -> String {
+        match self.kind {
+            TriggerKind::Slash => format!("/{}", self.query),
+            TriggerKind::Link => format!("[[{}", self.query),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -78,7 +88,7 @@ static LINK_AT_END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\[([^\[\]\
 static BLOCK_START: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[ \t]*(?:>[ \t]?)*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?(?:#{1,6}[ \t]+)?").unwrap_or_else(|e| panic!("{e}")));
 static LINE_MARKER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^([ \t]*)(#{1,6}[ \t]+|[-*+][ \t]+\[[ xX]\][ \t]+|[-*+][ \t]+|\d{1,9}[.)][ \t]+|>[ \t]?)?").unwrap_or_else(|e| panic!("{e}")));
+    LazyLock::new(|| Regex::new(r"^((?:[ \t]*>[ \t]?)*[ \t]*)((?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?(#{1,6}[ \t]+)?").unwrap_or_else(|e| panic!("{e}")));
 
 fn line_start(text: &str, at: usize) -> usize {
     text[..at].rfind('\n').map_or(0, |i| i + 1)
@@ -97,6 +107,10 @@ fn innermost(blocks: &[Block], at: usize) -> Option<&Block> {
     innermost(&block.children, at).or(Some(block))
 }
 
+fn is_table(kind: &BlockKind) -> bool {
+    matches!(kind, BlockKind::Table | BlockKind::TableHead | BlockKind::TableBody | BlockKind::TableRow | BlockKind::TableCell { .. })
+}
+
 fn in_code_span(inlines: &[Inline], at: usize) -> bool {
     inlines.iter().any(|i| {
         let mut inside = false;
@@ -110,20 +124,22 @@ pub fn detect_trigger(text: &str, blocks: &[Block], selection: &Range<usize>) ->
         return None;
     }
     let at = selection.end;
-    if innermost(blocks, at).is_some_and(|block| is_code_block(&block.kind) || in_code_span(&block.inlines, at)) {
+    let block = innermost(blocks, at);
+    if block.is_some_and(|block| is_code_block(&block.kind) || in_code_span(&block.inlines, at)) {
         return None;
     }
+    let in_table = block.is_some_and(|block| is_table(&block.kind));
     let start = line_start(text, at);
     let line = &text[start..at];
     let content = BLOCK_START.find(line).map_or(0, |m| m.end());
     let before = &line[content..];
     if let Some(m) = SLASH_AT_END.captures(before) {
         let query = m.get(1).map_or("", |q| q.as_str());
-        return Some(Trigger { kind: TriggerKind::Slash, query: query.to_owned(), range: at - query.len() - 1..at });
+        return Some(Trigger { kind: TriggerKind::Slash, query: query.to_owned(), range: at - query.len() - 1..at, in_table });
     }
     let m = LINK_AT_END.captures(before)?;
     let query = m.get(1).map_or("", |q| q.as_str());
-    Some(Trigger { kind: TriggerKind::Link, query: query.to_owned(), range: at - query.len() - 2..at })
+    Some(Trigger { kind: TriggerKind::Link, query: query.to_owned(), range: at - query.len() - 2..at, in_table })
 }
 
 pub fn slash_items(query: &str) -> Vec<&'static SlashItem> {
@@ -134,6 +150,14 @@ pub fn slash_items(query: &str) -> Vec<&'static SlashItem> {
         SLASH_ITEMS.iter().map(|item| (fuzzy_score(query, &format!("{} {}", item.title, item.words)), item)).filter(|(s, _)| *s > 0.0).collect();
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
     scored.into_iter().map(|(_, item)| item).collect()
+}
+
+pub fn is_inline_item(item: BlockItem) -> bool {
+    matches!(item, BlockItem::Date | BlockItem::Link)
+}
+
+pub fn items_for(trigger: &Trigger) -> Vec<&'static SlashItem> {
+    slash_items(&trigger.query).into_iter().filter(|i| !trigger.in_table || is_inline_item(i.item)).collect()
 }
 
 fn marker_for(item: BlockItem) -> Option<&'static str> {
@@ -153,16 +177,22 @@ fn marker_for(item: BlockItem) -> Option<&'static str> {
 struct Line<'a> {
     start: usize,
     end: usize,
-    indent: &'a str,
+    container: &'a str,
     content: usize,
+}
+
+impl Line<'_> {
+    fn quoted(&self) -> bool {
+        self.container.contains('>')
+    }
 }
 
 fn line_at(text: &str, at: usize) -> Line<'_> {
     let start = line_start(text, at);
     let end = line_end(text, at);
     let line = &text[start..end];
-    let (indent, content) = LINE_MARKER.captures(line).map_or(("", 0), |c| (c.get(1).map_or("", |m| m.as_str()), c.get(0).map_or(0, |m| m.end())));
-    Line { start, end, indent, content: start + content }
+    let (container, content) = LINE_MARKER.captures(line).map_or(("", 0), |c| (c.get(1).map_or("", |m| m.as_str()), c.get(0).map_or(0, |m| m.end())));
+    Line { start, end, container, content: start + content }
 }
 
 fn blank_before(text: &str, start: usize) -> &'static str {
@@ -214,7 +244,8 @@ pub fn apply_item(text: &str, trigger: &Range<usize>, item: BlockItem, today: &s
     }
     let line = line_at(&removed, at);
     if let Some(marker) = marker_for(item) {
-        let prefix = format!("{}{marker}", line.indent);
+        let marker = if item == BlockItem::Quote && line.quoted() { "" } else { marker };
+        let prefix = format!("{}{marker}", line.container);
         let caret = line.start + prefix.len() + at.saturating_sub(line.content);
         let inner = Edit { range: line.start..line.content, text: prefix, selection: caret..caret };
         return compose(inner);
@@ -222,12 +253,17 @@ pub fn apply_item(text: &str, trigger: &Range<usize>, item: BlockItem, today: &s
     let inner = match item {
         BlockItem::Code => {
             let content = &removed[line.content..line.end];
-            let mut out = String::from(blank_before(&removed, line.start));
+            let container = line.container.trim_end_matches([' ', '\t']);
+            let prefix = if container.is_empty() { String::new() } else { format!("{container} ") };
+            let mut out = String::from(if line.quoted() { "" } else { blank_before(&removed, line.start) });
+            out.push_str(&prefix);
             out.push_str(FENCE);
             out.push('\n');
+            out.push_str(&prefix);
             let caret = line.start + out.len() + at.saturating_sub(line.content);
             out.push_str(content);
             out.push('\n');
+            out.push_str(&prefix);
             out.push_str(FENCE);
             Edit { range: line.start..line.end, text: out, selection: caret..caret }
         }

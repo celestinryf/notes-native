@@ -241,6 +241,8 @@ fn a_failed_create_closes_the_menu_shows_the_error_and_keeps_the_text(cx: &mut T
     assert_eq!(text(cx, &live), before, "the text is unchanged");
     let shown = toast(cx, &window).unwrap_or_default();
     assert!(shown.starts_with(CREATE_FAILED), "{shown}");
+    let left = window.read_with(cx, |w, _| w.library().store.list(&Default::default(), None).into_iter().any(|n| n.title == "Compost"));
+    assert!(!left, "no half-made note is left in the library");
 }
 
 #[gpui_kit::test]
@@ -296,4 +298,55 @@ fn a_vault_note_links_with_a_wiki_link(cx: &mut TestAppContext) {
     assert_eq!(titles(cx, &live).and_then(|t| t.first().cloned()).as_deref(), Some("Bed plan"));
     keys(cx, "enter");
     assert_eq!(text(cx, &live), "Beds: [[Bed plan]] ");
+}
+
+#[gpui_kit::test]
+fn the_picker_shows_eight_notes_and_the_new_note_row(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("a scratch folder");
+    let mut notes = garden();
+    notes.extend((0..10).map(|i| note(&format!("n-bed-{i}"), &format!("Bed {i}"), "x", NOW - (20 + i) * MINUTE)));
+    write(dir.path(), &library(notes));
+    let (cx, window) = window_on(cx, writable(dir.path()));
+    let live = open_menu_at_end(cx, &window, "[[bed");
+    let shown = titles(cx, &live).expect("the picker opens");
+    assert_eq!(shown.len(), 9);
+    assert_eq!(shown.last().map(String::as_str), Some("New note \"bed\""));
+}
+
+#[gpui_kit::test]
+fn shift_enter_chooses_like_enter(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("a scratch folder");
+    write(dir.path(), &library(garden()));
+    let (cx, window) = window_on(cx, writable(dir.path()));
+    let live = open_menu_at_end(cx, &window, "/");
+    keys(cx, "shift-down shift-enter");
+    assert_eq!(text(cx, &live), "Ask the neighbour about the fence.\n\n## ");
+}
+
+#[gpui_kit::test]
+fn a_stale_menu_changes_nothing(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("a scratch folder");
+    write(dir.path(), &library(garden()));
+    let (cx, window) = window_on(cx, writable(dir.path()));
+    let live = open_menu_at_end(cx, &window, "/");
+    let typed = end(cx, &live);
+    live.update_in(cx, |live, window, cx| {
+        live.apply(notes_core::source_edit::Edit { range: typed - 1..typed, text: "x".to_owned(), selection: typed..typed }, true, cx);
+        live.choose(0, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(text(cx, &live), "Ask the neighbour about the fence.\n\nx", "the slash is gone, so no item is applied");
+    assert!(titles(cx, &live).is_none());
+}
+
+#[gpui_kit::test]
+fn a_table_cell_offers_only_date_and_link(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("a scratch folder");
+    write(dir.path(), &library(vec![note("n-t", "Times", "| a | b |\n| --- | --- |\n| c | d |", NOW)]));
+    let (cx, window) = window_on(cx, writable(dir.path()));
+    let live = live_on(cx, &window, "n-t");
+    let at = text(cx, &live).len() - 2;
+    put_caret(cx, &live, at);
+    type_text(cx, " /");
+    assert_eq!(titles(cx, &live), Some(vec!["Today's date".to_owned(), "Link to a note".to_owned()]));
 }

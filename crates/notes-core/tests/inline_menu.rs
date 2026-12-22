@@ -1,6 +1,6 @@
 use notes_core::dates::{DateStyle, Dates};
 use notes_core::inline_menu::{
-    BlockItem, PICKER_LIMIT, PickerNote, SLASH_ITEMS, TABLE, Trigger, TriggerKind, apply_item, detect_trigger, escape_link_text, link_edit, new_note_query, note_link,
+    BlockItem, PICKER_LIMIT, PickerNote, SLASH_ITEMS, TABLE, Trigger, TriggerKind, apply_item, detect_trigger, escape_link_text, items_for, link_edit, new_note_query, note_link,
     picker_notes, slash_items,
 };
 use notes_core::markdown::{BlockKind, parse};
@@ -16,7 +16,7 @@ fn at_end(text: &str) -> Option<Trigger> {
 }
 
 fn slash(query: &str, start: usize, end: usize) -> Option<Trigger> {
-    Some(Trigger { kind: TriggerKind::Slash, query: query.to_owned(), range: start..end })
+    Some(Trigger { kind: TriggerKind::Slash, query: query.to_owned(), range: start..end, in_table: false })
 }
 
 #[test]
@@ -126,8 +126,37 @@ fn line_markers_replace_a_different_marker() {
     assert_eq!(chosen("# Title /", BlockItem::Bullets), "- Title |");
     assert_eq!(chosen("- [x] Done /", BlockItem::Numbers), "1. Done |");
     assert_eq!(chosen("3. Third /", BlockItem::Checklist), "- [ ] Third |");
-    assert_eq!(chosen("> Quoted /", BlockItem::Text), "Quoted |");
+    assert_eq!(chosen("> Quoted /", BlockItem::Text), "> Quoted |");
     assert_eq!(chosen("  - Nested /", BlockItem::Checklist), "  - [ ] Nested |");
+}
+
+#[test]
+fn quotes_stay_and_only_the_inner_marker_changes() {
+    assert_eq!(chosen("> - item /", BlockItem::Checklist), "> - [ ] item |");
+    assert_eq!(chosen("> # Title /", BlockItem::Text), "> Title |");
+    assert_eq!(chosen("> > deep /", BlockItem::Heading1), "> > # deep |");
+    assert_eq!(chosen("- [ ] # x /", BlockItem::Text), "x |");
+    assert_eq!(chosen("> /", BlockItem::Heading1), "> # |");
+    assert_eq!(chosen("> said /", BlockItem::Quote), "> said |");
+    assert_eq!(chosen("> ls /", BlockItem::Code), "> ```\n> ls |\n> ```");
+}
+
+#[test]
+fn a_table_cell_offers_only_the_items_that_insert_text() {
+    let text = "| a | b |\n| --- | --- |\n| c | d /";
+    let trigger = at_end(text).expect("the menu opens in a cell");
+    assert!(trigger.in_table);
+    let titles: Vec<&str> = items_for(&trigger).iter().map(|i| i.title).collect();
+    assert_eq!(titles, ["Today's date", "Link to a note"]);
+    let out = apply_item(text, &trigger.range, BlockItem::Date, "today").apply(text);
+    assert_eq!(out, "| a | b |\n| --- | --- |\n| c | d today");
+    assert!(!at_end("Ideas /").expect("a paragraph").in_table);
+    assert_eq!(items_for(&at_end("Ideas /").expect("a paragraph")).len(), SLASH_ITEMS.len());
+}
+
+#[test]
+fn a_table_on_a_line_with_a_marker_keeps_the_marker_line_text() {
+    assert_eq!(chosen("- Times /", BlockItem::Table), format!("- Times\n\n| |{}\n\n", &TABLE[2..]));
 }
 
 #[test]
