@@ -216,40 +216,119 @@ fn files_of(ctx: &PullContext<'_>, tree: &str) -> Option<Vec<TreeChange>> {
     r.ok().then(|| parse_ls_tree(&r.stdout))
 }
 
+#[derive(Default)]
+struct Names {
+    files: HashSet<String>,
+    folders: HashMap<String, BTreeSet<String>>,
+}
+
+impl Names {
+    fn of(files: &[TreeChange]) -> Self {
+        let mut names = Self::default();
+        for file in files {
+            let parts: Vec<&str> = file.path.split('/').collect();
+            for depth in 1..parts.len() {
+                names.folders.entry(parts[..depth].join("/").to_lowercase()).or_default().insert(parts[depth - 1].to_owned());
+            }
+            names.files.insert(file.path.clone());
+        }
+        names
+    }
+
+    fn folder(&self, key: &str) -> Option<&String> {
+        self.folders.get(key).and_then(BTreeSet::first)
+    }
+
+    fn has_both(&self, key: &str) -> bool {
+        self.folders.get(key).is_some_and(|spellings| spellings.len() > 1)
+    }
+}
+
+struct Sided {
+    ours: Names,
+    theirs: Names,
+    base: Names,
+}
+
+impl Sided {
+    fn folder_name<'a>(&'a self, key: &str, name: &'a str) -> &'a str {
+        if self.ours.has_both(key) || self.theirs.has_both(key) {
+            return name;
+        }
+        match (self.ours.folder(key), self.theirs.folder(key)) {
+            (Some(ours), Some(theirs)) if self.base.folder(key) == Some(ours) => theirs,
+            (Some(ours), _) => ours,
+            (None, Some(theirs)) => theirs,
+            (None, None) => name,
+        }
+    }
+
+    fn settled_path(&self, ctx: &PullContext<'_>, path: &str) -> String {
+        let parts: Vec<&str> = path.split('/').collect();
+        let mut settled = String::new();
+        for (i, name) in parts[..parts.len() - 1].iter().enumerate() {
+            let wanted = self.folder_name(&parts[..=i].join("/").to_lowercase(), name);
+            let same = ctx.disk.same_entry(&ctx.abs(&format!("{settled}{name}")), &ctx.abs(&format!("{settled}{wanted}")));
+            settled += if same { wanted } else { name };
+            settled.push('/');
+        }
+        settled + parts[parts.len() - 1]
+    }
+
+    fn rank(&self, path: &str) -> (bool, bool) {
+        (!self.ours.files.contains(path), self.theirs.files.contains(path))
+    }
+
+    fn side_by_side(&self, a: &str, b: &str) -> bool {
+        [&self.ours, &self.theirs].iter().any(|side| side.files.contains(a) && side.files.contains(b))
+    }
+}
+
 fn settle_spellings(ctx: &PullContext<'_>, merged_tree: &str, ours: &str, theirs: &str, stamp: &str) -> Option<(String, Vec<String>)> {
+    let names = |tree: &str| files_of(ctx, tree).map(|files| Names::of(&files));
+    let base = ctx.run(&["merge-base", ours, theirs], None, None, &[]);
+    let base = if base.ok() { names(base.stdout.trim())? } else { Names::default() };
+    let sides = Sided { ours: names(ours)?, theirs: names(theirs)?, base };
     let mut files = files_of(ctx, merged_tree)?;
     files.retain(|f| is_tracked(&f.path));
-    let mut taken: HashSet<String> = files.iter().map(|f| f.path.to_lowercase()).collect();
-    if taken.len() == files.len() {
-        return Some((merged_tree.to_owned(), Vec::new()));
-    }
-    let names = |tree: &str| files_of(ctx, tree).map(|files| files.into_iter().map(|f| f.path).collect::<HashSet<String>>());
-    let (in_ours, in_theirs) = (names(ours)?, names(theirs)?);
-    let mut kept: HashMap<String, &TreeChange> = HashMap::new();
-    let rank = |f: &TreeChange| (!in_ours.contains(&f.path), in_theirs.contains(&f.path));
-    for file in &files {
-        let keep = kept.entry(file.path.to_lowercase()).or_insert(file);
-        if rank(file) < rank(keep) {
-            *keep = file;
+    let settled: Vec<String> = files.iter().map(|f| sides.settled_path(ctx, &f.path)).collect();
+    let mut kept: HashMap<String, usize> = HashMap::new();
+    for (i, path) in settled.iter().enumerate() {
+        let keep = kept.entry(path.to_lowercase()).or_insert(i);
+        if sides.rank(&files[i].path) < sides.rank(&files[*keep].path) {
+            *keep = i;
         }
     }
-    let mut lines: Vec<String> = Vec::new();
+    let mut taken: HashSet<String> = kept.keys().cloned().collect();
+    let mut removed: Vec<String> = Vec::new();
+    let mut added: Vec<String> = Vec::new();
     let mut copies: Vec<String> = Vec::new();
-    for file in &files {
-        let keep = kept[&file.path.to_lowercase()];
-        let side_by_side = [&in_ours, &in_theirs].iter().any(|side| side.contains(&keep.path) && side.contains(&file.path));
-        if keep.path == file.path || side_by_side || !ctx.disk.same_entry(&ctx.abs(&keep.path), &ctx.abs(&file.path)) {
+    for (i, file) in files.iter().enumerate() {
+        let at = kept[&settled[i].to_lowercase()];
+        let (keep, keep_path) = (&files[at], &settled[at]);
+        let is_double = i != at && !sides.side_by_side(&keep.path, &file.path) && ctx.disk.same_entry(&ctx.abs(&keep.path), &ctx.abs(&file.path));
+        if !is_double && settled[i] == file.path {
             continue;
         }
-        lines.push(format!("0 {}\t{}", "0".repeat(40), file.path));
-        if let (Some(oid), true) = (&file.new_oid, file.new_oid != keep.new_oid) {
-            let copy = conflict_name(&keep.path, stamp, &mut |c| taken.contains(&c.to_lowercase()) || ctx.disk.may_exist(&ctx.abs(c)));
-            taken.insert(copy.to_lowercase());
-            lines.push(format!("{} {oid} 0\t{copy}", file.mode));
-            copies.push(copy);
+        removed.push(format!("0 {}\t{}", "0".repeat(40), file.path));
+        if is_double && file.new_oid == keep.new_oid {
+            continue;
         }
+        let path = if is_double {
+            let copy = conflict_name(keep_path, stamp, &mut |c| taken.contains(&c.to_lowercase()) || ctx.disk.may_exist(&ctx.abs(c)));
+            taken.insert(copy.to_lowercase());
+            copies.push(copy.clone());
+            copy
+        } else {
+            settled[i].clone()
+        };
+        added.push(format!("{} {} 0\t{path}", file.mode, file.new_oid.as_deref()?));
     }
-    if lines.is_empty() { Some((merged_tree.to_owned(), copies)) } else { edited_tree(ctx, merged_tree, &lines).map(|tree| (tree, copies)) }
+    if removed.is_empty() {
+        return Some((merged_tree.to_owned(), copies));
+    }
+    removed.extend(added);
+    edited_tree(ctx, merged_tree, &removed).map(|tree| (tree, copies))
 }
 
 #[derive(Clone, Debug)]

@@ -257,6 +257,23 @@ fn a_folder_rename_carries_notes_with_capital_extensions() {
     assert!(names.iter().all(|n| n.starts_with("Folder/")), "{names:?}");
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_tracked_note_that_is_now_ignored_stays_in_history_through_a_case_only_rename() {
+    let dir = tmp();
+    let tree = tmp();
+    let mut h = history_with(dir.path(), uniform_timing(10), tree_hooks(tree.path()));
+    h.configure(true, "");
+    write(&tree.path().join("note.md"), "one\n");
+    assert_eq!(h.commit(T0, None), CommitResult::Committed);
+    write(&tree.path().join(".gitignore"), "note.md\nNote.md\n");
+    fs::rename(tree.path().join("note.md"), tree.path().join("Note.md")).expect("rename");
+    write(&tree.path().join("Note.md"), "two\n");
+    assert_eq!(h.commit(T0, None), CommitResult::Committed);
+    assert_eq!(tracked(&h), ["Note.md"]);
+    assert_eq!(git(h.dir(), &["show", "HEAD:Note.md"]), "two");
+}
+
 #[test]
 fn a_case_only_rename_outside_ascii_leaves_one_name() {
     let dir = tmp();
