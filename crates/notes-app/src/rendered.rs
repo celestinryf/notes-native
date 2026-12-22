@@ -1,16 +1,18 @@
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, FontStyle, FontWeight, HighlightStyle, ListAlignment, ListState, Pixels, SharedString, StrikethroughStyle, StyledText, UnderlineStyle, Window, div, list, px,
-    relative, svg,
+    AnyElement, App, FontStyle, FontWeight, HighlightStyle, ListAlignment, ListState, Pixels, SharedString, StrikethroughStyle, StyledText, TextLayout, UnderlineStyle, Window,
+    canvas, div, fill, list, point, px, relative, size, svg,
 };
 use notes_core::links::{wiki_link_label, wiki_link_name};
+use notes_core::live_marks::{Shown, shows_whole_source};
 use notes_core::markdown::{Align, Block, BlockKind, Inline, InlineKind, parse};
 
-use crate::editor::{BODY_LINE_HEIGHT, EDITOR_FONT, caret_color, source_features};
+use crate::editor::{BODY_LINE_HEIGHT, EDITOR_FONT, caret_color, selection_color, source_features};
 use crate::theme::{Color, FONT_DISPLAY, FONT_MONO, FONT_SANS, Mode, R_MD, R_XS, S1, S3, S4, S5, Theme};
 
 pub const PARAGRAPH_AFTER: f32 = 0.75;
@@ -43,6 +45,7 @@ pub const MATH_SPACE: f32 = 0.75;
 pub const LINK_UNDERLINE: Pixels = px(1.0);
 pub const UNRESOLVED_UNDERLINE: Pixels = px(2.0);
 pub const LIST_OVERDRAW: Pixels = px(800.0);
+pub const CARET_W: Pixels = px(2.0);
 
 fn em(share: f32) -> Pixels {
     EDITOR_FONT * share
@@ -111,6 +114,298 @@ pub struct Look<'a> {
     pub theme: &'static Theme,
     pub note: &'a str,
     pub unresolved: &'a HashSet<String>,
+    pub live: Option<&'a LiveLook>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceMap {
+    pub starts: Vec<(usize, usize)>,
+    pub range: Range<usize>,
+    pub visible_end: usize,
+    pub display_len: usize,
+}
+
+impl SourceMap {
+    pub fn to_source(&self, display: usize) -> usize {
+        match self.starts.binary_search_by_key(&display, |&(d, _)| d) {
+            Ok(i) => self.starts[i].1,
+            Err(i) => self.starts.get(i).map_or(self.visible_end, |&(_, s)| s),
+        }
+    }
+
+    pub fn to_display(&self, source: usize) -> usize {
+        let i = self.starts.partition_point(|&(_, s)| s < source);
+        self.starts.get(i).map_or(self.display_len, |&(d, _)| d)
+    }
+
+    pub fn claims(&self, source: usize) -> bool {
+        self.range.start <= source && source <= self.range.end
+    }
+
+    pub fn is_visible(&self, source: usize) -> bool {
+        source == self.visible_end || self.starts.binary_search_by_key(&source, |&(_, s)| s).is_ok()
+    }
+}
+
+#[derive(Clone)]
+pub struct Hit {
+    pub source: Range<usize>,
+    pub map: Rc<SourceMap>,
+    pub layout: TextLayout,
+}
+
+pub struct LiveLook {
+    pub shown: Shown,
+    pub selection: Range<usize>,
+    pub caret: Option<usize>,
+    pub hits: Rc<RefCell<Vec<Hit>>>,
+    hidden: RefCell<Vec<Range<usize>>>,
+    covered: RefCell<Vec<usize>>,
+}
+
+impl LiveLook {
+    pub fn new(shown: Shown, selection: Range<usize>, caret: Option<usize>, hits: Rc<RefCell<Vec<Hit>>>) -> Self {
+        Self { shown, selection, caret, hits, hidden: RefCell::new(Vec::new()), covered: RefCell::new(Vec::new()) }
+    }
+
+    pub fn cover(&self, text: &str, block: &Block) {
+        if self.covered.borrow().contains(&block.range.start) {
+            return;
+        }
+        self.covered.borrow_mut().push(block.range.start);
+        let found = hidden_marks(text, std::slice::from_ref(block), &self.shown);
+        let mut hidden = self.hidden.borrow_mut();
+        let at = hidden.partition_point(|r| r.start < block.range.start);
+        hidden.splice(at..at, found);
+    }
+
+    fn is_hidden(&self, at: usize) -> bool {
+        let hidden = self.hidden.borrow();
+        let i = hidden.partition_point(|r| r.start <= at);
+        i > 0 && at < hidden[i - 1].end
+    }
+
+    fn starts_shown_mark(&self, at: usize) -> bool {
+        self.shown.marks.iter().any(|m| m.start == at && !m.is_empty())
+    }
+
+    fn in_shown_mark(&self, at: usize) -> bool {
+        self.shown.marks.iter().any(|m| m.start <= at && at < m.end)
+    }
+
+    pub fn shows_source(&self, range: &Range<usize>) -> bool {
+        self.shown.shows_source(range)
+    }
+
+    pub fn shows_mark(&self, mark: &Range<usize>) -> bool {
+        self.shown.shows_mark(mark)
+    }
+}
+
+pub fn hidden_marks(text: &str, blocks: &[Block], shown: &Shown) -> Vec<Range<usize>> {
+    fn inlines(list: &[Inline], out: &mut Vec<(Range<usize>, Range<usize>)>) {
+        for i in list {
+            out.extend(i.marks.iter().map(|m| (m.clone(), m.clone())));
+            if let InlineKind::WikiLink { raw, .. } = &i.kind
+                && let Some(bar) = raw.find('|')
+                && let (Some(open), Some(close)) = (i.marks.first(), i.marks.last())
+            {
+                out.push((close.clone(), open.end..open.end + bar + 1));
+            }
+            inlines(&i.children, out);
+        }
+    }
+    fn blocks_of(text: &str, list: &[Block], out: &mut Vec<(Range<usize>, Range<usize>)>) {
+        for b in list {
+            match (&b.kind, b.marks.as_slice()) {
+                (BlockKind::CodeFence { .. }, [open, rest @ ..]) => {
+                    let after = if text.as_bytes().get(open.end) == Some(&b'\n') { open.end + 1 } else { open.end };
+                    out.push((open.clone(), open.start..after));
+                    for close in rest {
+                        let before = if close.start > after && text.as_bytes().get(close.start - 1) == Some(&b'\n') { close.start - 1 } else { close.start };
+                        out.push((close.clone(), before..close.end));
+                    }
+                }
+                (BlockKind::Rule, _) => {}
+                _ => out.extend(b.marks.iter().map(|m| (m.clone(), m.clone()))),
+            }
+            inlines(&b.inlines, out);
+            blocks_of(text, &b.children, out);
+        }
+    }
+    let mut all = Vec::new();
+    blocks_of(text, blocks, &mut all);
+    let mut hidden: Vec<Range<usize>> = all
+        .into_iter()
+        .filter(|(mark, cut)| !cut.is_empty() && !shown.shows_mark(mark) && !shown.source.iter().any(|w| w.start <= cut.start && cut.end <= w.end))
+        .map(|(_, cut)| cut)
+        .collect();
+    hidden.sort_by_key(|r| (r.start, r.end));
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(hidden.len());
+    for r in hidden {
+        match merged.last_mut() {
+            Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+            _ => merged.push(r),
+        }
+    }
+    merged
+}
+
+const STRONG: u16 = 1;
+const EM: u16 = 2;
+const STRIKE: u16 = 4;
+const CODE: u16 = 8;
+const LINK: u16 = 16;
+const WIKI: u16 = 32;
+const UNRESOLVED: u16 = 64;
+const QUIET: u16 = 128;
+const MONO: u16 = 256;
+const MARK: u16 = 512;
+const SELECTED: u16 = 1024;
+
+fn spans_of(inlines: &[Inline], look: &Look, out: &mut Vec<(Range<usize>, u16)>, breaks: &mut Vec<Range<usize>>) {
+    for i in inlines {
+        let flag = match &i.kind {
+            InlineKind::Strong => STRONG,
+            InlineKind::Emphasis => EM,
+            InlineKind::Strike => STRIKE,
+            InlineKind::Code { .. } => CODE | MONO,
+            InlineKind::Link { .. } => LINK,
+            InlineKind::WikiLink { raw, embed: false } => WIKI | if look.is_unresolved(raw) { UNRESOLVED } else { 0 },
+            InlineKind::WikiLink { embed: true, .. } | InlineKind::Image { .. } => QUIET,
+            InlineKind::Math { .. } | InlineKind::Html { .. } => MONO,
+            InlineKind::HardBreak => {
+                breaks.push(i.range.clone());
+                0
+            }
+            _ => 0,
+        };
+        if flag != 0 {
+            out.push((i.range.clone(), flag));
+        }
+        spans_of(&i.children, look, out, breaks);
+    }
+}
+
+fn live_style(flags: u16, look: &Look, base: HighlightStyle) -> HighlightStyle {
+    let t = look.theme;
+    let mut style = base;
+    let on = |bit: u16| flags & bit != 0;
+    if on(STRONG) {
+        style = over(style, HighlightStyle { font_weight: Some(FontWeight(STRONG_WEIGHT)), ..HighlightStyle::default() });
+    }
+    if on(EM) {
+        style = over(style, HighlightStyle { font_style: Some(FontStyle::Italic), ..HighlightStyle::default() });
+    }
+    if on(STRIKE) {
+        style = over(style, HighlightStyle { strikethrough: Some(StrikethroughStyle { thickness: px(1.0), color: None }), ..HighlightStyle::default() });
+    }
+    if on(CODE) {
+        style = over(style, HighlightStyle { background_color: Some(t.well.into()), ..HighlightStyle::default() });
+    }
+    if on(LINK) || (on(WIKI) && !on(UNRESOLVED)) {
+        style = over(style, look.underlined(t.accent_text, LINK_UNDERLINE));
+    }
+    if on(UNRESOLVED) {
+        style = over(style, look.underlined(t.fg_2, UNRESOLVED_UNDERLINE));
+    }
+    if on(QUIET) {
+        style = over(style, look.colored(t.fg_2));
+    }
+    if on(MARK) {
+        style.color = Some(t.fg_3.into());
+        style.underline = None;
+    }
+    if on(SELECTED) {
+        style.background_color = Some(selection_color(t).into());
+    }
+    style
+}
+
+pub fn live_drawn(range: &Range<usize>, inlines: &[Inline], look: &Look, live: &LiveLook, base: HighlightStyle, code: bool) -> (Drawn, SourceMap) {
+    let mut spans = Vec::new();
+    let mut breaks = Vec::new();
+    if !code {
+        spans_of(inlines, look, &mut spans, &mut breaks);
+    }
+    let mut d = Drawn::default();
+    let mut map = SourceMap { range: range.clone(), visible_end: range.start, ..SourceMap::default() };
+    let mut run: Option<(usize, u16)> = None;
+    let flush = |d: &mut Drawn, run: Option<(usize, u16)>, end: usize| {
+        if let Some((start, flags)) = run.filter(|(start, _)| *start < end) {
+            let range = start..end;
+            if flags & MONO != 0 || code {
+                match d.mono.last_mut() {
+                    Some(last) if last.end == start => last.end = end,
+                    _ => d.mono.push(range.clone()),
+                }
+            }
+            d.runs.push((range, live_style(flags, look, base)));
+        }
+    };
+    let source = look.note.get(range.clone()).unwrap_or("");
+    for (offset, c) in source.char_indices() {
+        let at = range.start + offset;
+        if live.is_hidden(at) {
+            continue;
+        }
+        let mut flags = spans.iter().filter(|(r, _)| r.contains(&at)).fold(0, |f, (_, flag)| f | flag);
+        if live.in_shown_mark(at) {
+            flags |= MARK;
+        }
+        if live.selection.start <= at && at < live.selection.end {
+            flags |= SELECTED;
+        }
+        let keep_line = code || breaks.iter().any(|b| b.contains(&at)) || live.starts_shown_mark(at + 1);
+        let shown_char = if c == '\n' && !keep_line { ' ' } else { c };
+        if run.map(|(_, f)| f) != Some(flags) {
+            let here = d.text.len();
+            flush(&mut d, run, here);
+            run = Some((here, flags));
+        }
+        map.starts.push((d.text.len(), at));
+        d.text.push(shown_char);
+        map.visible_end = at + c.len_utf8();
+    }
+    let end = d.text.len();
+    flush(&mut d, run, end);
+    map.display_len = end;
+    (d, map)
+}
+
+fn live_element(range: &Range<usize>, inlines: &[Inline], look: &Look, live: &LiveLook, base: HighlightStyle, code: bool) -> AnyElement {
+    let (d, map) = live_drawn(range, inlines, look, live, base, code);
+    let caret_color: gpui_kit::Hsla = caret_color(look.theme).into();
+    let caret = live.caret.filter(|c| map.claims(*c)).map(|c| map.to_display(c));
+    let map = Rc::new(map);
+    let mono: Vec<(Range<usize>, SharedString)> = d.mono.into_iter().map(|r| (r, SharedString::from(FONT_MONO))).collect();
+    let text = if d.text.is_empty() { " ".to_owned() } else { d.text };
+    let styled = StyledText::new(text).with_highlights(d.runs).with_font_family_overrides(mono);
+    let layout = styled.layout().clone();
+    let hits = live.hits.clone();
+    let source = range.clone();
+    div()
+        .relative()
+        .w_full()
+        .child(styled)
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    hits.borrow_mut().push(Hit { source: source.clone(), map: map.clone(), layout: layout.clone() });
+                    if let Some(at) = caret
+                        && let Some(p) = layout.position_for_index(at)
+                    {
+                        window.paint_quad(fill(gpui_kit::Bounds { origin: point(p.x, p.y), size: size(CARET_W, layout.line_height()) }, caret_color));
+                    }
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+        .into_any_element()
 }
 
 impl Look<'_> {
@@ -297,10 +592,32 @@ fn base_style(ctx: Ctx, look: &Look) -> HighlightStyle {
     }
 }
 
+fn inline_text(block: &Block, look: &Look, base: HighlightStyle) -> AnyElement {
+    match look.live {
+        Some(live) => live_element(&block.range, &block.inlines, look, live, base, false),
+        None => text_element(drawn(&block.inlines, look, base)),
+    }
+}
+
+fn source_block(block: &Block, look: &Look, live: &LiveLook) -> AnyElement {
+    div()
+        .debug_selector(|| "rendered-source-block".into())
+        .w_full()
+        .font_features(source_features())
+        .child(live_element(&block.range, &[], look, live, HighlightStyle::default(), true))
+        .into_any_element()
+}
+
 fn block_element(block: &Block, look: &Look, ctx: Ctx) -> AnyElement {
     let t = look.theme;
+    if let Some(live) = look.live
+        && shows_whole_source(&block.kind)
+        && live.shows_source(&block.range)
+    {
+        return source_block(block, look, live);
+    }
     match &block.kind {
-        BlockKind::Paragraph => div().w_full().child(text_element(drawn(&block.inlines, look, base_style(ctx, look)))).into_any_element(),
+        BlockKind::Paragraph => div().w_full().child(inline_text(block, look, base_style(ctx, look))).into_any_element(),
         BlockKind::Heading { level } => {
             let size = heading_size(*level);
             let display = *level <= 3;
@@ -311,12 +628,13 @@ fn block_element(block: &Block, look: &Look, ctx: Ctx) -> AnyElement {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(size)
                 .line_height(relative(HEADING_LINE_HEIGHT))
-                .child(text_element(drawn(&block.inlines, look, base_style(ctx, look))))
+                .child(inline_text(block, look, base_style(ctx, look)))
                 .into_any_element()
         }
         BlockKind::Quote => div().w_full().border_l_2().border_color(t.line_2).pl(S4).text_color(t.fg_2).italic().child(stacked(&block.children, look, ctx)).into_any_element(),
         BlockKind::BulletList { .. } | BlockKind::OrderedList { .. } => list_element(block, look, ctx),
         BlockKind::ListItem { .. } => stacked(&block.children, look, Ctx { place: Place::Item, ..ctx }),
+        BlockKind::CodeFence { .. } | BlockKind::IndentedCode { .. } if look.live.is_some() => live_code_element(block, look),
         BlockKind::CodeFence { code, .. } | BlockKind::IndentedCode { code } => code_element(code.strip_suffix('\n').unwrap_or(code), block.range.start, look),
         BlockKind::MathBlock { .. } => mono_element(look.source(&block.range)),
         BlockKind::Html { html } => mono_element(html.strip_suffix('\n').unwrap_or(html)),
@@ -332,7 +650,7 @@ fn mono_element(text: &str) -> AnyElement {
     div().w_full().font_features(source_features()).child(text_element(d)).into_any_element()
 }
 
-fn code_element(code: &str, at: usize, look: &Look) -> AnyElement {
+fn code_box(look: &Look) -> gpui_kit::Div {
     let t = look.theme;
     div()
         .debug_selector(|| "rendered-code".into())
@@ -345,9 +663,27 @@ fn code_element(code: &str, at: usize, look: &Look) -> AnyElement {
         .font_features(source_features())
         .text_size(em(CODE_SIZE))
         .line_height(relative(CODE_LINE_HEIGHT))
+}
+
+fn code_element(code: &str, at: usize, look: &Look) -> AnyElement {
+    code_box(look)
         .child(
             div().id(("rendered-code", at)).w_full().overflow_x_scroll().flex().flex_row().child(div().flex_none().whitespace_nowrap().child(SharedString::from(code.to_owned()))),
         )
+        .into_any_element()
+}
+
+fn live_code_element(block: &Block, look: &Look) -> AnyElement {
+    let Some(live) = look.live else { return div().into_any_element() };
+    code_box(look)
+        .child(div().id(("rendered-code", block.range.start)).w_full().overflow_x_scroll().flex().flex_row().child(div().flex_none().whitespace_nowrap().child(live_element(
+            &block.range,
+            &[],
+            look,
+            live,
+            HighlightStyle::default(),
+            true,
+        ))))
         .into_any_element()
 }
 
@@ -395,6 +731,8 @@ fn list_element(list: &Block, look: &Look, ctx: Ctx) -> AnyElement {
             None => px(0.0),
         };
         let task = if let BlockKind::ListItem { task } = item.kind { task } else { None };
+        let marks = item.marks.first().map(|first| first.start..item.marks.last().map_or(first.end, |last| last.end));
+        let shown_marker = look.live.zip(marks).filter(|(live, _)| item.marks.iter().any(|m| live.shows_mark(m)));
         let body = match task {
             Some(checked) => div()
                 .w_full()
@@ -402,12 +740,33 @@ fn list_element(list: &Block, look: &Look, ctx: Ctx) -> AnyElement {
                 .flex_row()
                 .items_start()
                 .gap(TASK_GAP)
-                .child(task_box(checked, t))
+                .child(match &shown_marker {
+                    Some((live, range)) => div().flex_none().child(live_element(range, &[], look, live, base_style(ctx, look), false)).into_any_element(),
+                    None => task_box(checked, t),
+                })
                 .child(div().flex_1().min_w_0().child(stacked(&item.children, look, Ctx { done: ctx.done || checked, ..inner })))
                 .into_any_element(),
             None => {
                 let number = start.map(|s| s + n as u64);
-                div().relative().w_full().child(marker(bullet, number, indent, t)).child(stacked(&item.children, look, inner)).into_any_element()
+                let slot = match &shown_marker {
+                    Some((live, range)) => {
+                        let line = EDITOR_FONT * BODY_LINE_HEIGHT;
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left(-indent)
+                            .w(indent)
+                            .h(line)
+                            .flex()
+                            .flex_row()
+                            .justify_end()
+                            .text_color(t.fg_3)
+                            .child(div().flex_none().child(live_element(range, &[], look, live, HighlightStyle::default(), false)))
+                            .into_any_element()
+                    }
+                    None => marker(bullet, number, indent, t),
+                };
+                div().relative().w_full().child(slot).child(stacked(&item.children, look, inner)).into_any_element()
             }
         };
         column = column.child(div().w_full().pt(gap).child(body));
@@ -426,7 +785,11 @@ fn table_element(table: &Block, look: &Look, ctx: Ctx) -> AnyElement {
         for (c, cell) in cells.into_iter().enumerate() {
             let align = aligns.get(c).copied().unwrap_or(Align::None);
             let inlines: &[Inline] = cell.map_or(&[], |b| &b.inlines);
-            let content = div().debug_selector(move || format!("rendered-cell-{r}-{c}")).min_w_0().child(text_element(drawn(inlines, look, base_style(ctx, look))));
+            let text = match (look.live, cell) {
+                (Some(_), Some(cell)) => inline_text(cell, look, base_style(ctx, look)),
+                _ => text_element(drawn(inlines, look, base_style(ctx, look))),
+            };
+            let content = div().debug_selector(move || format!("rendered-cell-{r}-{c}")).min_w_0().child(text);
             let holder = div()
                 .debug_selector(move || format!("rendered-cell-box-{r}-{c}"))
                 .flex_1()
@@ -480,30 +843,46 @@ pub struct RenderedNote {
 impl RenderedNote {
     pub fn new(text: String, resolve: impl FnOnce(&[String]) -> Vec<Option<String>>) -> Self {
         let blocks = parse(&text);
-        let names = wiki_names(&blocks);
-        let found = resolve(&names);
-        let unresolved = names.into_iter().zip(found.into_iter().chain(std::iter::repeat(None))).filter(|(_, id)| id.is_none()).map(|(name, _)| name).collect();
+        let unresolved = unresolved_names(&blocks, resolve);
         let gaps = row_gaps(&blocks);
         Self { text, blocks, gaps, unresolved }
     }
 
     pub fn look(&self, theme: &'static Theme) -> Look<'_> {
-        Look { theme, note: &self.text, unresolved: &self.unresolved }
+        Look { theme, note: &self.text, unresolved: &self.unresolved, live: None }
     }
 
     pub fn row(&self, ix: usize, theme: &'static Theme) -> AnyElement {
-        let Some(block) = self.blocks.get(ix) else { return div().into_any_element() };
-        let look = self.look(theme);
-        let top = if ix == 0 { S1 } else { self.gaps.get(ix).copied().unwrap_or(px(0.0)) };
-        let bottom = if ix + 1 == self.blocks.len() { top_margins(block).after + S5 } else { px(0.0) };
-        div()
-            .debug_selector(move || format!("rendered-row-{ix}"))
-            .w_full()
-            .pt(top)
-            .pb(bottom)
-            .child(block_element(block, &look, Ctx { place: Place::Top, depth: 0, done: false }))
-            .into_any_element()
+        block_row(&self.blocks, &self.gaps, ix, &self.look(theme))
     }
+}
+
+pub fn unresolved_names(blocks: &[Block], resolve: impl FnOnce(&[String]) -> Vec<Option<String>>) -> HashSet<String> {
+    let names = wiki_names(blocks);
+    let found = resolve(&names);
+    names.into_iter().zip(found.into_iter().chain(std::iter::repeat(None))).filter(|(_, id)| id.is_none()).map(|(name, _)| name).collect()
+}
+
+pub fn block_row(blocks: &[Block], gaps: &[Pixels], ix: usize, look: &Look) -> AnyElement {
+    let Some(block) = blocks.get(ix) else { return div().into_any_element() };
+    let top = if ix == 0 { S1 } else { gaps.get(ix).copied().unwrap_or(px(0.0)) };
+    let bottom = if ix + 1 == blocks.len() { top_margins(block).after + S5 } else { px(0.0) };
+    div()
+        .debug_selector(move || format!("rendered-row-{ix}"))
+        .w_full()
+        .pt(top)
+        .pb(bottom)
+        .child(block_element(block, look, Ctx { place: Place::Top, depth: 0, done: false }))
+        .into_any_element()
+}
+
+pub fn gap_row(at: usize, first: bool, look: &Look, live: &LiveLook) -> AnyElement {
+    div()
+        .debug_selector(|| "rendered-gap-row".into())
+        .w_full()
+        .pt(if first { S1 } else { em(PARAGRAPH_AFTER) })
+        .child(live_element(&(at..at), &[], look, live, HighlightStyle::default(), false))
+        .into_any_element()
 }
 
 pub fn rendered_list() -> ListState {

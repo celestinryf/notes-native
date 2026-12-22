@@ -34,7 +34,7 @@ fn file(id: &str, path: &str, body: &str) -> Value {
 }
 
 fn library(notes: Vec<Value>) -> Value {
-    json!({ "schemaVersion": 1, "settings": {}, "folders": [], "vaults": [], "notes": notes })
+    json!({ "schemaVersion": 1, "settings": { "editorMode": "source" }, "folders": [], "vaults": [], "notes": notes })
 }
 
 fn writable(dir: &Path) -> OpenLibrary {

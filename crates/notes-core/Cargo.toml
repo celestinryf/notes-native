@@ -26,6 +26,7 @@ base64.workspace = true
 keyring.workspace = true
 ureq.workspace = true
 markdown-it.workspace = true
+unicode-segmentation.workspace = true
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 trash.workspace = true

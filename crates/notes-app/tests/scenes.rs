@@ -53,6 +53,7 @@ mod scenes {
         Source,
         Spelling,
         Table,
+        Writable,
     }
 
     struct Shot {
@@ -86,6 +87,8 @@ mod scenes {
         Shot { name: "list-search", library: Library::Sample, size: FULL, scene: list_search, pointer: None },
         Shot { name: "palette", library: Library::Sample, size: FULL, scene: palette, pointer: None },
         Shot { name: "palette-query", library: Library::Sample, size: FULL, scene: palette_query, pointer: None },
+        Shot { name: "caret-marks", library: Library::Writable, size: FULL, scene: caret_in_bold, pointer: None },
+        Shot { name: "caret-marks-heading", library: Library::Writable, size: FULL, scene: caret_on_heading, pointer: None },
     ];
 
     const MISSPELLED: [&str; 4] = ["teh", "seperate", "wrod", "lsit"];
@@ -121,6 +124,7 @@ mod scenes {
 
     fn with_trip_notes(now: i64) -> Value {
         let mut library = sample_library(now);
+        library["settings"]["editorMode"] = json!("source");
         if let Some(notes) = library["notes"].as_array_mut() {
             notes.push(json!({ "id": "n-trip", "title": "Trip notes", "body": TRIP_NOTES, "tags": [], "folderId": null, "pinned": true, "createdAt": now, "updatedAt": now }));
         }
@@ -153,6 +157,7 @@ mod scenes {
         let trail = dir.join("trail.js");
         std::fs::write(&trail, TRAIL_JS).expect("trail.js is written");
         let mut library = sample_library(now);
+        library["settings"]["editorMode"] = json!("source");
         if let Some(notes) = library["notes"].as_array_mut() {
             for note in notes.iter_mut().filter(|n| n["id"] == "n-plan") {
                 let body = note["body"].as_str().unwrap_or_default().to_owned();
@@ -192,6 +197,24 @@ mod scenes {
 
     fn open_q4_planning(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         view.open_note("n-plan", false, window, cx);
+    }
+
+    fn caret_at(view: &mut NotesWindow, find: &str, into: usize, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_q4_planning(view, window, cx);
+        let Some(live) = view.note_view().read(cx).live_note().cloned() else { return };
+        live.update(cx, |live, cx| {
+            let at = live.text().find(find).map_or(0, |at| at + into);
+            live.set_selection(at..at, cx);
+            live.focus(window, cx);
+        });
+    }
+
+    fn caret_in_bold(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        caret_at(view, "40 seconds", "40 se".len(), window, cx);
+    }
+
+    fn caret_on_heading(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        caret_at(view, "## Open questions", "## Open qu".len(), window, cx);
     }
 
     fn main(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
@@ -287,7 +310,8 @@ mod scenes {
                 show: false,
                 ..window::window_options(cx)
             };
-            let opened = if matches!(shot.library, Library::Spelling | Library::Source) { writable_at(library, SCENE_NOW) } else { open_at(library, SCENE_NOW) };
+            let opened =
+                if matches!(shot.library, Library::Spelling | Library::Source | Library::Writable) { writable_at(library, SCENE_NOW) } else { open_at(library, SCENE_NOW) };
             window::open(opened, options, cx)
         });
         cx.run_until_parked();
@@ -325,6 +349,8 @@ mod scenes {
         write(trip.path(), &with_trip_notes(SCENE_NOW));
         let table = tempfile::tempdir().expect("a scratch folder");
         write(table.path(), &with_aligned_table(SCENE_NOW));
+        let writable = tempfile::tempdir().expect("a scratch folder");
+        write_sample_library(writable.path(), SCENE_NOW).expect("the sample library is written");
         for shot in SCENES {
             let library = match shot.library {
                 Library::Sample => sample.path(),
@@ -333,6 +359,7 @@ mod scenes {
                 Library::Source => files.path(),
                 Library::Spelling => trip.path(),
                 Library::Table => table.path(),
+                Library::Writable => writable.path(),
             };
             for (theme, appearance) in THEMES {
                 render(shot, theme, appearance, library, &out);

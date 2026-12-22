@@ -80,7 +80,7 @@ fn writable(dir: &Path) -> OpenLibrary {
 
 fn start<'a>(cx: &'a mut TestAppContext, notes: Vec<Value>, fake: &Rc<Fake>) -> (&'a mut VisualTestContext, Entity<NotesWindow>, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("a scratch folder");
-    write(dir.path(), &json!({ "schemaVersion": 1, "settings": {}, "folders": [], "vaults": [], "notes": notes }));
+    write(dir.path(), &json!({ "schemaVersion": 1, "settings": { "editorMode": "source" }, "folders": [], "vaults": [], "notes": notes }));
     let opened = writable(dir.path());
     let words: Rc<dyn Words> = Rc::clone(fake) as Rc<dyn Words>;
     cx.update(|cx| {
@@ -266,7 +266,7 @@ fn a_code_file_is_never_underlined(cx: &mut TestAppContext) {
 fn a_read_only_library_is_not_checked(cx: &mut TestAppContext) {
     let fake = Rc::new(Fake::default());
     let dir = tempfile::tempdir().expect("a scratch folder");
-    write(dir.path(), &json!({ "schemaVersion": 1, "settings": {}, "folders": [], "vaults": [], "notes": [note("n1", "One", "wrod")] }));
+    write(dir.path(), &json!({ "schemaVersion": 1, "settings": { "editorMode": "source" }, "folders": [], "vaults": [], "notes": [note("n1", "One", "wrod")] }));
     let opened = open_at(dir.path(), NOW);
     let words: Rc<dyn Words> = Rc::clone(&fake) as Rc<dyn Words>;
     cx.update(|cx| {
