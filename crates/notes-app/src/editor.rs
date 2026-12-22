@@ -58,6 +58,10 @@ pub const EMPTY_TITLE: &str = "Nothing open";
 pub const EMPTY_SUB: &str = "Pick a note from the list, or start a new one.";
 pub const NO_FOLDER: &str = "No folder";
 pub const TITLE_PLACEHOLDER: &str = "Untitled";
+pub const VIEWER_ONLY_SWITCH: &str = "This file is shown as it is; it has no Markdown view to switch to.";
+pub const PLAIN_TEXT_SWITCH: &str = "This is a plain-text file, so it is edited as the text it is.";
+pub const SHOW_SOURCE: &str = "Show Markdown source";
+pub const SHOW_RENDERED: &str = "Back to the rendered view";
 pub const SAVED: &str = "Saved";
 pub const SAVING: &str = "Saving\u{2026}";
 pub const SAVE_FAILED: &str = "Save failed";
@@ -367,6 +371,8 @@ pub struct NoteView {
     save_timer: Option<Task<()>>,
     retry_timer: Option<Task<()>>,
     counting: Option<Task<()>>,
+    source_mode: Option<bool>,
+    hint: Option<&'static str>,
     width: Pixels,
     markdown_spelling: Option<Rc<Spelling>>,
     text_spelling: Option<Rc<Spelling>>,
@@ -447,6 +453,8 @@ impl NoteView {
             save_timer: None,
             retry_timer: None,
             counting: None,
+            source_mode: None,
+            hint: None,
             width: window.viewport_size().width,
             markdown_spelling,
             text_spelling,
@@ -547,9 +555,70 @@ impl NoteView {
         self.live_note.as_ref()
     }
 
+    fn wants_source(&self) -> bool {
+        self.source_mode.unwrap_or_else(|| {
+            let library = self.library.borrow();
+            library.is_writable() && library.store.settings().editor_mode == "source"
+        })
+    }
+
     fn renders(&self, note: &Note) -> bool {
-        let library = self.library.borrow();
-        is_markdown_note(note) && (!library.is_writable() || library.store.settings().editor_mode != "source")
+        is_markdown_note(note) && !self.wants_source()
+    }
+
+    pub fn shows_markdown_source(&self) -> bool {
+        self.shows_source && self.note.as_deref().is_some_and(is_markdown_note)
+    }
+
+    pub fn switches_view(&self) -> bool {
+        self.note.as_deref().is_some_and(is_markdown_note)
+    }
+
+    pub fn hint(&self) -> Option<&'static str> {
+        self.hint
+    }
+
+    pub fn selection(&self, cx: &App) -> Range<usize> {
+        match &self.live_note {
+            Some(live) => {
+                let selection = live.read(cx).selection();
+                selection.start.min(selection.end)..selection.start.max(selection.end)
+            }
+            None if self.shows_source => self.source.read(cx).selected_range(),
+            None => 0..0,
+        }
+    }
+
+    pub fn switch_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(note) = self.note.clone() else { return };
+        if is_viewer_only_file(file_ref(&note)) {
+            self.hint = Some(VIEWER_ONLY_SWITCH);
+            cx.notify();
+            return;
+        }
+        if !is_markdown_note(&note) {
+            self.hint = Some(PLAIN_TEXT_SWITCH);
+            cx.notify();
+            return;
+        }
+        let source = !self.shows_source;
+        let selection = self.selection(cx);
+        self.flush(cx);
+        let writable = self.library.borrow().is_writable();
+        let saved = writable && self.library.borrow_mut().store.set_settings(&serde_json::json!({ "editorMode": if source { "source" } else { "rendered" } })).is_ok();
+        self.source_mode = (!saved).then_some(source);
+        self.note = None;
+        self.show(Some(&note.id), window, cx);
+        if let Some(live) = &self.live_note {
+            live.update(cx, |live, cx| {
+                live.set_selection(selection.clone(), cx);
+                live.scroll_to_caret();
+            });
+        } else if self.shows_source {
+            self.source.update(cx, |source, cx| source.set_selected_range(selection.clone(), cx));
+        }
+        self.focus_body(window, cx);
+        cx.notify();
     }
 
     fn text_now(&self, cx: &App) -> String {
@@ -610,6 +679,7 @@ impl NoteView {
         self.save = SaveState::Saved;
         self.live = None;
         self.counting = None;
+        self.hint = None;
         let renders = note.as_deref().is_some_and(|n| self.renders(n));
         self.shows_source = !renders && note.as_deref().is_some_and(uses_source);
         let writable = note.as_deref().is_some_and(|n| self.can_edit(n));
@@ -758,6 +828,7 @@ impl NoteView {
         if !self.editable || self.note.is_none() {
             return;
         }
+        self.hint = None;
         let text = self.text_now(cx);
         if self.live_note.is_some() {
             self.recount_in_background(text, cx);
@@ -1013,7 +1084,8 @@ impl NoteView {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .when_some(self.error.clone(), |gap, error| gap.debug_selector(|| "status-error".into()).text_color(t.danger).child(error)),
+                            .when_some(self.error.clone(), |gap, error| gap.debug_selector(|| "status-error".into()).text_color(t.danger).child(error))
+                            .when(self.error.is_none(), |gap| gap.when_some(self.hint, |gap, hint| gap.debug_selector(|| "status-hint".into()).text_color(t.fg_2).child(hint))),
                     )
                     .when_some(at, |line, at| line.child(div().debug_selector(|| "status-position".into()).child(at)))
                     .child(div().debug_selector(|| "status-saved".into()).text_color(saved).child(self.save.label()))

@@ -299,6 +299,8 @@ fn sample_facts() -> Facts {
         list_hidden: false,
         tabs: 2,
         palette_open: false,
+        switches_view: true,
+        shows_source: false,
         folders: vec![
             FolderFact { id: "f-work".into(), name: "Work".into(), book: false },
             FolderFact { id: "f-proj".into(), name: "Project Atlas".into(), book: false },
@@ -315,6 +317,7 @@ fn the_registry_holds_each_command_once_in_notes_app_order() {
         ids,
         [
             "filter-list",
+            "sourceBtn",
             "sidebar",
             "list",
             "new-tab",
@@ -340,6 +343,11 @@ fn the_registry_holds_each_command_once_in_notes_app_order() {
     assert!(!shown.iter().any(|(id, _)| id == "close-tab" || id == "palette"), "commands that cannot run now are left out");
     assert!(shown.contains(&("sidebar".to_owned(), "Show the sidebar".to_owned())));
     assert!(shown.contains(&("list".to_owned(), "Show the note list".to_owned())));
+    assert!(commands(&sample_facts()).iter().any(|c| c.id == "sourceBtn" && c.title == "Show Markdown source"));
+    let source = Facts { shows_source: true, ..sample_facts() };
+    assert!(commands(&source).iter().any(|c| c.id == "sourceBtn" && c.title == "Show the rendered view"));
+    let plain = Facts { switches_view: false, ..sample_facts() };
+    assert!(!commands(&plain).iter().any(|c| c.id == "sourceBtn"), "a file with no Markdown view has no switch");
     assert_eq!(lookup("close-tab", &closed).map(|(_, ok)| ok), Some(false));
     assert_eq!(lookup("folder-f-book", &closed).map(|(c, ok)| (c.act, ok)), Some((Act::Go(View::Folder("f-book".into())), true)));
     assert_eq!(lookup("zoom-in", &closed), None, "the port has no zoom");
@@ -370,7 +378,7 @@ fn every_registry_command_appears_once_in_the_palette(cx: &mut TestAppContext) {
 fn the_menu_and_the_palette_read_the_same_registry() {
     let registry: Vec<&str> = specs().map(|s| s.id).collect();
     assert_eq!(live_commands(), menu_ids());
-    assert_eq!(live_commands(), ["sidebar", "list", "new-tab", "close-tab", "palette"], "in registry order; the menu sorts them by its table");
+    assert_eq!(live_commands(), ["sourceBtn", "sidebar", "list", "new-tab", "close-tab", "palette"], "in registry order; the menu sorts them by its table");
     for id in live_commands() {
         assert!(registry.contains(&id), "{id}");
         let spec = specs().find(|s| s.id == id).expect("in the registry");
