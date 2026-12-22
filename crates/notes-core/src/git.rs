@@ -105,6 +105,10 @@ impl Git {
         (output.code == GitCode::Exit(0)).then_some(output.stdout)
     }
 
+    pub fn spawn(&self, args: &[&str], cwd: &Path) -> io::Result<Child> {
+        self.command(args, cwd, &[]).spawn()
+    }
+
     pub fn version(&self, cwd: &Path) -> Option<GitVersion> {
         let r = self.run(&["--version"], cwd, RunOptions::default());
         if r.ok() { parse_git_version(&r.stdout) } else { None }
