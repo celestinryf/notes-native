@@ -219,7 +219,7 @@ fn alt_enter_on_a_note_link_opens_the_note_and_a_link_to_a_deleted_note_says_so(
     let view = show(cx, &window, "n1");
     let live = live(cx, &view);
     put_caret(cx, &live, body.find("two").expect("the link") + 1);
-    assert_eq!(view.read_with(cx, |v, cx| v.hint(cx)).as_deref(), Some(LINK_HINT));
+    assert_eq!(view.read_with(cx, |v, cx| v.hint(cx)).as_deref(), Some(if cfg!(target_os = "macos") { "Option+Enter opens the link" } else { LINK_HINT }));
     assert!(cx.debug_bounds("status-hint").is_some());
     put_caret(cx, &live, body.find("gone").expect("the link") + 1);
     alt_enter(cx);
