@@ -10,6 +10,7 @@ pub mod history;
 pub mod inline_menu;
 pub mod journal;
 pub mod js;
+pub mod link_dialog;
 pub mod links;
 pub mod live_edit;
 pub mod live_marks;
