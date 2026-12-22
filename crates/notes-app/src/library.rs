@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use notes_core::disk::{Disk, RealDisk};
 use notes_core::process;
+use notes_core::search_index::{Answer, SearchIndex};
 use notes_core::store::Store;
 use notes_core::value::serialize_number;
 use serde::Serialize;
@@ -32,11 +33,27 @@ pub enum Mode {
     ReadOnly { reason: ReadOnlyReason },
 }
 
+struct Search {
+    index: SearchIndex,
+    _scratch: Option<tempfile::TempDir>,
+}
+
+impl Search {
+    fn start(dir: &Path, writable: bool) -> Option<Self> {
+        let scratch = if writable { None } else { Some(tempfile::Builder::new().prefix(SCRATCH_PREFIX).tempdir().ok()?) };
+        let folder = scratch.as_ref().map_or_else(|| dir.to_path_buf(), |s| s.path().to_path_buf());
+        Some(Self { index: SearchIndex::start(&folder), _scratch: scratch })
+    }
+}
+
+pub const SCRATCH_PREFIX: &str = "notes-native-index-";
+
 pub struct OpenLibrary {
     pub store: Store,
     pub disk: Option<Arc<ReadOnlyDisk>>,
     pub mode: Mode,
     lock: Option<File>,
+    search: Option<Search>,
 }
 
 pub type SharedLibrary = Rc<RefCell<OpenLibrary>>;
@@ -49,6 +66,19 @@ impl OpenLibrary {
     pub fn is_writable(&self) -> bool {
         self.mode == Mode::Writable
     }
+
+    pub fn candidates(&mut self, query: &str) -> Option<Answer> {
+        if self.search.is_none() {
+            self.search = Search::start(&self.store.dir, self.is_writable());
+        }
+        let search = self.search.as_mut()?;
+        search.index.sync(&self.store.library.notes);
+        Some(search.index.candidates(query))
+    }
+
+    pub fn search_index(&self) -> Option<&SearchIndex> {
+        self.search.as_ref().map(|s| &s.index)
+    }
 }
 
 pub fn open_read_only(dir: impl Into<PathBuf>) -> OpenLibrary {
@@ -58,12 +88,12 @@ pub fn open_read_only(dir: impl Into<PathBuf>) -> OpenLibrary {
 fn read_only(dir: PathBuf, reason: ReadOnlyReason) -> OpenLibrary {
     let disk = Arc::new(ReadOnlyDisk::default());
     let store = Store::new(dir).with_disk(disk.clone()).load();
-    OpenLibrary { store, disk: Some(disk), mode: Mode::ReadOnly { reason }, lock: None }
+    OpenLibrary { store, disk: Some(disk), mode: Mode::ReadOnly { reason }, lock: None, search: None }
 }
 
 fn writable(dir: PathBuf, lock: Option<File>) -> OpenLibrary {
     let store = Store::new(dir).with_disk(Arc::new(RealDisk)).load();
-    OpenLibrary { store, disk: None, mode: Mode::Writable, lock }
+    OpenLibrary { store, disk: None, mode: Mode::Writable, lock, search: None }
 }
 
 pub fn notes_app_running(dir: &Path, is_alive: &dyn Fn(u32) -> io::Result<bool>) -> bool {

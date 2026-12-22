@@ -19,12 +19,12 @@ use crate::band::{
 };
 use crate::editor::{NoteSaved, NoteView, bind_source_keys};
 use crate::library::{OpenLibrary, SharedLibrary};
-use crate::note_list::{NoteList, OpenNote, key_text};
+use crate::note_list::{NoteList, OpenNote, ScopeToNote, key_text};
 use crate::panes::{
     BUSY_RETRY, HIDE_LIST_LABEL, HIDE_LIST_TITLE, LEAVE_DELAY, PEEK_DELAY, Panes, Peek, RESIZER_TITLE, Resize, SidebarLayout, TOGGLE_LIST_LABEL, TOGGLE_LIST_TITLE,
     TOGGLE_SIDEBAR_LABEL, near_edge,
 };
-use crate::sidebar::Sidebar;
+use crate::sidebar::{Sidebar, View};
 use crate::tabs::{Show, Tabs};
 use crate::theme::{BAND_H, CONTROL_H, Color, FONT_SANS, Mode, R_MD, R_SM, S1, S2, S3, S6, T_MD, T_SM, T_XS, TAB_MIN, Theme};
 
@@ -158,6 +158,7 @@ pub struct NotesWindow {
     _view: Subscription,
     _open: Subscription,
     _saved: Subscription,
+    _scope: Subscription,
     _quitting: Subscription,
 }
 
@@ -174,13 +175,19 @@ impl NotesWindow {
             tabs.remove_at(i);
         }
         let library: SharedLibrary = Rc::new(RefCell::new(library));
-        let note_list = cx.new(|cx| NoteList::new(library.clone(), theme, cx));
+        let note_list = cx.new(|cx| NoteList::new(library.clone(), theme, window, cx));
         let note_view = cx.new(|cx| NoteView::new(library.clone(), theme, window, cx));
         let view = cx.observe(&sidebar, |this: &mut Self, sidebar, cx| {
             let view = sidebar.read(cx).view().clone();
             this.note_list.update(cx, |list, cx| list.set_view(view, cx));
         });
-        let open = cx.subscribe_in(&note_list, window, |this: &mut Self, _, event: &OpenNote, window, cx| this.open_note(&event.id, event.new_tab, window, cx));
+        let open = cx.subscribe_in(&note_list, window, |this: &mut Self, _, event: &OpenNote, window, cx| {
+            this.open_note(&event.id, event.new_tab, window, cx);
+            if event.focus {
+                this.note_view.update(cx, |view, cx| view.focus_body(window, cx));
+            }
+        });
+        let scope = cx.subscribe(&note_list, |this: &mut Self, _, _: &ScopeToNote, cx| this.scope_list_to_note(cx));
         let saved = cx.subscribe(&note_view, |this: &mut Self, _, _: &NoteSaved, cx| {
             this.note_list.update(cx, |list, cx| list.refresh(cx));
             cx.notify();
@@ -222,6 +229,7 @@ impl NotesWindow {
             _appearance: appearance,
             _view: view,
             _open: open,
+            _scope: scope,
             _saved: saved,
             _quitting: quitting,
         };
@@ -331,6 +339,7 @@ impl NotesWindow {
         match event.keystroke.key.as_str() {
             "tab" => self.cycle_tab(if mods.shift { -1 } else { 1 }, window, cx),
             "t" if !mods.shift => self.new_tab(window, cx),
+            "f" if mods.shift => self.search_list(window, cx),
             "w" if !mods.shift => {
                 self.run_command("close-tab", window, cx);
             }
@@ -344,6 +353,7 @@ impl NotesWindow {
             "close-tab" => self.close_tab(self.tabs.at(), window, cx),
             "sidebar" => self.toggle_sidebar(window, cx),
             "list" => self.toggle_list(cx),
+            "filter-list" => self.search_list(window, cx),
             _ => return false,
         }
         true
@@ -362,6 +372,30 @@ impl NotesWindow {
     fn toggle_list(&mut self, cx: &mut Context<Self>) {
         self.panes.toggle_list();
         cx.notify();
+    }
+
+    pub fn search_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panes.list_collapsed() {
+            self.toggle_list(cx);
+        }
+        self.note_list.update(cx, |list, cx| list.search_list(window, cx));
+    }
+
+    fn scope_list_to_note(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.tabs.current().and_then(|id| self.library.borrow().store.get(id).cloned()) else { return };
+        let view = self.sidebar.read(cx).view().clone();
+        let next = if note.is_trashed() {
+            View::Trash
+        } else if let Some(folder) = note.folder_id.clone() {
+            View::Folder(folder)
+        } else if matches!(view, View::Folder(_) | View::Trash) {
+            View::All
+        } else {
+            return;
+        };
+        if next != view {
+            self.sidebar.update(cx, |sidebar, cx| sidebar.set_view(next, cx));
+        }
     }
 
     pub fn peek_sidebar(&mut self, how: Peek, window: &mut Window, cx: &mut Context<Self>) {
@@ -797,6 +831,7 @@ impl NotesWindow {
         let captions = self.os.draws_captions(window.window_decorations());
         let maximized = window.is_maximized();
         let moves_itself = self.os == Os::Linux && captions;
+        let filter = self.note_list.update(cx, |list, cx| list.filter_field(window, cx));
         div()
             .id("band")
             .debug_selector(|| "band".into())
@@ -830,7 +865,28 @@ impl NotesWindow {
                         .bg(t.base)
                         .flex()
                         .flex_row()
-                        .child(drag_area().debug_selector(|| "list-head-drag".into()).flex_1().min_w_0().h_full())
+                        .child(
+                            div()
+                                .debug_selector(|| "list-head".into())
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .flex()
+                                .flex_row()
+                                .child(drag_area().debug_selector(|| "list-head-drag".into()).flex_none().w(S3).h_full())
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h_full()
+                                        .flex()
+                                        .flex_col()
+                                        .child(drag_area().flex_1().w_full())
+                                        .child(div().flex_none().w_full().flex().child(filter))
+                                        .child(drag_area().flex_1().w_full()),
+                                )
+                                .child(drag_area().flex_none().w(S1).h_full()),
+                        )
                         .child(div().flex_none().h_full().flex().items_center().child(self.hide_list_cell(cx)))
                         .child(drag_area().flex_none().w(S2).h_full())
                         .child(hairline(t.line)),

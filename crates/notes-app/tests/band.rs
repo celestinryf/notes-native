@@ -217,7 +217,7 @@ fn drag(cx: &mut VisualTestContext, at: Point<Pixels>) {
     cx.simulate_mouse_up(point(at.x + px(16.0), at.y), MouseButton::Left, Modifiers::default());
 }
 
-const EMPTY_BAND: [&str; 4] = ["band-sidebar", "band-list", "band-drag", "band-line"];
+const EMPTY_BAND: [&str; 4] = ["band-sidebar", "list-head-drag", "band-drag", "band-line"];
 
 #[gpui_kit::test]
 fn on_an_app_decorated_linux_window_the_empty_band_moves_maximizes_and_opens_the_window_menu(cx: &mut TestAppContext) {
@@ -233,6 +233,16 @@ fn on_an_app_decorated_linux_window_the_empty_band_moves_maximizes_and_opens_the
         cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
         assert_eq!(*calls.borrow(), [WindowCall::Menu(at)], "{part}");
     }
+}
+
+#[gpui_kit::test]
+fn the_filter_field_in_the_band_takes_presses_without_moving_the_window(cx: &mut TestAppContext) {
+    let (cx, calls, _dir) = open(cx, Os::Linux, Decorated::ByTheApp);
+    let at = bounds(cx, "list-filter").center();
+    drag(cx, at);
+    double_click(cx, at);
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    assert!(calls.borrow().is_empty());
 }
 
 #[gpui_kit::test]

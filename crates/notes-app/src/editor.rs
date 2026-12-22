@@ -514,6 +514,14 @@ impl NoteView {
         self.editable
     }
 
+    pub fn focus_body(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shows_source {
+            self.source.update(cx, |source, cx| source.focus(window, cx));
+        } else if self.rendered.is_none() && self.note.is_some() {
+            self.body.update(cx, |body, cx| body.focus(window, cx));
+        }
+    }
+
     pub fn rendered(&self) -> Option<&Rc<RenderedNote>> {
         self.rendered.as_ref()
     }
