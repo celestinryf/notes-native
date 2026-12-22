@@ -42,3 +42,4 @@ async-channel = "2.5.0"
 raw-window-handle = "0.6.2"
 keyring = "4.2.0"
 ureq = "3.6.0"
+markdown-it = { version = "0.6.1", default-features = false }
