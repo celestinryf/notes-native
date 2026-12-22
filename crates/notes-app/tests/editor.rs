@@ -1,5 +1,5 @@
 use gpui_kit::{Bounds, Entity, Focusable as _, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, WindowAppearance, px, size};
-use notes_app::editor::{EMPTY_SUB, EMPTY_TITLE, NO_FOLDER, Numbers, crumb, language_for, status};
+use notes_app::editor::{EMPTY_SUB, EMPTY_TITLE, NO_FOLDER, Numbers, SOURCE_FONT, crumb, language_for, status};
 use notes_app::library::sample_library;
 use notes_app::theme::{DARK, LIGHT, TAB_MIN};
 use notes_app::window::{NEW_TAB, NotesWindow};
@@ -187,7 +187,7 @@ fn the_tab_keys_work_while_the_note_body_has_focus(cx: &mut TestAppContext) {
     click(cx, "row-p:n-plan");
     click_with(cx, "row-n:n-reading", modifiers);
     click(cx, "note-body");
-    let focused = window.read_with(cx, |w, cx| w.note_view().read(cx).body().clone());
+    let focused = window.read_with(cx, |w, cx| w.note_view().read(cx).source().clone());
     assert!(cx.update(|window, cx| focused.read(cx).focus_handle(cx).is_focused(window)), "a click in the body focuses it");
     keys(cx, "secondary-w");
     assert_eq!(tabs(cx, &window), (ids(&["n-plan"]), 0));
@@ -231,7 +231,7 @@ fn the_note_view_shows_the_crumb_title_tags_body_and_status(cx: &mut TestAppCont
     let (crumb_text, body, status) = window.read_with(cx, |w, cx| {
         let view = w.note_view().read(cx);
         let note = view.note().expect("a note is open").clone();
-        (crumb(w.library(), &note), view.body().read(cx).value().to_string(), view.status())
+        (crumb(&w.library(), &note), view.source().read(cx).value().to_string(), view.status())
     });
     assert_eq!((crumb_text.path.as_str(), crumb_text.book), ("Work / Project Atlas", false));
     assert!(body.starts_with("## Goals\nShip the sync rewrite"), "the body is the Markdown source");
@@ -257,17 +257,17 @@ fn a_book_page_shows_the_book_icon_and_a_root_note_says_no_folder(cx: &mut TestA
     let (cx, window, _dir) = open(cx);
     let (book, root) = window.read_with(cx, |w, _| {
         let get = |id: &str| w.library().store.get(id).expect("in the sample").clone();
-        (crumb(w.library(), &get("b1")), crumb(w.library(), &get("n-reading")))
+        (crumb(&w.library(), &get("b1")), crumb(&w.library(), &get("n-reading")))
     });
     assert_eq!((book.path.as_str(), book.book), ("Field guide", true));
     assert_eq!((root.path.as_str(), root.book), (NO_FOLDER, false));
 }
 
 #[gpui_kit::test]
-fn the_body_is_selectable_and_copyable_but_not_editable(cx: &mut TestAppContext) {
+fn in_a_read_only_library_the_body_is_selectable_and_copyable_but_not_editable(cx: &mut TestAppContext) {
     let (cx, window, _dir) = open(cx);
     click(cx, "row-n:n-reading");
-    let body = window.read_with(cx, |w, cx| w.note_view().read(cx).body().clone());
+    let body = window.read_with(cx, |w, cx| w.note_view().read(cx).source().clone());
     let text = body.read_with(cx, |b, _| b.value().to_string());
     click(cx, "note-body");
     keys(cx, "secondary-a secondary-c");
@@ -290,12 +290,12 @@ fn opening_a_million_character_note_lays_out_only_the_lines_on_screen(cx: &mut T
     window.update_in(cx, |w, window, cx| w.open_note("n-big", false, window, cx));
     cx.run_until_parked();
     let view = window.read_with(cx, |w, _| w.note_view().clone());
-    let body_entity = view.read_with(cx, |v, _| v.body().clone());
+    let body_entity = view.read_with(cx, |v, _| v.source().clone());
     let (rows, total) = body_entity.read_with(cx, |b, _| (b.visible_row_range(), b.value().split('\n').count()));
     let rows = rows.expect("the body is laid out");
     assert_eq!(total, lines);
     let height = bounds(cx, "note-body").size.height;
-    let fit = (f32::from(height) / (16.0 * 1.65)).ceil() as usize;
+    let fit = (f32::from(height) / (f32::from(SOURCE_FONT) * 1.65)).ceil() as usize;
     assert!(rows.len() <= fit + 2, "laid out {} lines for a {fit} line viewport", rows.len());
     assert_eq!(rows.start, 0);
     view.update(cx, |v, cx| v.scroll_to_end(cx));

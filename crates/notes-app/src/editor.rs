@@ -1,25 +1,40 @@
-use std::rc::Rc;
+use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::Arc;
+use std::time::Duration;
 
-use gpui_kit::base::input::{InputEditorStyle, Textarea, TextareaState};
+use gpui_kit::base::input::{
+    Editor, EditorLineNumberRenderer, EditorState, InputEditorStyle, InputEvent, TextDecoration, TextDecorationCollection, Textarea, TextareaState, WrappingIndent,
+};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Edges, Entity, FontWeight, Pixels, Render, Role, SharedString, Window, div, px, relative, svg};
+use gpui_kit::{
+    AnyElement, App, Context, Edges, Entity, EventEmitter, FontFeatures, FontStyle, FontWeight, Global, HighlightStyle, KeyBinding, Pixels, Render, Role, ShapedLine, SharedString,
+    Subscription, Task, TextRun, TextStyle, Window, actions, div, px, relative, svg,
+};
 use icu_decimal::DecimalFormatter;
 use icu_decimal::input::Decimal;
 use icu_locale_core::Locale;
 use notes_core::dates::Dates;
-use notes_core::files::{FileKind, FileRef, ext_of, is_plain_text_file, is_table_file};
+use notes_core::files::{FileKind, FileRef, ext_of, is_plain_text_file, is_table_file, is_viewer_only_file};
 use notes_core::js;
 use notes_core::locale::system_locale;
 use notes_core::model::Note;
+use notes_core::source_edit::{self, Edit, front_matter_lines, position};
+use notes_core::store::NotePatch;
 use notes_core::text::{count_lines, count_words};
 
-use crate::library::OpenLibrary;
+use crate::highlight::{Syntax, grammar_for, highlighter_factory};
+use crate::library::{OpenLibrary, SharedLibrary};
 use crate::note_list::SCROLL_GUTTER;
 use crate::note_rows::away_mark;
-use crate::theme::{CONTROL_H, Color, FONT_DISPLAY, FONT_SANS, S1, S2, S3, S4, S5, S7, T_LG, T_SM, T_XL, T_XS, Theme};
+use crate::theme::{CONTROL_H, Color, FONT_DISPLAY, FONT_MONO, FONT_SANS, Mode, S1, S2, S3, S4, S5, S7, T_LG, T_SM, T_XL, T_XS, Theme};
 
 pub const EDITOR_FONT: Pixels = px(16.0);
+pub const SOURCE_FONT: Pixels = px(15.0);
+pub const GUTTER_MIN_DIGITS: usize = 3;
+pub const SAVE_PAUSE: Duration = Duration::from_millis(350);
+pub const SAVE_RETRY: Duration = Duration::from_millis(3000);
+pub const SOURCE_CONTEXT: &str = "NoteSource";
 pub const BODY_LINE_HEIGHT: f32 = 1.65;
 pub const TITLE_LINE_HEIGHT: f32 = 1.2;
 pub const NARROW_TITLE: Pixels = px(24.0);
@@ -38,6 +53,9 @@ pub const EMPTY_TITLE: &str = "Nothing open";
 pub const EMPTY_SUB: &str = "Pick a note from the list, or start a new one.";
 pub const NO_FOLDER: &str = "No folder";
 pub const TITLE_PLACEHOLDER: &str = "Untitled";
+pub const SAVED: &str = "Saved";
+pub const SAVING: &str = "Saving\u{2026}";
+pub const SAVE_FAILED: &str = "Save failed";
 
 const LANGUAGES: [(&str, &[&str]); 29] = [
     ("LaTeX", &["tex", "latex", "sty", "cls", "ltx"]),
@@ -89,8 +107,29 @@ pub fn language_for(ext: &str) -> Language {
     }
 }
 
+pub fn language_names() -> Vec<&'static str> {
+    LANGUAGES.iter().map(|(name, _)| *name).chain(["Markdown", "BibTeX", "Plain text"]).collect()
+}
+
+fn file_ref(note: &Note) -> FileRef<'_> {
+    FileRef { path: note.file_path.as_deref(), kind: note.file_kind.as_deref().and_then(FileKind::from_name) }
+}
+
+pub fn is_markdown_note(note: &Note) -> bool {
+    let file = file_ref(note);
+    !is_plain_text_file(file) && !is_viewer_only_file(file) && !is_table_file(file)
+}
+
+pub fn uses_source(note: &Note) -> bool {
+    is_markdown_note(note) || is_code_file(note)
+}
+
+pub fn wraps_selection(note: &Note) -> bool {
+    !is_plain_text_file(file_ref(note))
+}
+
 pub fn is_code_file(note: &Note) -> bool {
-    let file = FileRef { path: note.file_path.as_deref(), kind: note.file_kind.as_deref().and_then(FileKind::from_name) };
+    let file = file_ref(note);
     is_plain_text_file(file) && !is_table_file(file) && note.file_path.as_deref().is_some_and(|path| language_for(&ext_of(path)).code)
 }
 
@@ -126,7 +165,10 @@ fn counted(numbers: &Numbers, n: usize, one: &str, many: &str) -> String {
 }
 
 pub fn status(note: &Note, now: i64, dates: &Dates, numbers: &Numbers) -> Status {
-    let body = note.body.as_str();
+    status_of(note, &note.body, now, dates, numbers)
+}
+
+pub fn status_of(note: &Note, body: &str, now: i64, dates: &Dates, numbers: &Numbers) -> Status {
     let count = if is_code_file(note) { counted(numbers, count_lines(body), "line", "lines") } else { counted(numbers, count_words(body), "word", "words") };
     let characters = counted(numbers, js::len16(body), "character", "characters");
     let when = match note.trashed_at {
@@ -157,30 +199,205 @@ pub fn selection_color(t: &Theme) -> Color {
     Color { a: SELECTION_SHARE, ..t.accent }
 }
 
+actions!(note_source, [Bold, Italic, Link, Indent, Outdent, ContinueList]);
+
+struct SourceKeys;
+
+impl Global for SourceKeys {}
+
+pub fn bind_source_keys(cx: &mut App) {
+    if cx.has_global::<SourceKeys>() {
+        return;
+    }
+    cx.set_global(SourceKeys);
+    let context = Some("NoteSource > Input");
+    let mac = cx.platform_info().is_mac();
+    cx.bind_keys([
+        KeyBinding::new(if mac { "cmd-b" } else { "ctrl-b" }, Bold, context),
+        KeyBinding::new(if mac { "cmd-i" } else { "ctrl-i" }, Italic, context),
+        KeyBinding::new(if mac { "cmd-k" } else { "ctrl-k" }, Link, context),
+        KeyBinding::new("tab", Indent, context),
+        KeyBinding::new("shift-tab", Outdent, context),
+        KeyBinding::new("enter", ContinueList, context),
+    ]);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveState {
+    Saved,
+    Saving,
+    Failed,
+}
+
+impl SaveState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Saved => SAVED,
+            Self::Saving => SAVING,
+            Self::Failed => SAVE_FAILED,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteSaved {
+    pub id: String,
+}
+
+pub fn save_error_text(message: &str) -> String {
+    format!("Could not save: {message}. Retrying.")
+}
+
+pub struct Gutter {
+    pub color: Color,
+    pub active: Color,
+}
+
+impl Gutter {
+    pub fn of(t: &Theme) -> Self {
+        Self { color: t.fg_3, active: t.fg_2 }
+    }
+
+    fn style(body: &TextStyle) -> TextStyle {
+        TextStyle { font_family: FONT_MONO.into(), font_size: T_XS.into(), ..body.clone() }
+    }
+}
+
+impl EditorLineNumberRenderer for Gutter {
+    fn measure_line_numbers(&self, digits: usize, body: &TextStyle, window: &Window) -> (Pixels, Pixels) {
+        if digits == 0 {
+            return (px(0.0), S3);
+        }
+        let style = Self::style(body);
+        let font_id = window.text_system().resolve_font(&style.font());
+        let digit = "0123456789".chars().map(|d| window.text_system().layout_width(font_id, T_XS, d)).fold(px(0.0), Pixels::max);
+        (digit * digits.max(GUTTER_MIN_DIGITS) as f32, S3)
+    }
+
+    fn resolve_line_number_baseline_offset(&self, body: &TextStyle, window: &Window) -> Pixels {
+        let text = window.text_system();
+        let line_height = window.line_height();
+        let baseline = |style: &TextStyle| {
+            let size = style.font_size.to_pixels(window.rem_size());
+            let font_id = text.resolve_font(&style.font());
+            let ascent = text.ascent(font_id, size);
+            let descent = text.descent(font_id, size).abs();
+            (line_height - ascent - descent) / 2.0 + ascent
+        };
+        baseline(body) - baseline(&Self::style(body))
+    }
+
+    fn shape_line_number(&self, number: usize, is_active: bool, body: &TextStyle, window: &Window, _: &App) -> ShapedLine {
+        let label: SharedString = number.to_string().into();
+        let run = TextRun {
+            len: label.len(),
+            font: Self::style(body).font(),
+            color: (if is_active { self.active } else { self.color }).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window.text_system().shape_line(label, T_XS, &[run], None)
+    }
+}
+
+pub fn source_features() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("calt".to_owned(), 0), ("liga".to_owned(), 0)]))
+}
+
+pub fn caret_color(t: &Theme) -> Color {
+    match t.mode {
+        Mode::Light => t.ember,
+        Mode::Dark => t.tangerine,
+    }
+}
+
+pub fn front_matter_style(t: &Theme) -> HighlightStyle {
+    HighlightStyle { color: Some(t.fg_3.into()), font_weight: Some(FontWeight::NORMAL), font_style: Some(FontStyle::Normal), ..HighlightStyle::default() }
+}
+
+fn line_end(text: &str, lines: usize) -> usize {
+    text.match_indices('\n').nth(lines.saturating_sub(1)).map_or(text.len(), |(at, _)| at)
+}
+
 pub struct NoteView {
-    library: Rc<OpenLibrary>,
+    library: SharedLibrary,
     theme: &'static Theme,
     dates: Dates,
     numbers: Numbers,
     note: Option<Arc<Note>>,
     body: Entity<TextareaState>,
+    source: Entity<EditorState>,
+    front: TextDecorationCollection,
+    shows_source: bool,
+    editable: bool,
+    live: Option<(String, String)>,
+    save: SaveState,
+    error: Option<String>,
+    dirty: bool,
+    pending: BTreeMap<String, String>,
+    save_timer: Option<Task<()>>,
+    retry_timer: Option<Task<()>>,
     width: Pixels,
+    _edits: Subscription,
+    _source: Subscription,
 }
 
+impl EventEmitter<NoteSaved> for NoteView {}
+
 impl NoteView {
-    pub fn new(library: Rc<OpenLibrary>, theme: &'static Theme, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(library: SharedLibrary, theme: &'static Theme, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let body = cx.new(|cx| {
             let mut state = TextareaState::new(window, cx);
             state.set_readonly(true, cx);
             state.set_editor_paddings(Edges { top: S1, bottom: S5 + S7, left: px(0.0), right: px(0.0) });
             state
         });
-        let view = Self { library, theme, dates: Dates::system(), numbers: Numbers::system(), note: None, body, width: window.viewport_size().width };
-        view.style_body(cx);
+        let source = cx.new(|cx| {
+            let mut state = EditorState::new(window, cx).folding(false).indent_guides(false).scroll_beyond_last_line(Some(0));
+            state.set_highlighter_factory(highlighter_factory(), cx);
+            state.set_searchable(false, cx);
+            state.set_auto_close(false, window, cx);
+            state.set_active_line_only_when_focused(true, window, cx);
+            state.set_wrapping_indent(WrappingIndent::None, window, cx);
+            state.set_editor_paddings(Edges { top: S1, bottom: S5, left: px(0.0), right: px(0.0) });
+            state.set_readonly(true, cx);
+            state
+        });
+        let front = source.update(cx, |state, cx| state.create_decorations_collection(Vec::new(), cx));
+        let edits = cx.subscribe(&source, |this: &mut Self, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.edited(cx);
+            }
+        });
+        let observed = cx.observe(&source, |_, _, cx| cx.notify());
+        let view = Self {
+            library,
+            theme,
+            dates: Dates::system(),
+            numbers: Numbers::system(),
+            note: None,
+            body,
+            source,
+            front,
+            shows_source: false,
+            editable: false,
+            live: None,
+            save: SaveState::Saved,
+            error: None,
+            dirty: false,
+            pending: BTreeMap::new(),
+            save_timer: None,
+            retry_timer: None,
+            width: window.viewport_size().width,
+            _edits: edits,
+            _source: observed,
+        };
+        view.style_editors(cx);
         view
     }
 
-    fn style_body(&self, cx: &mut Context<Self>) {
+    fn style_editors(&self, cx: &mut Context<Self>) {
         let t = self.theme;
         let style = InputEditorStyle {
             foreground: t.fg.into(),
@@ -191,7 +408,12 @@ impl NoteView {
             caret: t.fg.into(),
             ..InputEditorStyle::default()
         };
-        self.body.update(cx, |body, _| body.set_editor_style(style));
+        self.body.update(cx, |body, _| body.set_editor_style(style.clone()));
+        let source = InputEditorStyle { caret: caret_color(t).into(), highlight_styles: Arc::new(Syntax::of(t)), editor_active_line: Some(t.well.into()), ..style };
+        self.source.update(cx, |editor, cx| {
+            editor.set_editor_style(source);
+            cx.notify();
+        });
     }
 
     pub fn set_width(&mut self, width: Pixels) {
@@ -201,7 +423,8 @@ impl NoteView {
     pub fn set_theme(&mut self, theme: &'static Theme, cx: &mut Context<Self>) {
         if self.theme != theme {
             self.theme = theme;
-            self.style_body(cx);
+            self.style_editors(cx);
+            self.mark_front_matter(cx);
             cx.notify();
         }
     }
@@ -218,23 +441,262 @@ impl NoteView {
         &self.body
     }
 
+    pub fn source(&self) -> &Entity<EditorState> {
+        &self.source
+    }
+
+    pub fn shows_source(&self) -> bool {
+        self.shows_source
+    }
+
+    pub fn is_editable(&self) -> bool {
+        self.editable
+    }
+
+    pub fn save_state(&self) -> SaveState {
+        self.save
+    }
+
+    pub fn save_error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub fn front_matter_ranges(&self, cx: &App) -> Vec<Range<usize>> {
+        self.front.get_ranges(cx)
+    }
+
     pub fn status(&self) -> Option<Status> {
-        self.note.as_ref().map(|note| status(note, self.library.store.now(), &self.dates, &self.numbers))
+        let note = self.note.as_ref()?;
+        let mut status = status(note, self.library.borrow().store.now(), &self.dates, &self.numbers);
+        if let Some((count, characters)) = &self.live {
+            status.count.clone_from(count);
+            status.characters.clone_from(characters);
+        }
+        Some(status)
+    }
+
+    pub fn position(&self, cx: &App) -> Option<String> {
+        if !self.shows_source || self.note.is_none() {
+            return None;
+        }
+        let source = self.source.read(cx);
+        let text = source.value();
+        let at = position(&text, source.cursor().min(text.len()));
+        Some(format!("Ln {}, Col {}", at.line, at.col))
+    }
+
+    fn can_edit(&self, note: &Note) -> bool {
+        self.library.borrow().is_writable() && !note.is_trashed() && note.lock.is_none()
     }
 
     pub fn show(&mut self, id: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        let note = id.and_then(|id| self.library.store.get(id)).cloned();
+        let note = id.and_then(|id| self.library.borrow().store.get(id).cloned());
         if note.as_ref().map(|n| &n.id) == self.note.as_ref().map(|n| &n.id) {
             return;
         }
-        let text = note.as_ref().map_or_else(String::new, |n| n.body.clone());
-        self.body.update(cx, |body, cx| body.set_value(text, window, cx));
+        self.flush(cx);
+        self.save_timer = None;
+        self.dirty = false;
+        self.save = SaveState::Saved;
+        self.live = None;
+        self.shows_source = note.as_deref().is_some_and(uses_source);
+        self.editable = self.shows_source && note.as_deref().is_some_and(|n| self.can_edit(n));
+        let pending = note.as_ref().and_then(|n| self.pending.get(&n.id).cloned());
+        let text = pending.clone().unwrap_or_else(|| note.as_ref().map_or_else(String::new, |n| n.body.clone()));
+        if self.shows_source {
+            let grammar = note.as_deref().and_then(|n| if is_code_file(n) { grammar_for(n.file_path.as_deref()) } else { grammar_for(None) });
+            let editable = self.editable;
+            self.source.update(cx, |source, cx| {
+                source.set_highlighter(grammar.unwrap_or(""), cx);
+                source.set_value(text.clone(), window, cx);
+                source.set_readonly(!editable, cx);
+            });
+            self.body.update(cx, |body, cx| body.set_value(String::new(), window, cx));
+        } else {
+            self.body.update(cx, |body, cx| body.set_value(text.clone(), window, cx));
+            self.source.update(cx, |source, cx| {
+                source.set_readonly(true, cx);
+                source.set_value(String::new(), window, cx);
+            });
+        }
         self.note = note;
+        if pending.is_some() && self.editable {
+            self.recount(&text);
+            self.dirty = true;
+            self.save = SaveState::Failed;
+        }
+        self.mark_front_matter(cx);
         cx.notify();
     }
 
+    fn mark_front_matter(&mut self, cx: &mut Context<Self>) {
+        let markdown = self.shows_source && self.note.as_deref().is_some_and(is_markdown_note);
+        let decorations = if markdown {
+            let text = self.source.read(cx).value();
+            let lines = front_matter_lines(&text);
+            if lines == 0 { Vec::new() } else { vec![TextDecoration::new(0..line_end(&text, lines), front_matter_style(self.theme))] }
+        } else {
+            Vec::new()
+        };
+        self.front.set(decorations, cx);
+    }
+
+    fn recount(&mut self, text: &str) {
+        if let Some(note) = &self.note {
+            let counted = status_of(note, text, 0, &self.dates, &self.numbers);
+            self.live = Some((counted.count, counted.characters));
+        }
+    }
+
+    fn edited(&mut self, cx: &mut Context<Self>) {
+        if !self.editable || self.note.is_none() {
+            return;
+        }
+        let text = self.source.read(cx).value();
+        self.recount(&text);
+        self.mark_front_matter(cx);
+        self.dirty = true;
+        self.save = SaveState::Saving;
+        self.save_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_PAUSE).await;
+            let _ = this.update(cx, |this, cx| this.flush(cx));
+        }));
+        cx.notify();
+    }
+
+    pub fn flush(&mut self, cx: &mut Context<Self>) -> bool {
+        self.save_timer = None;
+        if !self.dirty || !self.editable {
+            return true;
+        }
+        let Some(id) = self.note.as_ref().map(|n| n.id.clone()) else { return true };
+        let text = self.source.read(cx).value().to_string();
+        let saved = self.library.borrow_mut().store.update(&id, NotePatch { body: Some(text.clone()), ..NotePatch::default() });
+        match saved {
+            Ok(updated) => {
+                self.dirty = false;
+                self.save = SaveState::Saved;
+                self.error = None;
+                self.pending.remove(&id);
+                if let Some(updated) = updated {
+                    self.note = Some(updated);
+                }
+                cx.emit(NoteSaved { id });
+                cx.notify();
+                true
+            }
+            Err(err) => {
+                self.save = SaveState::Failed;
+                self.error = Some(save_error_text(&err.message));
+                self.pending.insert(id, text);
+                if self.retry_timer.is_none() {
+                    self.schedule_retry(cx);
+                }
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    fn schedule_retry(&mut self, cx: &mut Context<Self>) {
+        self.retry_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_RETRY).await;
+            let _ = this.update(cx, |this, cx| this.retry(cx));
+        }));
+    }
+
+    fn retry(&mut self, cx: &mut Context<Self>) {
+        self.retry_timer = None;
+        let current = self.note.as_ref().map(|n| n.id.clone());
+        let mut failed = false;
+        if self.dirty {
+            failed |= !self.flush(cx);
+        }
+        let others: Vec<(String, String)> = self.pending.iter().filter(|(id, _)| Some(*id) != current.as_ref()).map(|(id, body)| (id.clone(), body.clone())).collect();
+        for (id, body) in others {
+            let saved = self.library.borrow_mut().store.update(&id, NotePatch { body: Some(body.clone()), ..NotePatch::default() });
+            match saved {
+                Ok(_) => {
+                    self.pending.remove(&id);
+                    cx.emit(NoteSaved { id });
+                }
+                Err(err) => {
+                    failed = true;
+                    self.error = Some(save_error_text(&err.message));
+                }
+            }
+        }
+        if failed && self.retry_timer.is_none() {
+            self.schedule_retry(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn has_unsaved(&self) -> bool {
+        self.dirty || !self.pending.is_empty()
+    }
+
     pub fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
-        self.body.update(cx, |body, cx| body.set_scroll_y_f64(f64::from(f32::MIN), cx));
+        if self.shows_source {
+            self.source.update(cx, |source, cx| source.set_scroll_y_f64(f64::from(f32::MIN), cx));
+        } else {
+            self.body.update(cx, |body, cx| body.set_scroll_y_f64(f64::from(f32::MIN), cx));
+        }
+    }
+
+    fn edit_source(&mut self, window: &mut Window, cx: &mut Context<Self>, edit: impl FnOnce(&str, &Range<usize>) -> Option<Edit>) -> bool {
+        if !self.editable || !self.shows_source {
+            return false;
+        }
+        let (text, selection) = {
+            let source = self.source.read(cx);
+            (source.value(), source.selected_range())
+        };
+        let Some(edit) = edit(&text, &selection) else { return false };
+        self.source.update(cx, |source, cx| {
+            source.set_selected_range(edit.range.clone(), cx);
+            source.replace(edit.text, window, cx);
+            source.set_selected_range(edit.selection, cx);
+        });
+        true
+    }
+
+    fn wrap(&mut self, before: &'static str, after: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let wraps = self.note.as_deref().is_some_and(wraps_selection);
+        if !wraps || !self.edit_source(window, cx, |text, selection| Some(source_edit::wrap_selection(text, selection, before, after))) {
+            cx.propagate();
+        }
+    }
+
+    fn bold(&mut self, _: &Bold, window: &mut Window, cx: &mut Context<Self>) {
+        self.wrap("**", "**", window, cx);
+    }
+
+    fn italic(&mut self, _: &Italic, window: &mut Window, cx: &mut Context<Self>) {
+        self.wrap("_", "_", window, cx);
+    }
+
+    fn link(&mut self, _: &Link, window: &mut Window, cx: &mut Context<Self>) {
+        self.wrap("[", "](url)", window, cx);
+    }
+
+    fn indent(&mut self, _: &Indent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.edit_source(window, cx, |_, selection| Some(source_edit::indent(selection))) {
+            cx.propagate();
+        }
+    }
+
+    fn outdent(&mut self, _: &Outdent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.edit_source(window, cx, source_edit::outdent) {
+            cx.propagate();
+        }
+    }
+
+    fn continue_list(&mut self, _: &ContinueList, window: &mut Window, cx: &mut Context<Self>) {
+        let markdown = self.note.as_deref().is_some_and(is_markdown_note);
+        if !markdown || !self.edit_source(window, cx, source_edit::continue_list) {
+            cx.propagate();
+        }
     }
 
     fn empty(&self) -> AnyElement {
@@ -264,7 +726,7 @@ impl NoteView {
 
     fn header(&self, note: &Note, narrow: bool) -> AnyElement {
         let t = self.theme;
-        let crumb = crumb(&self.library, note);
+        let crumb = crumb(&self.library.borrow(), note);
         let icon = if crumb.book { "icons/book.svg" } else { "icons/folder.svg" };
         let title = if note.title.is_empty() { (SharedString::from(TITLE_PLACEHOLDER), t.fg_3) } else { (SharedString::from(note.title.clone()), t.fg) };
         let tags = note.tags.join(", ");
@@ -306,9 +768,15 @@ impl NoteView {
             .into_any_element()
     }
 
-    fn status_line(&self, narrow: bool) -> AnyElement {
+    fn status_line(&self, narrow: bool, cx: &App) -> AnyElement {
         let t = self.theme;
         let status = self.status();
+        let at = self.position(cx);
+        let saved = match self.save {
+            SaveState::Saved => t.ok,
+            SaveState::Saving => t.fg_2,
+            SaveState::Failed => t.fg_3,
+        };
         div()
             .debug_selector(|| "status-line".into())
             .flex_none()
@@ -325,18 +793,52 @@ impl NoteView {
                 line.child(div().debug_selector(|| "status-count".into()).child(status.count))
                     .when(!narrow, |line| line.child(div().debug_selector(|| "status-characters".into()).child(status.characters)))
                     .child(div().debug_selector(|| "status-when".into()).child(status.when))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when_some(self.error.clone(), |gap, error| gap.debug_selector(|| "status-error".into()).text_color(t.danger).child(error)),
+                    )
+                    .when_some(at, |line, at| line.child(div().debug_selector(|| "status-position".into()).child(at)))
+                    .child(div().debug_selector(|| "status-saved".into()).text_color(saved).child(self.save.label()))
             })
             .into_any_element()
     }
 
-    fn open_note(&self, note: &Note, width: Pixels) -> AnyElement {
+    fn body_element(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let settings = self.library.store.settings();
+        if self.shows_source {
+            return div()
+                .key_context(SOURCE_CONTEXT)
+                .size_full()
+                .font_family(FONT_MONO)
+                .font_features(source_features())
+                .text_size(SOURCE_FONT)
+                .line_height(relative(BODY_LINE_HEIGHT))
+                .text_color(t.fg)
+                .on_action(cx.listener(Self::bold))
+                .on_action(cx.listener(Self::italic))
+                .on_action(cx.listener(Self::link))
+                .on_action(cx.listener(Self::indent))
+                .on_action(cx.listener(Self::outdent))
+                .on_action(cx.listener(Self::continue_list))
+                .child(Editor::new(&self.source).with_line_number_renderer(Gutter::of(t)))
+                .into_any_element();
+        }
+        div().size_full().font_family(FONT_SANS).text_size(EDITOR_FONT).line_height(relative(BODY_LINE_HEIGHT)).text_color(t.fg).child(Textarea::new(&self.body)).into_any_element()
+    }
+
+    fn open_note(&self, note: &Note, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
+        let (editor_width, align) = {
+            let library = self.library.borrow();
+            let settings = library.store.settings();
+            (settings.editor_width, settings.editor_align.clone())
+        };
         let narrow = width < NARROW_EDITOR;
         let container = (width - SCROLL_GUTTER).max(px(0.0));
         let pad = if narrow { S4 } else { column_padding(container) };
-        let max_width = if settings.editor_width > 0 { px(settings.editor_width as f32) } else { container };
-        let align = settings.editor_align.as_str();
+        let max_width = if editor_width > 0 { px(editor_width as f32) } else { container };
         div()
             .debug_selector(|| "note-view".into())
             .flex_1()
@@ -365,31 +867,20 @@ impl NoteView {
                             .flex()
                             .flex_col()
                             .child(self.header(note, narrow))
-                            .child(
-                                div()
-                                    .debug_selector(|| "note-body".into())
-                                    .flex_1()
-                                    .min_h_0()
-                                    .w_full()
-                                    .font_family(FONT_SANS)
-                                    .text_size(EDITOR_FONT)
-                                    .line_height(relative(BODY_LINE_HEIGHT))
-                                    .text_color(t.fg)
-                                    .child(Textarea::new(&self.body)),
-                            ),
+                            .child(div().debug_selector(|| "note-body".into()).flex_1().min_h_0().w_full().child(self.body_element(cx))),
                     )
                     .when(align != "right", |row| row.child(div().flex_1())),
             )
-            .child(self.status_line(narrow))
+            .child(self.status_line(narrow, cx))
             .into_any_element()
     }
 }
 
 impl Render for NoteView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let body = match self.note.clone() {
-            Some(note) => self.open_note(&note, self.width),
+            Some(note) => self.open_note(&note, self.width, cx),
             None => self.empty(),
         };
         div().debug_selector(|| "editor-pane".into()).size_full().flex().flex_col().bg(t.paper).text_color(t.fg).child(body)

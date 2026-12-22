@@ -1,6 +1,8 @@
+use std::cell::RefCell;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use notes_core::disk::{Disk, RealDisk};
@@ -37,9 +39,15 @@ pub struct OpenLibrary {
     lock: Option<File>,
 }
 
+pub type SharedLibrary = Rc<RefCell<OpenLibrary>>;
+
 impl OpenLibrary {
     pub fn holds_lock(&self) -> bool {
         self.lock.is_some()
+    }
+
+    pub fn is_writable(&self) -> bool {
+        self.mode == Mode::Writable
     }
 }
 
