@@ -11,6 +11,7 @@ use gpui_kit::{
 use notes_core::panes::Pane;
 use notes_core::text::derive_title;
 
+use crate::app_menu::RunCommand;
 use crate::background::{Background, CloseAction};
 use crate::band::{
     CAPTION_CELL_W, CAPTION_H, Caption, LINE_H, LUCIDE_ICON_SIZE, Os, SEGOE_GLYPH_SIZE, TRAFFIC_LIGHTS, WINDOWS_CLOSE_HOVER, WINDOWS_CLOSE_HOVER_GLYPH, WindowCall,
@@ -330,10 +331,22 @@ impl NotesWindow {
         match event.keystroke.key.as_str() {
             "tab" => self.cycle_tab(if mods.shift { -1 } else { 1 }, window, cx),
             "t" if !mods.shift => self.new_tab(window, cx),
-            "w" if !mods.shift => self.close_tab(self.tabs.at(), window, cx),
+            "w" if !mods.shift => {
+                self.run_command("close-tab", window, cx);
+            }
             _ => return,
         }
         cx.stop_propagation();
+    }
+
+    pub fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match id {
+            "close-tab" => self.close_tab(self.tabs.at(), window, cx),
+            "sidebar" => self.toggle_sidebar(window, cx),
+            "list" => self.toggle_list(cx),
+            _ => return false,
+        }
+        true
     }
 
     pub fn panes(&self) -> &Panes {
@@ -495,11 +508,12 @@ impl NotesWindow {
         if !mods.secondary(cx) || mods.alt {
             return;
         }
-        match (key, mods.shift) {
-            ("\\", false) => self.toggle_sidebar(window, cx),
-            ("\\" | "|", true) => self.toggle_list(cx),
+        let id = match (key, mods.shift) {
+            ("\\", false) => "sidebar",
+            ("\\" | "|", true) => "list",
             _ => return,
-        }
+        };
+        self.run_command(id, window, cx);
         cx.stop_propagation();
     }
 }
@@ -997,6 +1011,9 @@ impl Render for NotesWindow {
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::tab_key))
             .capture_key_down(cx.listener(Self::pane_key))
+            .on_action(cx.listener(|this, action: &RunCommand, window, cx| {
+                this.run_command(&action.id, window, cx);
+            }))
             .relative()
             .size_full()
             .flex()

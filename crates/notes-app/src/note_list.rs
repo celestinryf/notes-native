@@ -10,6 +10,7 @@ use gpui_kit::{
 };
 use notes_core::dates::Dates;
 use notes_core::files::{FileKind, FileRef, ext_of, is_plain_text_file, is_table_file, is_web_link_file};
+use notes_core::menu_commands::shortcut_text;
 use notes_core::sorting::SortKey;
 use notes_core::store::{FolderNode, ListOpts, ListRow, OutlineRow, TreeOutline};
 
@@ -85,43 +86,8 @@ pub fn sort_label(sort: SortKey) -> &'static str {
     SORTS.iter().find(|(key, _)| *key == sort).map_or("Last edited", |(_, label)| label)
 }
 
-const MAC_CHORDS: [(&str, &str); 7] = [
-    ("Ctrl+Y", "Cmd+Shift+Z"),
-    ("Ctrl+Space", "Control+Space"),
-    ("Ctrl+Shift+[", "Cmd+Option+["),
-    ("Ctrl+Shift+]", "Cmd+Option+]"),
-    ("Ctrl+Alt+[", "Control+Option+["),
-    ("Ctrl+Alt+]", "Control+Option+]"),
-    ("Ctrl+Shift+Del", "Cmd+Shift+Delete"),
-];
-
-fn is_word(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
-}
-
-fn replace_word(text: &str, word: &str, with: &str, ends: impl Fn(Option<char>) -> bool) -> String {
-    let mut out = String::new();
-    let mut from = 0;
-    for (at, _) in text.match_indices(word) {
-        let before = text[..at].chars().next_back();
-        let after = text[at + word.len()..].chars().next();
-        if !before.is_some_and(is_word) && ends(after) {
-            out.push_str(&text[from..at]);
-            out.push_str(with);
-            from = at + word.len();
-        }
-    }
-    out.push_str(&text[from..]);
-    out
-}
-
 pub fn key_text(text: &str, os: Os) -> String {
-    if os != Os::MacOs {
-        return text.to_owned();
-    }
-    let chords = MAC_CHORDS.iter().fold(text.to_owned(), |out, (other, mac)| out.split(other).collect::<Vec<_>>().join(mac));
-    let ctrl = replace_word(&chords, "Ctrl", "Cmd", |after| matches!(after, None | Some('+' | ' ')));
-    replace_word(&ctrl, "Alt", "Option", |after| matches!(after, None | Some('+')))
+    shortcut_text(text, os == Os::MacOs)
 }
 
 pub fn empty_text(view: &View, os: Os) -> (&'static str, String) {

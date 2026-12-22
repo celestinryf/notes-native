@@ -1,3 +1,4 @@
+pub mod app_menu;
 pub mod args;
 pub mod assets;
 pub mod background;

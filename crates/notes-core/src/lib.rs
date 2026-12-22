@@ -10,6 +10,7 @@ pub mod js;
 pub mod links;
 pub mod locale;
 pub mod math;
+pub mod menu_commands;
 pub mod model;
 pub mod note_index;
 pub mod panes;
