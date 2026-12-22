@@ -40,3 +40,5 @@ global-hotkey = "0.11.0"
 tray-icon = { version = "0.28.0", default-features = false }
 async-channel = "2.5.0"
 raw-window-handle = "0.6.2"
+keyring = "4.2.0"
+ureq = "3.6.0"

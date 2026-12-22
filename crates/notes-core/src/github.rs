@@ -1,5 +1,17 @@
+mod client;
+mod http;
+mod session;
+mod token;
+
+pub use client::{DEFAULT_CLIENT_ID, DENIED, DeviceCode, EXPIRED, GitHub, GitHubOptions, REJECTED, Refusal, Repo, UNREACHABLE, git_auth_env};
+pub use http::{Http, HttpRequest, HttpResponse, UreqHttp};
+pub use session::{CodeShown, DryMode, GitHubSession, dry_mode};
+pub use token::{CANNOT_KEEP, KeptToken, SecretError, Secrets, SignIn, SystemSecrets, TokenStore, sign_in_from_text, sign_in_text, system_token_store};
+
 use crate::js;
 use crate::js::js_regex;
+
+pub const GITHUB_CANCELLED: &str = "The sign-in was cancelled.";
 
 const LINKED_NOTICE: &str = "Files outside the notes folder were not saved to history";
 
