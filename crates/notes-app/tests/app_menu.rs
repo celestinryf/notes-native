@@ -126,7 +126,7 @@ fn every_live_command_is_in_its_menu_once_under_its_label() {
         assert!(matches!(found[0], Item::Action { name, .. } if name == command.label), "{id}");
     }
     assert_eq!(runs(&menu(&menus, "File")), ["new-tab", "close-tab"]);
-    assert_eq!(runs(&menu(&menus, "View")), ["palette", "sidebar", "list"]);
+    assert_eq!(runs(&menu(&menus, "View")), ["palette", "sidebar", "list", "sourceBtn"]);
 }
 
 #[test]
@@ -139,7 +139,7 @@ fn a_command_not_in_the_live_list_never_appears() {
     }
     let bound: Vec<String> =
         mac_bindings(&live_commands()).into_iter().filter_map(|(_, action)| action.as_any().downcast_ref::<RunCommand>().map(|run| run.id.to_string())).collect();
-    assert_eq!(bound, ["new-tab", "close-tab", "palette", "sidebar", "list"]);
+    assert_eq!(bound, ["new-tab", "close-tab", "palette", "sidebar", "list", "sourceBtn"]);
 }
 
 #[test]
@@ -196,7 +196,7 @@ fn no_two_items_share_a_shortcut_and_none_takes_a_system_one() {
 #[test]
 fn only_notes_commands_and_the_kept_system_items_carry_a_shortcut() {
     let names: Vec<String> = mac_bindings(&live_commands()).into_iter().map(|(_, action)| describe(action.as_ref())).collect();
-    assert_eq!(names, ["run:new-tab", "run:close-tab", "run:palette", "run:sidebar", "run:list", "notes::Quit", "notes::HideOthers", "notes::Minimize"]);
+    assert_eq!(names, ["run:new-tab", "run:close-tab", "run:palette", "run:sidebar", "run:list", "run:sourceBtn", "notes::Quit", "notes::HideOthers", "notes::Minimize"]);
 }
 
 #[test]

@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ListState, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Task, UTF16Selection, Window, canvas, div, list, point, px, relative,
+    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ListOffset, ListState, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Task, UTF16Selection, Window, canvas, div, list, point, px, relative,
 };
 use notes_core::live_edit::{self, History, shift, shift_range};
 use notes_core::live_marks::{line_around, ordered, shown};
@@ -223,13 +223,23 @@ impl LiveNote {
         cx.notify();
     }
 
-    fn reveal(&self) {
+    fn caret_row(&self) -> Option<usize> {
         let caret = self.selection.end;
-        if let Some(ix) = self.rows.iter().position(|row| match row {
+        self.rows.iter().position(|row| match row {
             Row::Block(i) => self.blocks.get(*i).is_some_and(|b| b.range.start <= caret && caret <= b.range.end),
             Row::Gap(at) => *at == caret,
-        }) {
+        })
+    }
+
+    fn reveal(&self) {
+        if let Some(ix) = self.caret_row() {
             self.list.scroll_to_reveal_item(ix);
+        }
+    }
+
+    pub fn scroll_to_caret(&self) {
+        if let Some(ix) = self.caret_row() {
+            self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.0) });
         }
     }
 

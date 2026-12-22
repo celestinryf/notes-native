@@ -6,7 +6,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, AnyView, AnyWindowHandle, App, Bounds, ClickEvent, Context, CursorStyle, DispatchPhase, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Result, Role, ScrollHandle, SharedString, Size, Stateful, Subscription, Task, TestSupportExt as _,
-    TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowControlArea, WindowOptions, canvas, div, linear_color_stop, linear_gradient, point, px, size, svg,
+    TitlebarOptions, Toggled, Window, WindowAppearance, WindowBounds, WindowControlArea, WindowOptions, canvas, div, linear_color_stop, linear_gradient, point, px, size, svg,
 };
 use notes_core::dates::Dates;
 use notes_core::panes::Pane;
@@ -21,7 +21,7 @@ use crate::band::{
     segoe_caption_font,
 };
 use crate::commands::{self, Act, Chord, Facts, FolderFact};
-use crate::editor::{NoteSaved, NoteView, bind_source_keys};
+use crate::editor::{NoteSaved, NoteView, SHOW_RENDERED, SHOW_SOURCE, bind_source_keys};
 use crate::library::{OpenLibrary, SharedLibrary};
 use crate::note_list::{NoteList, OpenNote, ScopeToNote, key_text};
 use crate::palette::{NoteItem, Palette, PaletteEvent};
@@ -362,6 +362,8 @@ impl NotesWindow {
         }
         if key == "tab" && chord.secondary && !chord.alt {
             self.cycle_tab(if chord.shift { -1 } else { 1 }, window, cx);
+        } else if id == Some("sourceBtn") {
+            self.switch_view(window, cx);
         } else if let Some(id) = id {
             self.run_command(id, window, cx);
         } else {
@@ -385,6 +387,8 @@ impl NotesWindow {
             list_hidden: self.panes.list_hidden(self.tabs.current().is_some()),
             tabs: self.tabs.len(),
             palette_open: self.palette.read(cx).is_open(),
+            switches_view: self.note_view.read(cx).switches_view(),
+            shows_source: self.note_view.read(cx).shows_markdown_source(),
             folders,
             tags: sidebar.tags().iter().map(|tag| tag.tag.clone()).collect(),
         }
@@ -412,7 +416,13 @@ impl NotesWindow {
             Act::CloseTab => self.close_tab(self.tabs.at(), window, cx),
             Act::Go(view) => self.sidebar.update(cx, |sidebar, cx| sidebar.set_view(view, cx)),
             Act::Palette => self.open_palette(window, cx),
+            Act::SwitchView => self.switch_view(window, cx),
         }
+    }
+
+    pub fn switch_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_view.update(cx, |view, cx| view.switch_view(window, cx));
+        cx.notify();
     }
 
     pub fn palette(&self) -> &Entity<Palette> {
@@ -914,6 +924,43 @@ impl NotesWindow {
             .child(self.bar_toggles(captions, floating, window, cx))
     }
 
+    fn source_cell(&self, captions: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let view = self.note_view.read(cx);
+        if !view.switches_view() {
+            return None;
+        }
+        let t = self.theme;
+        let pressed = view.shows_markdown_source();
+        let what = if pressed { SHOW_RENDERED } else { SHOW_SOURCE };
+        let fg = if pressed { t.fg } else { t.fg_2 };
+        Some(
+            div()
+                .id("source-button")
+                .debug_selector(|| "source-button".into())
+                .role(Role::Button)
+                .aria_label(what)
+                .aria_toggled(if pressed { Toggled::True } else { Toggled::False })
+                .group("source-button")
+                .flex_none()
+                .w(cell_w(captions))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(pressed, |cell| cell.bg(t.pressed))
+                .text_color(fg)
+                .hover(move |style| style.bg(if pressed { t.pressed } else { t.hover }).text_color(t.fg))
+                .active(move |style| style.bg(t.pressed))
+                .child(svg().path("icons/code-xml.svg").size(TOGGLE_ICON).flex_none().text_color(fg).group_hover("source-button", move |style| style.text_color(t.fg)))
+                .tooltip(tip(key_text(&format!("{what} (Ctrl+E)"), self.os), t))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.switch_view(window, cx)))
+                .test_support()
+                .into_any_element(),
+        )
+    }
+
     fn hide_list_cell(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         div()
@@ -1024,6 +1071,7 @@ impl NotesWindow {
                             .flex_row()
                             .children(self.tab_bar(captions, cx))
                             .child(drag_area().debug_selector(|| "band-drag".into()).flex_1().min_w_0().h_full())
+                            .children(self.source_cell(captions, cx))
                             .when(captions, |this| this.children(Caption::ALL.map(|caption| self.caption_cell(caption, maximized, cx)))),
                     )
                     .child(drag_area().debug_selector(|| "band-line".into()).flex_none().w_full().h(LINE_H).bg(t.line)),

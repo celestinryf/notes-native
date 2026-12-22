@@ -21,7 +21,8 @@ mod scenes {
     use std::sync::Arc;
 
     use gpui_kit::{
-        Bounds, Context, Focusable as _, HeadlessAppContext, Modifiers, MouseMoveEvent, PlatformInput, Window, WindowAppearance, WindowBounds, WindowOptions, point, px, size,
+        Bounds, Context, Focusable as _, HeadlessAppContext, KeyDownEvent, Keystroke, Modifiers, MouseMoveEvent, PlatformInput, Window, WindowAppearance, WindowBounds,
+        WindowOptions, point, px, size,
     };
     use notes_app::assets::{Assets, load_fonts};
     use notes_app::library::{OpenLibrary, open, sample_library, write_sample_library};
@@ -62,33 +63,34 @@ mod scenes {
         size: (f32, f32),
         scene: Scene,
         pointer: Option<(f32, f32)>,
+        switch_view: bool,
     }
 
     const SCENES: &[Shot] = &[
-        Shot { name: "main", library: Library::Sample, size: FULL, scene: main, pointer: None },
-        Shot { name: "sidebar-folder", library: Library::Sample, size: FULL, scene: sidebar_folder, pointer: None },
-        Shot { name: "sidebar-empty", library: Library::Empty, size: FULL, scene: main, pointer: None },
-        Shot { name: "list-view", library: Library::Sample, size: FULL, scene: list_view, pointer: None },
-        Shot { name: "tree-see-more", library: Library::LongFolder, size: FULL, scene: tree_see_more, pointer: None },
-        Shot { name: "list-view-small", library: Library::Sample, size: SMALL, scene: list_view, pointer: None },
-        Shot { name: "list-empty", library: Library::Sample, size: FULL, scene: list_empty, pointer: None },
-        Shot { name: "two-tabs", library: Library::Sample, size: FULL, scene: two_tabs, pointer: None },
-        Shot { name: "empty", library: Library::Sample, size: FULL, scene: empty, pointer: None },
-        Shot { name: "long-note", library: Library::Sample, size: FULL, scene: long_note, pointer: None },
-        Shot { name: "sidebar-hidden", library: Library::Sample, size: FULL, scene: sidebar_hidden, pointer: None },
-        Shot { name: "sidebar-float", library: Library::Sample, size: FULL, scene: sidebar_float, pointer: Some(ON_FLOATING_TOGGLE) },
-        Shot { name: "narrow", library: Library::Sample, size: NARROW, scene: main, pointer: None },
-        Shot { name: "source", library: Library::Source, size: FULL, scene: source, pointer: None },
-        Shot { name: "code-js", library: Library::Source, size: FULL, scene: code_js, pointer: None },
-        Shot { name: "spelling", library: Library::Spelling, size: FULL, scene: spelling, pointer: None },
-        Shot { name: "short-note", library: Library::Sample, size: FULL, scene: short_note, pointer: None },
-        Shot { name: "table-aligned", library: Library::Table, size: FULL, scene: short_note, pointer: None },
-        Shot { name: "search", library: Library::Sample, size: FULL, scene: search, pointer: None },
-        Shot { name: "list-search", library: Library::Sample, size: FULL, scene: list_search, pointer: None },
-        Shot { name: "palette", library: Library::Sample, size: FULL, scene: palette, pointer: None },
-        Shot { name: "palette-query", library: Library::Sample, size: FULL, scene: palette_query, pointer: None },
-        Shot { name: "caret-marks", library: Library::Writable, size: FULL, scene: caret_in_bold, pointer: None },
-        Shot { name: "caret-marks-heading", library: Library::Writable, size: FULL, scene: caret_on_heading, pointer: None },
+        Shot { name: "main", library: Library::Sample, size: FULL, scene: main, pointer: None, switch_view: false },
+        Shot { name: "sidebar-folder", library: Library::Sample, size: FULL, scene: sidebar_folder, pointer: None, switch_view: false },
+        Shot { name: "sidebar-empty", library: Library::Empty, size: FULL, scene: main, pointer: None, switch_view: false },
+        Shot { name: "list-view", library: Library::Sample, size: FULL, scene: list_view, pointer: None, switch_view: false },
+        Shot { name: "tree-see-more", library: Library::LongFolder, size: FULL, scene: tree_see_more, pointer: None, switch_view: false },
+        Shot { name: "list-view-small", library: Library::Sample, size: SMALL, scene: list_view, pointer: None, switch_view: false },
+        Shot { name: "list-empty", library: Library::Sample, size: FULL, scene: list_empty, pointer: None, switch_view: false },
+        Shot { name: "two-tabs", library: Library::Sample, size: FULL, scene: two_tabs, pointer: None, switch_view: false },
+        Shot { name: "empty", library: Library::Sample, size: FULL, scene: empty, pointer: None, switch_view: false },
+        Shot { name: "long-note", library: Library::Sample, size: FULL, scene: long_note, pointer: None, switch_view: false },
+        Shot { name: "sidebar-hidden", library: Library::Sample, size: FULL, scene: sidebar_hidden, pointer: None, switch_view: false },
+        Shot { name: "sidebar-float", library: Library::Sample, size: FULL, scene: sidebar_float, pointer: Some(ON_FLOATING_TOGGLE), switch_view: false },
+        Shot { name: "narrow", library: Library::Sample, size: NARROW, scene: main, pointer: None, switch_view: false },
+        Shot { name: "source", library: Library::Source, size: FULL, scene: source, pointer: None, switch_view: true },
+        Shot { name: "code-js", library: Library::Source, size: FULL, scene: code_js, pointer: None, switch_view: false },
+        Shot { name: "spelling", library: Library::Spelling, size: FULL, scene: spelling, pointer: None, switch_view: false },
+        Shot { name: "short-note", library: Library::Sample, size: FULL, scene: short_note, pointer: None, switch_view: false },
+        Shot { name: "table-aligned", library: Library::Table, size: FULL, scene: short_note, pointer: None, switch_view: false },
+        Shot { name: "search", library: Library::Sample, size: FULL, scene: search, pointer: None, switch_view: false },
+        Shot { name: "list-search", library: Library::Sample, size: FULL, scene: list_search, pointer: None, switch_view: false },
+        Shot { name: "palette", library: Library::Sample, size: FULL, scene: palette, pointer: None, switch_view: false },
+        Shot { name: "palette-query", library: Library::Sample, size: FULL, scene: palette_query, pointer: None, switch_view: false },
+        Shot { name: "caret-marks", library: Library::Writable, size: FULL, scene: caret_in_bold, pointer: None, switch_view: false },
+        Shot { name: "caret-marks-heading", library: Library::Writable, size: FULL, scene: caret_on_heading, pointer: None, switch_view: false },
     ];
 
     const MISSPELLED: [&str; 4] = ["teh", "seperate", "wrod", "lsit"];
@@ -157,7 +159,6 @@ mod scenes {
         let trail = dir.join("trail.js");
         std::fs::write(&trail, TRAIL_JS).expect("trail.js is written");
         let mut library = sample_library(now);
-        library["settings"]["editorMode"] = json!("source");
         if let Some(notes) = library["notes"].as_array_mut() {
             for note in notes.iter_mut().filter(|n| n["id"] == "n-plan") {
                 let body = note["body"].as_str().unwrap_or_default().to_owned();
@@ -181,8 +182,7 @@ mod scenes {
 
     fn source(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         open_q4_planning(view, window, cx);
-        let source = view.note_view().read(cx).source().clone();
-        source.update(cx, |source, cx| source.focus_handle(cx).focus(window, cx));
+        view.note_view().update(cx, |note, cx| note.focus_body(window, cx));
     }
 
     fn spelling(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
@@ -295,6 +295,19 @@ mod scenes {
 
     const THEMES: [(&str, WindowAppearance); 2] = [("light", WindowAppearance::Light), ("dark", WindowAppearance::Dark)];
 
+    fn copy_dir(from: &Path, to: &Path) {
+        for entry in std::fs::read_dir(from).expect("the library folder is read") {
+            let entry = entry.expect("a folder entry");
+            let target = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                std::fs::create_dir_all(&target).expect("the folder is made");
+                copy_dir(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), &target).expect("the file is copied");
+            }
+        }
+    }
+
     fn render(shot: &Shot, theme: &str, appearance: WindowAppearance, library: &Path, out: &Path) {
         let (width, height) = shot.size;
         let mut cx = HeadlessAppContext::with_platform(gpui_kit::platform::current_platform(true).text_system(), Arc::new(Assets), gpui_kit::platform::current_headless_renderer);
@@ -303,6 +316,11 @@ mod scenes {
             load_fonts(cx).expect("the bundled fonts load");
             cx.set_global(WordSource(Rc::new(|| Some(Rc::new(SceneWords) as Rc<dyn Words>))));
         });
+        let writable = matches!(shot.library, Library::Spelling | Library::Source | Library::Writable);
+        let fresh = tempfile::tempdir().expect("a scratch folder");
+        if writable {
+            copy_dir(library, fresh.path());
+        }
         let opening = cx.update(|cx| {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.0), px(0.0)), size: size(px(width), px(height)) })),
@@ -310,8 +328,7 @@ mod scenes {
                 show: false,
                 ..window::window_options(cx)
             };
-            let opened =
-                if matches!(shot.library, Library::Spelling | Library::Source | Library::Writable) { writable_at(library, SCENE_NOW) } else { open_at(library, SCENE_NOW) };
+            let opened = if writable { writable_at(fresh.path(), SCENE_NOW) } else { open_at(library, SCENE_NOW) };
             window::open(opened, options, cx)
         });
         cx.run_until_parked();
@@ -325,6 +342,12 @@ mod scenes {
         })
         .expect("the window takes the scene");
         cx.run_until_parked();
+        if shot.switch_view {
+            let keystroke = Keystroke::parse(if cfg!(target_os = "macos") { "cmd-e" } else { "ctrl-e" }).expect("a keystroke");
+            let event = PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false });
+            cx.update_window(handle, |_, window, cx| window.dispatch_event(event, cx)).expect("the window takes the key");
+            cx.run_until_parked();
+        }
         let (x, y) = shot.pointer.unwrap_or((width + AWAY, -AWAY));
         let event = PlatformInput::MouseMove(MouseMoveEvent { position: point(px(x), px(y)), pressed_button: None, modifiers: Modifiers::default() });
         cx.update_window(handle, |_, window, cx| window.dispatch_event(event, cx)).expect("the window takes the pointer");
