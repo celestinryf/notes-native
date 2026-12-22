@@ -634,7 +634,16 @@ impl History {
 
     fn unstage(&self, tree: &Path, rels: &[String]) -> GitRun {
         let input: Vec<String> = rels.iter().map(|rel| format!(":(icase,literal){rel}")).collect();
-        self.in_tree(tree, &["rm", "--cached", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"], Some(LONG_TIMEOUT), Some(&input.join("\0")))
+        self.in_tree(tree, &["rm", "--cached", "-f", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"], Some(LONG_TIMEOUT), Some(&input.join("\0")))
+    }
+
+    fn unstage_old_spellings(&self, tree: &Path) -> GitRun {
+        let listed = self.in_tree(tree, &["-c", "core.ignorecase=false", "ls-files", "--others", "--exclude-standard", "-z"], Some(LONG_TIMEOUT), None);
+        if !listed.ok() {
+            return listed;
+        }
+        let new_names: Vec<String> = listed.stdout.split('\0').filter(|rel| !rel.is_empty() && !rel.ends_with('/')).map(str::to_owned).collect();
+        if new_names.is_empty() { listed } else { self.unstage(tree, &new_names) }
     }
 
     fn add_tree(&self, tree: &Path) -> GitRun {
@@ -687,6 +696,10 @@ impl History {
         let cleared = self.unstage(&tree, &first);
         if !cleared.ok() {
             return Ok(Some(cleared));
+        }
+        let respelled = self.unstage_old_spellings(&tree);
+        if !respelled.ok() {
+            return Ok(Some(respelled));
         }
         let added = self.add_tree(&tree);
         if !added.ok() {

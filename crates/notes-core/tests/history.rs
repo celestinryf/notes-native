@@ -201,6 +201,60 @@ fn history_of_the_notes_folder_survives_a_nested_repository_a_stale_lock_and_a_c
     assert_eq!(h.file_history("Case.md", Some(10)).len(), 2, "a case-only rename keeps the history");
 }
 
+#[test]
+fn a_case_only_rename_of_a_note_or_a_folder_is_committed_under_the_new_name() {
+    let dir = tmp();
+    let tree = tmp();
+    let mut h = history_with(dir.path(), uniform_timing(10), tree_hooks(tree.path()));
+    h.configure(true, "");
+    fs::create_dir(tree.path().join("folder")).expect("mkdir");
+    write(&tree.path().join("note.md"), "note\n");
+    write(&tree.path().join("folder").join("inside.md"), "inside\n");
+    write(&tree.path().join("same.md"), "same\n");
+    assert_eq!(h.commit(T0, None), CommitResult::Committed);
+    fs::rename(tree.path().join("note.md"), tree.path().join("Note.md")).expect("rename");
+    fs::rename(tree.path().join("folder"), tree.path().join("Folder")).expect("rename");
+    assert_eq!(h.commit(T0, None), CommitResult::Committed);
+    assert_eq!(tracked(&h), ["Folder/inside.md", "Note.md", "same.md"]);
+    assert_eq!(h.commit(T0, None), CommitResult::NothingToCommit);
+}
+
+#[test]
+fn a_case_only_rename_is_committed_when_the_old_name_was_staged_but_never_committed() {
+    let dir = tmp();
+    let tree = tmp();
+    let mut h = history_with(dir.path(), uniform_timing(10), tree_hooks(tree.path()));
+    h.configure(true, "");
+    write(&tree.path().join("note.md"), "one\n");
+    assert_eq!(h.commit(T0, None), CommitResult::Committed);
+    write(&tree.path().join("note.md"), "one\ntwo\n");
+    let (git_dir, work_tree) = (h.git_dir().to_string_lossy().into_owned(), tree.path().to_string_lossy().into_owned());
+    git(tree.path(), &["--git-dir", &git_dir, "--work-tree", &work_tree, "add", "note.md"]);
+    fs::rename(tree.path().join("note.md"), tree.path().join("Note.md")).expect("rename");
+    write(&tree.path().join("Note.md"), "one\ntwo\nthree\n");
+    assert_eq!(h.commit(T0, None), CommitResult::Committed);
+    assert_eq!(tracked(&h), ["Note.md"]);
+    assert_eq!(git(h.dir(), &["show", "HEAD:Note.md"]), "one\ntwo\nthree");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_commit_fails_and_the_next_one_works_when_git_cannot_list_the_new_files() {
+    let dir = tmp();
+    let tree = tmp();
+    let flag = dir.path().join("fail");
+    let options = HistoryOptions { timing: uniform_timing(10), git: failing_git(dir.path(), &flag, "--others"), hooks: tree_hooks(tree.path()), ..HistoryOptions::default() };
+    let mut h = History::new(dir.path(), options);
+    h.configure(true, "");
+    write(&tree.path().join("note.md"), "note\n");
+    write(&flag, "");
+    assert_eq!(h.commit(T0, None), CommitResult::Failed("boom".to_owned()));
+    assert_eq!(h.status().commits, 0);
+    fs::remove_file(&flag).expect("remove the flag");
+    assert_eq!(h.commit(T0, None), CommitResult::Committed);
+    assert_eq!(tracked(&h), ["note.md"]);
+}
+
 const A: &str = "a1111111-aaaa-4aaa-8aaa-111111111111";
 const B: &str = "b2222222-bbbb-4bbb-8bbb-222222222222";
 const G: &str = "c3333333-cccc-4ccc-8ccc-333333333333";
@@ -219,10 +273,13 @@ fn linked_versions(h: &History, id: &str) -> Vec<String> {
 }
 
 #[cfg(unix)]
-fn failing_git(dir: &Path, flag: &Path) -> Git {
+fn failing_git(dir: &Path, flag: &Path, failing_arg: &str) -> Git {
     use std::os::unix::fs::PermissionsExt;
     let script = dir.join("git-that-fails");
-    write(&script, &format!("#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = update-index ] && [ -e '{}' ]; then echo boom >&2; exit 1; fi; done\nexec git \"$@\"\n", flag.display()));
+    write(
+        &script,
+        &format!("#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = {failing_arg} ] && [ -e '{}' ]; then echo boom >&2; exit 1; fi; done\nexec git \"$@\"\n", flag.display()),
+    );
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
     Git::at(script)
 }
@@ -246,7 +303,7 @@ fn files_outside_the_notes_folder_keep_their_history_by_id_at_linked_and_a_probl
     let read = Arc::clone(&files);
     let tree_path = tree.path().to_path_buf();
     let hooks = Hooks { work_tree: Box::new(move || Some(tree_path.clone())), linked_files: Box::new(move || read.lock().expect("files").clone()), ..Hooks::default() };
-    let mut h = History::new(dir.path(), HistoryOptions { timing: uniform_timing(10), git: failing_git(tools.path(), &flag), hooks, ..HistoryOptions::default() });
+    let mut h = History::new(dir.path(), HistoryOptions { timing: uniform_timing(10), git: failing_git(tools.path(), &flag, "update-index"), hooks, ..HistoryOptions::default() });
     h.configure(true, "");
     assert_eq!(h.commit(T0, None), CommitResult::Committed);
     assert_eq!(tracked(&h), [at(A, "AGENTS.md"), at(B, "memory.md"), "Home.md".to_owned()], "readable files by id and name; over 4 MB and unsafe ids stay out");
@@ -501,8 +558,31 @@ fn a_history_repository_made_here_has_notes_apps_layout() {
     assert_eq!(git(&repo, &["show", "--name-only", "--format=", "HEAD"]), "notes.json");
 }
 
+fn passes_without_the_users_git_config(test: &str) -> bool {
+    const ISOLATED: &str = "NOTES_TEST_ISOLATED_GIT";
+    if std::env::var_os(ISOLATED).is_some() {
+        return false;
+    }
+    let dir = tmp();
+    let config = dir.path().join("gitconfig");
+    write(&config, "");
+    let out = Command::new(std::env::current_exe().expect("this test binary"))
+        .args(["--exact", test])
+        .env(ISOLATED, "1")
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("the test runs again");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && text.contains("1 passed"), "{text}{}", String::from_utf8_lossy(&out.stderr));
+    true
+}
+
 #[test]
 fn a_failed_commit_from_a_hook_keeps_the_edit_unversioned_and_the_next_attempt_commits() {
+    if passes_without_the_users_git_config("a_failed_commit_from_a_hook_keeps_the_edit_unversioned_and_the_next_attempt_commits") {
+        return;
+    }
     let dir = tmp();
     let file = dir.path().join("notes.json");
     write(&file, r#"{"v":1}"#);
