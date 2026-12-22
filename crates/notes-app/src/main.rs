@@ -2,7 +2,8 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
-use gpui_kit::{App, KeyBinding};
+use gpui_kit::App;
+use notes_app::app_menu;
 use notes_app::args::{self, Launch};
 use notes_app::assets::{Assets, load_fonts};
 use notes_app::background::{Background, HIDES_ON_CLOSE, Quit, Wake, system_shower};
@@ -60,10 +61,8 @@ fn main() -> ExitCode {
         let preferred = library.store.settings().hotkey.clone();
         let data_dir = library.store.dir.clone();
         Background::install(Box::new(SystemHotkeys::new()), system_shower(), HIDES_ON_CLOSE, cx);
-        if cfg!(target_os = "macos") {
-            cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-        }
         cx.on_action(|_: &Quit, cx| Background::quit(cx));
+        app_menu::install("Notes", cx);
         let (send, wakes) = async_channel::unbounded();
         let hotkeys = send.clone();
         GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
