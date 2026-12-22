@@ -1,3 +1,4 @@
+use std::cell::{Ref, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -14,8 +15,8 @@ use crate::band::{
     CAPTION_CELL_W, CAPTION_H, Caption, LINE_H, LUCIDE_ICON_SIZE, Os, SEGOE_GLYPH_SIZE, TRAFFIC_LIGHTS, WINDOWS_CLOSE_HOVER, WINDOWS_CLOSE_HOVER_GLYPH, WindowCall,
     segoe_caption_font,
 };
-use crate::editor::NoteView;
-use crate::library::OpenLibrary;
+use crate::editor::{NoteSaved, NoteView, bind_source_keys};
+use crate::library::{OpenLibrary, SharedLibrary};
 use crate::note_list::{NoteList, OpenNote, key_text};
 use crate::panes::{
     BUSY_RETRY, HIDE_LIST_LABEL, HIDE_LIST_TITLE, LEAVE_DELAY, PEEK_DELAY, Panes, Peek, RESIZER_TITLE, Resize, SidebarLayout, TOGGLE_LIST_LABEL, TOGGLE_LIST_TITLE,
@@ -135,7 +136,7 @@ pub fn strip_view(handle: &ScrollHandle, count: usize) -> StripView {
 type WindowCalls = Rc<dyn Fn(WindowCall, &mut Window)>;
 
 pub struct NotesWindow {
-    library: Rc<OpenLibrary>,
+    library: SharedLibrary,
     sidebar: Entity<Sidebar>,
     note_list: Entity<NoteList>,
     note_view: Entity<NoteView>,
@@ -154,14 +155,23 @@ pub struct NotesWindow {
     _appearance: Subscription,
     _view: Subscription,
     _open: Subscription,
+    _saved: Subscription,
+    _quitting: Subscription,
 }
 
 impl NotesWindow {
     pub fn new(library: OpenLibrary, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        bind_source_keys(cx);
         let appearance = cx.observe_window_appearance(window, |this, window, cx| this.follow_appearance(window.appearance(), cx));
         let theme = Theme::of(Mode::of(window.appearance()));
-        let library = Rc::new(library);
         let sidebar = cx.new(|cx| Sidebar::new(&library.store, theme, cx));
+        let panes = Panes::new(library.store.settings());
+        let mut tabs = Tabs::restore(library.store.settings().panes.as_ref().map(|panes| &panes.left));
+        let gone: Vec<usize> = tabs.ids().iter().enumerate().filter(|(_, id)| id.as_deref().is_some_and(|id| library.store.get(id).is_none())).map(|(i, _)| i).collect();
+        for i in gone.into_iter().rev() {
+            tabs.remove_at(i);
+        }
+        let library: SharedLibrary = Rc::new(RefCell::new(library));
         let note_list = cx.new(|cx| NoteList::new(library.clone(), theme, cx));
         let note_view = cx.new(|cx| NoteView::new(library.clone(), theme, window, cx));
         let view = cx.observe(&sidebar, |this: &mut Self, sidebar, cx| {
@@ -169,12 +179,19 @@ impl NotesWindow {
             this.note_list.update(cx, |list, cx| list.set_view(view, cx));
         });
         let open = cx.subscribe_in(&note_list, window, |this: &mut Self, _, event: &OpenNote, window, cx| this.open_note(&event.id, event.new_tab, window, cx));
-        let panes = Panes::new(library.store.settings());
-        let mut tabs = Tabs::restore(library.store.settings().panes.as_ref().map(|panes| &panes.left));
-        let gone: Vec<usize> = tabs.ids().iter().enumerate().filter(|(_, id)| id.as_deref().is_some_and(|id| library.store.get(id).is_none())).map(|(i, _)| i).collect();
-        for i in gone.into_iter().rev() {
-            tabs.remove_at(i);
-        }
+        let saved = cx.subscribe(&note_view, |this: &mut Self, _, _: &NoteSaved, cx| {
+            this.note_list.update(cx, |list, cx| list.refresh(cx));
+            cx.notify();
+        });
+        let closing = note_view.downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            let _ = closing.update(cx, |view, cx| view.flush(cx));
+            true
+        });
+        let quitting = cx.on_app_quit(|this: &mut Self, cx| {
+            this.note_view.update(cx, |view, cx| view.flush(cx));
+            async {}
+        });
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let mut this = Self {
@@ -197,6 +214,8 @@ impl NotesWindow {
             _appearance: appearance,
             _view: view,
             _open: open,
+            _saved: saved,
+            _quitting: quitting,
         };
         this.tabs_changed(window, cx);
         this
@@ -233,8 +252,8 @@ impl NotesWindow {
         self.theme
     }
 
-    pub fn library(&self) -> &OpenLibrary {
-        &self.library
+    pub fn library(&self) -> Ref<'_, OpenLibrary> {
+        self.library.borrow()
     }
 
     pub fn note_view(&self) -> &Entity<NoteView> {
@@ -247,7 +266,7 @@ impl NotesWindow {
 
     pub fn tab_title(&self, i: usize) -> Option<String> {
         let tab = self.tabs.ids().get(i)?;
-        Some(match tab.as_deref().and_then(|id| self.library.store.get(id)) {
+        Some(match tab.as_deref().and_then(|id| self.library.borrow().store.get(id).cloned()) {
             Some(note) => derive_title(&note.title, &note.body),
             None => NEW_TAB.to_owned(),
         })
@@ -264,7 +283,7 @@ impl NotesWindow {
     }
 
     pub fn open_note(&mut self, id: &str, new_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.library.store.get(id).is_none() {
+        if self.library.borrow().store.get(id).is_none() {
             return;
         }
         self.tabs.place(id, new_tab);

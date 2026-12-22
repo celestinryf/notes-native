@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use gpui_kit::{FontWeight, HeadlessAppContext, font};
+use gpui_kit::{FontStyle, FontWeight, HeadlessAppContext, font};
 use notes_app::assets::{Assets, load_fonts};
 #[cfg(windows)]
 use notes_app::band::{Caption, SEGOE_FLUENT_ICONS, SEGOE_GLYPH_SIZE, SEGOE_MDL2_ASSETS, segoe_caption_font};
@@ -8,7 +8,7 @@ use notes_app::theme::{FONT_DISPLAY, FONT_MONO, FONT_SANS};
 
 fn main() {
     after_start_the_text_system_knows_the_three_families_and_their_weights();
-    println!("fonts: the text system knows {FONT_SANS} 400 500 600, {FONT_MONO} 400 and {FONT_DISPLAY} 400 600");
+    println!("fonts: the text system knows {FONT_SANS} 400 500 600, {FONT_MONO} 400 600 700 400 italic and {FONT_DISPLAY} 400 600");
     #[cfg(windows)]
     {
         let family = the_caption_glyphs_come_from_a_segoe_icon_font();
@@ -51,9 +51,10 @@ fn after_start_the_text_system_knows_the_three_families_and_their_weights() {
     };
     let sans = faces(FONT_SANS, &[FontWeight::NORMAL, FontWeight::MEDIUM, FontWeight::SEMIBOLD]);
     let display = faces(FONT_DISPLAY, &[FontWeight::NORMAL, FontWeight::SEMIBOLD]);
-    let mono = faces(FONT_MONO, &[FontWeight::NORMAL]);
-    let mut all = [sans.clone(), display.clone(), mono.clone()].concat();
+    let mono = faces(FONT_MONO, &[FontWeight::NORMAL, FontWeight::SEMIBOLD, FontWeight::BOLD]);
+    let italic = cx.update(|cx| cx.text_system().resolve_font(&gpui_kit::Font { style: FontStyle::Italic, ..font(FONT_MONO) }));
+    let mut all = [sans.clone(), display.clone(), mono.clone(), vec![italic]].concat();
     all.sort_unstable_by_key(|id| id.0);
     all.dedup();
-    assert_eq!(all.len(), 6, "each bundled weight resolves to its own face: sans {sans:?}, display {display:?}, mono {mono:?}");
+    assert_eq!(all.len(), 9, "each bundled weight resolves to its own face: sans {sans:?}, display {display:?}, mono {mono:?}, mono italic {italic:?}");
 }

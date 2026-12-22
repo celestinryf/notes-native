@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::rc::Rc;
 
 use gpui_kit::base::Select;
 use gpui_kit::base::actions::{SelectDown, SelectUp};
@@ -15,7 +14,7 @@ use notes_core::sorting::SortKey;
 use notes_core::store::{FolderNode, ListOpts, ListRow, OutlineRow, TreeOutline};
 
 use crate::band::Os;
-use crate::library::OpenLibrary;
+use crate::library::SharedLibrary;
 use crate::note_rows::{Away, Guide, RowKind, TreeRow, TreeState, away_mark, build};
 use crate::sidebar::{BODY_LINE_HEIGHT, CHEVRON_BOX, CHEVRON_ICON, FOCUS_RING, GUIDE_INSET, GUIDE_W, INDENT, View, guide_color};
 use crate::theme::{CONTROL_H, Color, R_MD, R_SM, R_XS, S1, S2, S3, S4, S5, S6, T_MD, T_SM, T_XS, Theme};
@@ -158,7 +157,7 @@ pub fn file_badge(row: &OutlineRow) -> Option<String> {
         Some(FileKind::Text) if !is_plain_text_file(file) => "Markdown".to_owned(),
         Some(FileKind::Text) if is_table_file(file) => ext_of(path).to_uppercase(),
         Some(FileKind::Text) if is_web_link_file(file) => "Web page".to_owned(),
-        Some(FileKind::Text) => "Plain text".to_owned(),
+        Some(FileKind::Text) => crate::editor::language_for(&ext_of(path)).name.to_owned(),
         Some(other) => other.name().to_uppercase(),
         None => row.file_kind.clone().unwrap_or_else(|| "file".to_owned()).to_uppercase(),
     })
@@ -179,7 +178,7 @@ struct SortMenu {
 }
 
 pub struct NoteList {
-    library: Rc<OpenLibrary>,
+    library: SharedLibrary,
     theme: &'static Theme,
     dates: Dates,
     view: View,
@@ -207,11 +206,12 @@ pub struct NoteList {
 impl EventEmitter<OpenNote> for NoteList {}
 
 impl NoteList {
-    pub fn new(library: Rc<OpenLibrary>, theme: &'static Theme, cx: &mut Context<Self>) -> Self {
-        let settings = library.store.settings();
-        let sort = SortKey::from_name(&settings.sort);
-        let mode = ListMode::from_setting(&settings.list_mode);
-        let open = settings.tree_expanded.iter().cloned().collect();
+    pub fn new(library: SharedLibrary, theme: &'static Theme, cx: &mut Context<Self>) -> Self {
+        let (sort, mode, open) = {
+            let shared = library.borrow();
+            let settings = shared.store.settings();
+            (SortKey::from_name(&settings.sort), ListMode::from_setting(&settings.list_mode), settings.tree_expanded.iter().cloned().collect())
+        };
         let mut list = Self {
             library,
             theme,
@@ -317,7 +317,7 @@ impl NoteList {
             View::Reminders => vec![("Reminders".to_owned(), false)],
             View::Tag(tag) => vec![(format!("#{tag}"), false)],
             View::Folder(id) => {
-                let path = self.library.store.folder_path(id);
+                let path = self.library.borrow().store.folder_path(id);
                 let last = path.len().saturating_sub(1);
                 path.into_iter().enumerate().map(|(i, crumb)| if i < last { (format!("{} / ", crumb.name), true) } else { (crumb.name, false) }).collect()
             }
@@ -393,19 +393,33 @@ impl NoteList {
         cx.notify();
     }
 
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.tree_mode() {
+            self.rebuild();
+        } else {
+            let page = self.library.borrow().store.page(&list_opts(&self.view, self.sort), None, &[], 0);
+            if page.ids != self.card_ids {
+                self.card_ids = page.ids;
+                self.card_list.reset(self.card_ids.len());
+            }
+            self.cards.clear();
+        }
+        cx.notify();
+    }
+
     fn rebuild(&mut self) {
         if self.tree_mode() {
             self.card_ids.clear();
             self.cards.clear();
             self.card_list.reset(0);
-            self.folders = self.library.store.folder_tree();
-            self.outline = self.library.store.outline(Some(self.sort), None);
+            self.folders = self.library.borrow().store.folder_tree();
+            self.outline = self.library.borrow().store.outline(Some(self.sort), None);
             self.rebuild_tree();
         } else {
             self.rows.clear();
             self.active = None;
-            self.folders = self.library.store.folder_tree();
-            let page = self.library.store.page(&list_opts(&self.view, self.sort), None, &[], 0);
+            self.folders = self.library.borrow().store.folder_tree();
+            let page = self.library.borrow().store.page(&list_opts(&self.view, self.sort), None, &[], 0);
             self.card_ids = page.ids;
             self.cards.clear();
             self.card_list.reset(self.card_ids.len());
@@ -445,7 +459,7 @@ impl NoteList {
         if !self.cards.contains_key(id) {
             let end = (ix + PREFETCH).min(self.card_ids.len());
             let missing: Vec<String> = self.card_ids[ix.saturating_sub(PREFETCH)..end].iter().filter(|id| !self.cards.contains_key(*id)).cloned().collect();
-            for row in self.library.store.rows_for(&missing, None) {
+            for row in self.library.borrow().store.rows_for(&missing, None) {
                 self.cards.insert(row.outline.id.clone(), row);
             }
         }
@@ -589,7 +603,7 @@ impl NoteList {
             );
         }
         if let Some(at) = note.remind_at.filter(|_| !trashed) {
-            let now = self.library.store.now();
+            let now = self.library.borrow().store.now();
             let overdue = at <= now;
             let color = if active {
                 t.selected_fg
@@ -709,7 +723,7 @@ impl NoteList {
         let near = |i: Option<usize>| i.is_some_and(|i| self.hovered == Some(i) || self.card_ids.get(i).is_some_and(|c| self.selected.as_deref() == Some(c.as_str())));
         let line_shown = ix > 0 && !near(Some(ix)) && !near(ix.checked_sub(1));
         let when = card.trashed_at.unwrap_or(if self.sort == SortKey::Created { note.created_at } else { note.updated_at });
-        let time = self.dates.relative_time(when, self.library.store.now());
+        let time = self.dates.relative_time(when, self.library.borrow().store.now());
         let away = match &self.view {
             View::Folder(_) => None,
             _ => away_mark(&self.folders, note.folder_id.as_deref()),

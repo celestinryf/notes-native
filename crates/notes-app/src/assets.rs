@@ -8,11 +8,14 @@ macro_rules! font {
     };
 }
 
-const FONTS: [&[u8]; 6] = [
+const FONTS: [&[u8]; 9] = [
     font!("Geist-Regular.ttf"),
     font!("Geist-Medium.ttf"),
     font!("Geist-SemiBold.ttf"),
     font!("GeistMono-Regular.ttf"),
+    font!("GeistMono-SemiBold.ttf"),
+    font!("GeistMono-Bold.ttf"),
+    font!("GeistMono-Italic.ttf"),
     font!("Fraunces9pt-Regular.ttf"),
     font!("Fraunces9pt-SemiBold.ttf"),
 ];

@@ -133,7 +133,9 @@ fn the_file_mark_names_the_files_kind_as_notes_app_does() {
     assert_eq!(badge("a/note.md", "text").as_deref(), Some("Markdown"));
     assert_eq!(badge("a/data.csv", "text").as_deref(), Some("CSV"));
     assert_eq!(badge("a/site.url", "text").as_deref(), Some("Web page"));
-    assert_eq!(badge("a/main.rs", "text").as_deref(), Some("Plain text"));
+    assert_eq!(badge("a/main.rs", "text").as_deref(), Some("Rust"), "a code file names its language, as notes-app does with its code editor");
+    assert_eq!(badge("a/trail.JS", "text").as_deref(), Some("JavaScript"));
+    assert_eq!(badge("a/todo.txt", "text").as_deref(), Some("Plain text"));
     assert_eq!(badge("a/odd", "strange").as_deref(), Some("STRANGE"));
     assert_eq!(file_badge(&file_row(Some("a/x.bin"), None, false)).as_deref(), Some("FILE"));
     assert_eq!(file_badge(&file_row(Some("a/note.md"), Some("text"), true)), None, "a note of the home vault has no mark");

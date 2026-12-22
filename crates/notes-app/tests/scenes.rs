@@ -18,9 +18,11 @@ mod scenes {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
-    use gpui_kit::{Bounds, Context, HeadlessAppContext, Modifiers, MouseMoveEvent, PlatformInput, Window, WindowAppearance, WindowBounds, WindowOptions, point, px, size};
+    use gpui_kit::{
+        Bounds, Context, Focusable as _, HeadlessAppContext, Modifiers, MouseMoveEvent, PlatformInput, Window, WindowAppearance, WindowBounds, WindowOptions, point, px, size,
+    };
     use notes_app::assets::{Assets, load_fonts};
-    use notes_app::library::write_sample_library;
+    use notes_app::library::{sample_library, write_sample_library};
     use notes_app::note_list::ListMode;
     use notes_app::panes::Peek;
     use notes_app::sidebar::View;
@@ -28,6 +30,7 @@ mod scenes {
 
     use super::libraries::{open_at, write};
     use super::long_folder::with_long_folder;
+    use serde_json::{Value, json};
 
     const SCENE_NOW: i64 = 1_797_724_800_000;
     const FULL: (f32, f32) = (1280.0, 800.0);
@@ -43,6 +46,7 @@ mod scenes {
         Sample,
         Empty,
         LongFolder,
+        Source,
     }
 
     struct Shot {
@@ -67,7 +71,47 @@ mod scenes {
         Shot { name: "sidebar-hidden", library: Library::Sample, size: FULL, scene: sidebar_hidden, pointer: None },
         Shot { name: "sidebar-float", library: Library::Sample, size: FULL, scene: sidebar_float, pointer: Some(ON_FLOATING_TOGGLE) },
         Shot { name: "narrow", library: Library::Sample, size: NARROW, scene: main, pointer: None },
+        Shot { name: "source", library: Library::Source, size: FULL, scene: source, pointer: None },
+        Shot { name: "code-js", library: Library::Source, size: FULL, scene: code_js, pointer: None },
     ];
+
+    const PLAN_FRONT: &str = "---\ntags:\n  - work\n  - planning\n---\n";
+    const TRAIL_JS: &str = "// Elevation gain over the first loop, in metres.\nconst loop = { name: 'North loop', gain: 640, open: true };\n\nexport function describe(trail) {\n  return trail.name + ': ' + trail.gain + ' m' + (trail.open ? '' : ' (closed)');\n}\n";
+
+    fn with_source_files(dir: &Path, now: i64) -> Value {
+        let trail = dir.join("trail.js");
+        std::fs::write(&trail, TRAIL_JS).expect("trail.js is written");
+        let mut library = sample_library(now);
+        if let Some(notes) = library["notes"].as_array_mut() {
+            for note in notes.iter_mut().filter(|n| n["id"] == "n-plan") {
+                let body = note["body"].as_str().unwrap_or_default().to_owned();
+                note["body"] = json!(format!("{PLAN_FRONT}{body}"));
+            }
+            notes.push(json!({
+                "id": "n-trail-js",
+                "title": "trail.js",
+                "body": TRAIL_JS,
+                "tags": [],
+                "folderId": null,
+                "pinned": false,
+                "filePath": trail.to_string_lossy(),
+                "fileKind": "text",
+                "createdAt": now,
+                "updatedAt": now,
+            }));
+        }
+        library
+    }
+
+    fn source(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_q4_planning(view, window, cx);
+        let source = view.note_view().read(cx).source().clone();
+        source.update(cx, |source, cx| source.focus_handle(cx).focus(window, cx));
+    }
+
+    fn code_js(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-trail-js", false, window, cx);
+    }
 
     fn open_q4_planning(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         view.open_note("n-plan", false, window, cx);
@@ -165,11 +209,14 @@ mod scenes {
         let empty = tempfile::tempdir().expect("a scratch folder");
         let long = tempfile::tempdir().expect("a scratch folder");
         write(long.path(), &with_long_folder(SCENE_NOW));
+        let files = tempfile::tempdir().expect("a scratch folder");
+        write(files.path(), &with_source_files(files.path(), SCENE_NOW));
         for shot in SCENES {
             let library = match shot.library {
                 Library::Sample => sample.path(),
                 Library::Empty => empty.path(),
                 Library::LongFolder => long.path(),
+                Library::Source => files.path(),
             };
             for (theme, appearance) in THEMES {
                 render(shot, theme, appearance, library, &out);

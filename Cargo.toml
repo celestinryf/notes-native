@@ -31,3 +31,4 @@ notify = "9.0.1"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 sha1_smol = "1.0.1"
 base64 = "0.22.1"
+tree-sitter = "0.27.2"
