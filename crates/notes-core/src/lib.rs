@@ -19,6 +19,7 @@ pub mod search;
 pub mod search_index;
 pub mod sorting;
 pub mod source_edit;
+pub mod spelling;
 pub mod store;
 pub mod text;
 pub mod tree_items;
