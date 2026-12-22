@@ -8,7 +8,10 @@ use gpui_kit::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Result, Role, ScrollHandle, SharedString, Size, Stateful, Subscription, Task, TestSupportExt as _,
     TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowControlArea, WindowOptions, canvas, div, linear_color_stop, linear_gradient, point, px, size, svg,
 };
+use notes_core::dates::Dates;
 use notes_core::panes::Pane;
+use notes_core::sorting::SortKey;
+use notes_core::store::{FolderNode, ListOpts};
 use notes_core::text::derive_title;
 
 use crate::app_menu::RunCommand;
@@ -17,14 +20,16 @@ use crate::band::{
     CAPTION_CELL_W, CAPTION_H, Caption, LINE_H, LUCIDE_ICON_SIZE, Os, SEGOE_GLYPH_SIZE, TRAFFIC_LIGHTS, WINDOWS_CLOSE_HOVER, WINDOWS_CLOSE_HOVER_GLYPH, WindowCall,
     segoe_caption_font,
 };
+use crate::commands::{self, Act, Chord, Facts, FolderFact};
 use crate::editor::{NoteSaved, NoteView, bind_source_keys};
 use crate::library::{OpenLibrary, SharedLibrary};
 use crate::note_list::{NoteList, OpenNote, ScopeToNote, key_text};
+use crate::palette::{NoteItem, Palette, PaletteEvent};
 use crate::panes::{
     BUSY_RETRY, HIDE_LIST_LABEL, HIDE_LIST_TITLE, LEAVE_DELAY, PEEK_DELAY, Panes, Peek, RESIZER_TITLE, Resize, SidebarLayout, TOGGLE_LIST_LABEL, TOGGLE_LIST_TITLE,
     TOGGLE_SIDEBAR_LABEL, near_edge,
 };
-use crate::sidebar::{Sidebar, View};
+use crate::sidebar::{OpenPalette, Sidebar, View};
 use crate::tabs::{Show, Tabs};
 use crate::theme::{BAND_H, CONTROL_H, Color, FONT_SANS, Mode, R_MD, R_SM, S1, S2, S3, S6, T_MD, T_SM, T_XS, TAB_MIN, Theme};
 
@@ -142,6 +147,8 @@ pub struct NotesWindow {
     sidebar: Entity<Sidebar>,
     note_list: Entity<NoteList>,
     note_view: Entity<NoteView>,
+    palette: Entity<Palette>,
+    dates: Dates,
     tabs: Tabs,
     tab_scroll: ScrollHandle,
     focus: FocusHandle,
@@ -159,6 +166,8 @@ pub struct NotesWindow {
     _open: Subscription,
     _saved: Subscription,
     _scope: Subscription,
+    _palette: Subscription,
+    _trigger: Subscription,
     _quitting: Subscription,
 }
 
@@ -177,6 +186,9 @@ impl NotesWindow {
         let library: SharedLibrary = Rc::new(RefCell::new(library));
         let note_list = cx.new(|cx| NoteList::new(library.clone(), theme, window, cx));
         let note_view = cx.new(|cx| NoteView::new(library.clone(), theme, window, cx));
+        let palette = cx.new(|cx| Palette::new(library.clone(), theme, window, cx));
+        let chosen = cx.subscribe_in(&palette, window, |this: &mut Self, _, event: &PaletteEvent, window, cx| this.palette_chose(event, window, cx));
+        let trigger = cx.subscribe_in(&sidebar, window, |this: &mut Self, _, _: &OpenPalette, window, cx| this.open_palette(window, cx));
         let view = cx.observe(&sidebar, |this: &mut Self, sidebar, cx| {
             let view = sidebar.read(cx).view().clone();
             this.note_list.update(cx, |list, cx| list.set_view(view, cx));
@@ -214,6 +226,8 @@ impl NotesWindow {
             sidebar,
             note_list,
             note_view,
+            palette,
+            dates: Dates::system(),
             tabs,
             tab_scroll: ScrollHandle::new(),
             focus,
@@ -230,6 +244,8 @@ impl NotesWindow {
             _view: view,
             _open: open,
             _scope: scope,
+            _palette: chosen,
+            _trigger: trigger,
             _saved: saved,
             _quitting: quitting,
         };
@@ -252,6 +268,7 @@ impl NotesWindow {
             self.sidebar.update(cx, |sidebar, cx| sidebar.set_theme(theme, cx));
             self.note_list.update(cx, |list, cx| list.set_theme(theme, cx));
             self.note_view.update(cx, |view, cx| view.set_theme(theme, cx));
+            self.palette.update(cx, |palette, cx| palette.set_theme(theme, cx));
             cx.notify();
         }
     }
@@ -333,30 +350,133 @@ impl NotesWindow {
 
     fn tab_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let mods = &event.keystroke.modifiers;
-        if !mods.secondary(cx) || mods.alt {
+        let key = event.keystroke.key.as_str();
+        let chord = Chord { secondary: mods.secondary(cx), shift: mods.shift, alt: mods.alt };
+        let id = commands::keyed(key, chord);
+        if self.palette.read(cx).is_open() {
+            if id == Some("palette") {
+                self.palette.update(cx, |palette, cx| palette.close(true, window, cx));
+                cx.stop_propagation();
+            }
             return;
         }
-        match event.keystroke.key.as_str() {
-            "tab" => self.cycle_tab(if mods.shift { -1 } else { 1 }, window, cx),
-            "t" if !mods.shift => self.new_tab(window, cx),
-            "f" if mods.shift => self.search_list(window, cx),
-            "w" if !mods.shift => {
-                self.run_command("close-tab", window, cx);
-            }
-            _ => return,
+        if key == "tab" && chord.secondary && !chord.alt {
+            self.cycle_tab(if chord.shift { -1 } else { 1 }, window, cx);
+        } else if let Some(id) = id {
+            self.run_command(id, window, cx);
+        } else {
+            return;
         }
         cx.stop_propagation();
     }
 
+    pub fn facts(&self, window: &Window, cx: &App) -> Facts {
+        fn flatten(nodes: &[FolderNode], out: &mut Vec<FolderFact>) {
+            for node in nodes {
+                out.push(FolderFact { id: node.id.clone(), name: node.name.clone(), book: node.book });
+                flatten(&node.children, out);
+            }
+        }
+        let sidebar = self.sidebar.read(cx);
+        let mut folders = Vec::new();
+        flatten(sidebar.tree().roots(), &mut folders);
+        Facts {
+            sidebar_docked: self.panes.layout(viewport_width(window)) == SidebarLayout::Docked,
+            list_hidden: self.panes.list_hidden(self.tabs.current().is_some()),
+            tabs: self.tabs.len(),
+            palette_open: self.palette.read(cx).is_open(),
+            folders,
+            tags: sidebar.tags().iter().map(|tag| tag.tag.clone()).collect(),
+        }
+    }
+
     pub fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        match id {
-            "close-tab" => self.close_tab(self.tabs.at(), window, cx),
-            "sidebar" => self.toggle_sidebar(window, cx),
-            "list" => self.toggle_list(cx),
-            "filter-list" => self.search_list(window, cx),
-            _ => return false,
+        let palette_open = self.palette.read(cx).is_open();
+        if palette_open && id == "palette" {
+            self.palette.update(cx, |palette, cx| palette.close(true, window, cx));
+            return true;
+        }
+        let Some((command, ok)) = commands::lookup(id, &self.facts(window, cx)) else { return false };
+        if ok && !palette_open {
+            self.act(command.act, window, cx);
         }
         true
+    }
+
+    fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        match act {
+            Act::FilterList => self.search_list(window, cx),
+            Act::Sidebar => self.toggle_sidebar(window, cx),
+            Act::List => self.toggle_list(cx),
+            Act::NewTab => self.new_tab(window, cx),
+            Act::CloseTab => self.close_tab(self.tabs.at(), window, cx),
+            Act::Go(view) => self.sidebar.update(cx, |sidebar, cx| sidebar.set_view(view, cx)),
+            Act::Palette => self.open_palette(window, cx),
+        }
+    }
+
+    pub fn palette(&self) -> &Entity<Palette> {
+        &self.palette
+    }
+
+    pub fn palette_notes(&self, cx: &App) -> Vec<NoteItem> {
+        fn names(nodes: &[FolderNode], out: &mut Vec<(String, String)>) {
+            for node in nodes {
+                out.push((node.id.clone(), node.name.clone()));
+                names(&node.children, out);
+            }
+        }
+        let mut folders = Vec::new();
+        names(self.sidebar.read(cx).tree().roots(), &mut folders);
+        let library = self.library.borrow();
+        let store = &library.store;
+        let now = store.now();
+        let current = self.tabs.current();
+        store
+            .rows(&ListOpts { sort: Some(SortKey::Updated), ..ListOpts::default() }, None)
+            .into_iter()
+            .filter(|row| current != Some(row.outline.id.as_str()))
+            .map(|row| {
+                let n = row.outline;
+                let icon = if n.file_path.is_some() && !n.home {
+                    "icons/file-text.svg"
+                } else if n.locked {
+                    "icons/lock.svg"
+                } else if n.pinned {
+                    "icons/star.svg"
+                } else {
+                    "icons/notebook-text.svg"
+                };
+                let folder = n.folder_id.as_deref().and_then(|id| folders.iter().find(|(f, _)| f == id)).map(|(_, name)| name.clone()).filter(|name| !name.is_empty());
+                let hint = folder.unwrap_or_else(|| self.dates.relative_time(n.updated_at, now));
+                NoteItem { id: n.id, title: n.title, icon, hint, locked: n.locked }
+            })
+            .collect()
+    }
+
+    pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut facts = self.facts(window, cx);
+        facts.palette_open = true;
+        let commands = commands::commands(&facts);
+        let notes = self.palette_notes(cx);
+        self.palette.update(cx, |palette, cx| palette.open(commands, notes, window, cx));
+        cx.notify();
+    }
+
+    fn palette_chose(&mut self, event: &PaletteEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            PaletteEvent::Run(id) => {
+                self.run_command(id, window, cx);
+            }
+            PaletteEvent::OpenNote { id, new_tab } => {
+                if !new_tab {
+                    self.scope_list_to(id, cx);
+                }
+                self.open_note(id, *new_tab, window, cx);
+                self.note_view.update(cx, |view, cx| view.focus_body(window, cx));
+            }
+        }
+        cx.notify();
     }
 
     pub fn panes(&self) -> &Panes {
@@ -382,7 +502,16 @@ impl NotesWindow {
     }
 
     fn scope_list_to_note(&mut self, cx: &mut Context<Self>) {
-        let Some(note) = self.tabs.current().and_then(|id| self.library.borrow().store.get(id).cloned()) else { return };
+        if let Some(id) = self.tabs.current().map(str::to_owned) {
+            self.scope_list_to(&id, cx);
+        }
+    }
+
+    fn scope_list_to(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.note_list.read(cx).query().is_some() {
+            return;
+        }
+        let Some(note) = self.library.borrow().store.get(id).cloned() else { return };
         let view = self.sidebar.read(cx).view().clone();
         let next = if note.is_trashed() {
             View::Trash
@@ -529,26 +658,11 @@ impl NotesWindow {
         cx.notify();
     }
 
-    fn pane_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let mods = &event.keystroke.modifiers;
-        let key = event.keystroke.key.as_str();
-        if key == "escape" {
-            if self.panes.peek().is_some() {
-                self.unpeek_sidebar(cx);
-                cx.stop_propagation();
-            }
-            return;
+    fn pane_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape" && self.panes.peek().is_some() && !self.palette.read(cx).is_open() {
+            self.unpeek_sidebar(cx);
+            cx.stop_propagation();
         }
-        if !mods.secondary(cx) || mods.alt {
-            return;
-        }
-        let id = match (key, mods.shift) {
-            ("\\", false) => "sidebar",
-            ("\\" | "|", true) => "list",
-            _ => return,
-        };
-        self.run_command(id, window, cx);
-        cx.stop_propagation();
     }
 }
 
@@ -1126,6 +1240,7 @@ impl Render for NotesWindow {
                 root.child(self.floating_sidebar(bounds, captions, window, cx)).child(self.resizer(Pane::Sidebar, point(bounds.right(), bounds.top()), bounds.size.height, cx))
             })
             .child(self.pointer_watch(cx))
+            .child(self.palette.clone())
     }
 }
 

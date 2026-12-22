@@ -56,3 +56,33 @@ test('the Markdown generator refuses to run when its copy of wikiLinkRule no lon
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('the palette generator repeats for a seed, covers every query shape and only counts unlocked bodies', () => {
+  const { paletteCases, bodyMatch } = require('./make-palette-fixtures.cjs');
+  const calls = [];
+  const palette = {
+    queryOf: (q) => q.replace(/^\s*>\s*/, '').trim(),
+    rank: (query, commands, notes) => {
+      calls.push({ query, notes });
+      const q = query.replace(/^\s*>\s*/, '').trim();
+      return [...commands, ...(notes || []).filter((n) => q && n.matches(q))];
+    },
+  };
+  const cases = paletteCases(palette, 7, 300);
+  assert.deepEqual(cases, paletteCases(palette, 7, 300));
+  assert.notDeepEqual(cases, paletteCases(palette, 8, 300));
+  assert.equal(cases.length, 300);
+  for (const c of cases) {
+    assert.deepEqual(Object.keys(c), ['query', 'queryOf', 'commands', 'notes', 'ranked']);
+    assert.equal(c.queryOf, palette.queryOf(c.query));
+    assert.ok(c.commands.every((x) => typeof x.title === 'string' && typeof x.keywords === 'string'));
+    assert.ok(c.notes === null || c.notes.every((n) => !('matches' in n)), 'the fixture keeps no functions');
+  }
+  assert.ok(cases.some((c) => /^\s*>/.test(c.query)));
+  assert.ok(cases.some((c) => c.queryOf === '' && !/^\s*>/.test(c.query)));
+  assert.ok(cases.some((c) => c.notes === null));
+  assert.ok(cases.some((c) => c.notes && c.notes.some((n) => n.locked)));
+  assert.equal(bodyMatch({ locked: true, body: 'the plan' }, 'plan'), false);
+  assert.equal(bodyMatch({ locked: false, body: 'The PLAN' }, 'plan'), true);
+  assert.equal(calls.length, 900, "rank runs once per case");
+});

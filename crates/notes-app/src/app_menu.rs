@@ -13,7 +13,9 @@ pub struct RunCommand {
 
 actions!(notes, [HideApp, HideOthers, ShowAll, Minimize, Zoom, BringAllToFront]);
 
-pub const LIVE_COMMANDS: [&str; 3] = ["close-tab", "sidebar", "list"];
+pub fn live_commands() -> Vec<&'static str> {
+    crate::commands::menu_ids()
+}
 
 fn key_part(part: &str) -> String {
     match part {
@@ -124,7 +126,8 @@ pub fn install(app_name: &str, cx: &mut App) {
     if !cfg!(target_os = "macos") {
         return;
     }
-    let bindings: Vec<KeyBinding> = mac_bindings(&LIVE_COMMANDS).into_iter().filter_map(|(keys, action)| KeyBinding::load(&keys, action, None, false, None, cx).ok()).collect();
+    let live = live_commands();
+    let bindings: Vec<KeyBinding> = mac_bindings(&live).into_iter().filter_map(|(keys, action)| KeyBinding::load(&keys, action, None, false, None, cx).ok()).collect();
     cx.bind_keys(bindings);
     cx.on_action(|_: &HideApp, cx| Background::with_window(Some(Shown::Hide), cx));
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -132,7 +135,7 @@ pub fn install(app_name: &str, cx: &mut App) {
     cx.on_action(|_: &Minimize, cx| on_active_window(cx, |window| window.minimize_window()));
     cx.on_action(|_: &Zoom, cx| on_active_window(cx, |window| window.zoom_window()));
     cx.on_action(|_: &BringAllToFront, cx| cx.activate(true));
-    if let Some(menus) = menus_for(true, app_name, &LIVE_COMMANDS) {
+    if let Some(menus) = menus_for(true, app_name, &live) {
         cx.set_menus(menus);
     }
 }

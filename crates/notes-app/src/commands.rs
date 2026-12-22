@@ -1,0 +1,233 @@
+use notes_core::menu_commands::{menu_command, menu_command_list};
+use notes_core::palette::PaletteCommand;
+
+use crate::sidebar::View;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Act {
+    FilterList,
+    Sidebar,
+    List,
+    NewTab,
+    CloseTab,
+    Go(View),
+    Palette,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Command {
+    pub id: String,
+    pub group: &'static str,
+    pub title: String,
+    pub icon: &'static str,
+    pub keys: &'static str,
+    pub keywords: &'static str,
+    pub act: Act,
+}
+
+impl PaletteCommand for Command {
+    fn title(&self) -> &str {
+        &self.title
+    }
+
+    fn keywords(&self) -> &str {
+        self.keywords
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderFact {
+    pub id: String,
+    pub name: String,
+    pub book: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Facts {
+    pub sidebar_docked: bool,
+    pub list_hidden: bool,
+    pub tabs: usize,
+    pub palette_open: bool,
+    pub folders: Vec<FolderFact>,
+    pub tags: Vec<String>,
+}
+
+pub struct Spec {
+    pub id: &'static str,
+    pub group: &'static str,
+    pub icon: &'static str,
+    pub keys: &'static str,
+    pub keywords: &'static str,
+    pub title: fn(&Facts) -> String,
+    pub ok: fn(&Facts) -> bool,
+    pub act: fn() -> Act,
+}
+
+pub enum Entry {
+    One(Spec),
+    Folders,
+    Tags,
+}
+
+fn always(_: &Facts) -> bool {
+    true
+}
+
+fn menu_label(id: &str) -> String {
+    menu_command(id).map(|c| c.label.to_owned()).unwrap_or_default()
+}
+
+pub const REGISTRY: [Entry; 12] = [
+    Entry::One(Spec {
+        id: "filter-list",
+        group: "Go to",
+        icon: "icons/search.svg",
+        keys: "Ctrl+Shift+F",
+        keywords: "search notes title text tags",
+        title: |_| "Filter the note list".to_owned(),
+        ok: always,
+        act: || Act::FilterList,
+    }),
+    Entry::One(Spec {
+        id: "sidebar",
+        group: "View",
+        icon: "icons/panel-left.svg",
+        keys: "Ctrl+\\",
+        keywords: "auto hide float compact zen",
+        title: |f| if f.sidebar_docked { "Hide the sidebar" } else { "Show the sidebar" }.to_owned(),
+        ok: always,
+        act: || Act::Sidebar,
+    }),
+    Entry::One(Spec {
+        id: "list",
+        group: "View",
+        icon: "icons/list.svg",
+        keys: "Ctrl+Shift+\\",
+        keywords: "",
+        title: |f| if f.list_hidden { "Show the note list" } else { "Hide the note list" }.to_owned(),
+        ok: always,
+        act: || Act::List,
+    }),
+    Entry::One(Spec { id: "new-tab", group: "View", icon: "icons/plus.svg", keys: "Ctrl+T", keywords: "", title: |_| menu_label("new-tab"), ok: always, act: || Act::NewTab }),
+    Entry::One(Spec {
+        id: "close-tab",
+        group: "View",
+        icon: "icons/x.svg",
+        keys: "Ctrl+W",
+        keywords: "",
+        title: |_| menu_label("close-tab"),
+        ok: |f| f.tabs > 0,
+        act: || Act::CloseTab,
+    }),
+    Entry::One(Spec {
+        id: "go-all",
+        group: "Go to",
+        icon: "icons/notebook-text.svg",
+        keys: "",
+        keywords: "",
+        title: |_| "All notes".to_owned(),
+        ok: always,
+        act: || Act::Go(View::All),
+    }),
+    Entry::One(Spec { id: "go-pinned", group: "Go to", icon: "icons/star.svg", keys: "", keywords: "", title: |_| "Pinned".to_owned(), ok: always, act: || Act::Go(View::Pinned) }),
+    Entry::One(Spec {
+        id: "go-reminders",
+        group: "Go to",
+        icon: "icons/bell.svg",
+        keys: "",
+        keywords: "",
+        title: |_| "Reminders".to_owned(),
+        ok: always,
+        act: || Act::Go(View::Reminders),
+    }),
+    Entry::One(Spec { id: "go-trash", group: "Go to", icon: "icons/trash-2.svg", keys: "", keywords: "", title: |_| "Trash".to_owned(), ok: always, act: || Act::Go(View::Trash) }),
+    Entry::Folders,
+    Entry::Tags,
+    Entry::One(Spec {
+        id: "palette",
+        group: "App",
+        icon: "icons/command.svg",
+        keys: "Ctrl+P",
+        keywords: "commands search everything",
+        title: |_| menu_label("palette"),
+        ok: |f| !f.palette_open,
+        act: || Act::Palette,
+    }),
+];
+
+pub fn specs() -> impl Iterator<Item = &'static Spec> {
+    REGISTRY.iter().filter_map(|entry| match entry {
+        Entry::One(spec) => Some(spec),
+        Entry::Folders | Entry::Tags => None,
+    })
+}
+
+fn command(spec: &Spec, facts: &Facts) -> Command {
+    Command { id: spec.id.to_owned(), group: spec.group, title: (spec.title)(facts), icon: spec.icon, keys: spec.keys, keywords: spec.keywords, act: (spec.act)() }
+}
+
+fn folder_command(folder: &FolderFact) -> Command {
+    let (kind, icon) = if folder.book { ("Book: ", "icons/book-open.svg") } else { ("Folder: ", "icons/folder.svg") };
+    Command {
+        id: format!("folder-{}", folder.id),
+        group: "Go to",
+        title: format!("{kind}{}", folder.name),
+        icon,
+        keys: "",
+        keywords: "",
+        act: Act::Go(View::Folder(folder.id.clone())),
+    }
+}
+
+fn tag_command(tag: &str) -> Command {
+    Command { id: format!("tag-{tag}"), group: "Go to", title: format!("Tag: #{tag}"), icon: "icons/hash.svg", keys: "", keywords: "", act: Act::Go(View::Tag(tag.to_owned())) }
+}
+
+pub fn commands(facts: &Facts) -> Vec<Command> {
+    let mut out = Vec::new();
+    for entry in &REGISTRY {
+        match entry {
+            Entry::One(spec) if (spec.ok)(facts) => out.push(command(spec, facts)),
+            Entry::One(_) => {}
+            Entry::Folders => out.extend(facts.folders.iter().map(folder_command)),
+            Entry::Tags => out.extend(facts.tags.iter().map(|tag| tag_command(tag))),
+        }
+    }
+    out.retain(|c| !c.title.is_empty());
+    out
+}
+
+pub fn lookup(id: &str, facts: &Facts) -> Option<(Command, bool)> {
+    if let Some(spec) = specs().find(|spec| spec.id == id) {
+        return Some((command(spec, facts), (spec.ok)(facts)));
+    }
+    let folder = facts.folders.iter().map(folder_command);
+    let tag = facts.tags.iter().map(|tag| tag_command(tag));
+    folder.chain(tag).find(|c| c.id == id).map(|c| (c, true))
+}
+
+pub fn menu_ids() -> Vec<&'static str> {
+    let menu = menu_command_list();
+    specs().map(|spec| spec.id).filter(|id| menu.iter().any(|c| c.id == *id)).collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Chord {
+    pub secondary: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+
+fn key_of(keys: &str) -> Option<(Chord, String)> {
+    let (mods, key) = keys.rsplit_once('+')?;
+    let has = |name: &str| mods.split('+').any(|m| m == name);
+    Some((Chord { secondary: has("Ctrl"), shift: has("Shift"), alt: has("Alt") }, key.to_lowercase()))
+}
+
+pub fn keyed(key: &str, chord: Chord) -> Option<&'static str> {
+    specs().find_map(|spec| {
+        let (want, name) = key_of(spec.keys)?;
+        let same_key = name == key || (chord.shift && name == "\\" && key == "|");
+        (want == chord && same_key).then_some(spec.id)
+    })
+}

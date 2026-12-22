@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
+use notes_app::band::Os;
 use notes_app::library::sample_library;
 use notes_app::note_list::{ListMode, NO_MATCHES, NoteList, SEARCH_PAUSE, list_opts, mark_ranges, no_matches_text, shows_excerpt};
 use notes_app::sidebar::View;
@@ -209,8 +210,9 @@ fn a_query_with_no_results_says_so(cx: &mut TestAppContext) {
     type_query(cx, &window, "zzzz");
     wait(cx, SEARCH_PAUSE);
     let list = list(cx, &window);
-    assert_eq!(list.read_with(cx, |l, _| l.empty()), Some((NO_MATCHES, no_matches_text("zzzz"))));
-    assert_eq!(no_matches_text("zzzz"), "Nothing in this list has \"zzzz\".");
+    assert_eq!(list.read_with(cx, |l, _| l.empty()), Some((NO_MATCHES, no_matches_text("zzzz", Os::CURRENT))));
+    assert_eq!(no_matches_text("zzzz", Os::Windows), "Nothing in this list has \"zzzz\". Ctrl+P searches everything.");
+    assert_eq!(no_matches_text("Ctrl", Os::MacOs), "Nothing in this list has \"Ctrl\". Cmd+P searches everything.");
     assert!(cx.debug_bounds("list-empty-sub").is_some());
 }
 

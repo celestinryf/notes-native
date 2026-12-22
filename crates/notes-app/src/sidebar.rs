@@ -2,13 +2,15 @@ use std::sync::Arc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, Div, FocusHandle, FontFeatures, FontWeight, KeyDownEvent, Pixels, Render, Role, SharedString, Stateful, TestSupportExt as _, Window, div, px,
-    relative, svg,
+    AnyElement, ClickEvent, Context, Div, EventEmitter, FocusHandle, FontFeatures, FontWeight, KeyDownEvent, Pixels, Render, Role, SharedString, Stateful, TestSupportExt as _,
+    Window, div, px, relative, svg,
 };
 use notes_core::store::{Counts, FolderNode, Store, TagCount};
 
+use crate::band::Os;
 use crate::folder_tree::{FolderTree, TreeKey};
-use crate::theme::{Color, Mode, R_SM, ROW_H, S1, S2, T_MD, T_SM, T_XS, Theme};
+use crate::note_list::key_text;
+use crate::theme::{Color, Mode, R_MD, R_SM, ROW_H, S1, S2, T_MD, T_SM, T_XS, Theme};
 
 pub const INDENT: Pixels = px(24.0);
 pub const CHEVRON_BOX: Pixels = px(24.0);
@@ -28,6 +30,16 @@ pub const DARK_GUIDE_ALPHA: f32 = 0.1;
 pub const OVERDUE_FG: Color = Color::hex(0xffffff);
 pub const FOLDERS_EMPTY: &str = "No folders yet. Press + to make one.";
 pub const TAGS_EMPTY: &str = "Add tags to a note to see them here.";
+pub const TRIGGER_H: Pixels = px(32.0);
+pub const TRIGGER_PAD_LEFT: Pixels = px(10.0);
+pub const TRIGGER_ICON: Pixels = px(16.0);
+pub const TRIGGER_FILL_SHARE: f32 = 0.7;
+pub const TRIGGER_LABEL: &str = "Find anything";
+pub const TRIGGER_KEYS: &str = "Ctrl P";
+pub const TRIGGER_TITLE: &str = "Find a note or run any command (Ctrl+P)";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenPalette;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum View {
@@ -108,6 +120,8 @@ pub struct Sidebar {
     cursor: Option<String>,
     focus: FocusHandle,
 }
+
+impl EventEmitter<OpenPalette> for Sidebar {}
 
 impl Sidebar {
     pub fn new(store: &Store, theme: &'static Theme, cx: &mut Context<Self>) -> Self {
@@ -278,6 +292,36 @@ impl Sidebar {
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 window.blur(cx);
                 this.set_view(view.clone(), cx);
+            }))
+            .test_support()
+    }
+
+    fn trigger(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        div()
+            .id("find-anything")
+            .debug_selector(|| "find-anything".into())
+            .role(Role::Button)
+            .aria_label(SharedString::from(key_text(TRIGGER_TITLE, Os::CURRENT)))
+            .group("find-anything")
+            .flex()
+            .items_center()
+            .gap(S2)
+            .h(TRIGGER_H)
+            .pl(TRIGGER_PAD_LEFT)
+            .pr(S2)
+            .rounded(R_MD)
+            .cursor_pointer()
+            .bg(Color { a: t.paper.a * TRIGGER_FILL_SHARE, ..t.paper })
+            .text_size(T_SM)
+            .text_color(t.fg_3)
+            .hover(move |style| style.bg(t.paper).text_color(t.fg_2))
+            .child(svg().path("icons/search.svg").size(TRIGGER_ICON).flex_none().text_color(t.fg_3).group_hover("find-anything", move |style| style.text_color(t.fg_2)))
+            .child(div().flex_1().min_w_0().truncate().child(TRIGGER_LABEL))
+            .child(div().flex_none().text_size(T_XS).text_color(t.fg_3).child(key_text(TRIGGER_KEYS, Os::CURRENT)))
+            .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
+                window.blur(cx);
+                cx.emit(OpenPalette);
             }))
             .test_support()
     }
@@ -486,6 +530,7 @@ impl Render for Sidebar {
             .p(S2)
             .line_height(relative(BODY_LINE_HEIGHT))
             .font_features(tabular_numbers())
+            .child(div().debug_selector(|| "sidebar-actions".into()).flex_none().flex().flex_col().gap(S2).px(S1).pb(S2).child(self.trigger(cx)))
             .child(div().debug_selector(|| "views".into()).flex_none().flex().flex_col().gap(NAV_GAP).children(views))
             .child(self.heading().debug_selector(|| "folders-heading".into()).child("Folders"))
             .child(self.folder_tree(window, cx))

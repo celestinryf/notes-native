@@ -75,7 +75,10 @@ fn clicking_each_view_row_sets_the_view_and_gives_only_that_row_the_pressed_fill
 fn the_view_rows_are_32_high_one_pixel_apart_in_notes_app_order_below_the_band(cx: &mut TestAppContext) {
     let (cx, _, _dir) = open(cx, Library::Sample);
     let rows: Vec<_> = VIEWS.iter().map(|v| bounds(cx, &v.selector())).collect();
-    assert_eq!(rows[0].origin.y, px(40.0) + S2, "the first view sits one gap under the band");
+    let find = bounds(cx, "find-anything");
+    assert_eq!(find.origin.y, px(40.0) + S2, "Find anything sits one gap under the band");
+    assert_eq!((find.origin.x, find.size.height), (S2 + S1, px(32.0)), "inset by the actions' padding, 32 high");
+    assert_eq!(rows[0].origin.y, find.bottom() + S2 + S2, "the first view sits under the actions' padding and one gap");
     assert_eq!(rows[0].origin.x, S2);
     for pair in rows.windows(2) {
         assert_eq!(pair[0].size.height, ROW_H);

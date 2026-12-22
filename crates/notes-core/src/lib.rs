@@ -16,6 +16,7 @@ pub mod math;
 pub mod menu_commands;
 pub mod model;
 pub mod note_index;
+pub mod palette;
 pub mod panes;
 pub mod process;
 pub mod recycle_bin;

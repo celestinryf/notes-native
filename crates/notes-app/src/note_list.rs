@@ -66,8 +66,8 @@ pub const ACTIVE_MARK_SHARE: f32 = 0.55;
 pub const RESULTS_TITLE: &str = "Results";
 pub const NO_MATCHES: &str = "No matches";
 
-pub fn no_matches_text(query: &str) -> String {
-    format!("Nothing in this list has \"{query}\".")
+pub fn no_matches_text(query: &str, os: Os) -> String {
+    format!("Nothing in this list has \"{query}{}", key_text("\". Ctrl+P searches everything.", os))
 }
 
 fn canonical(unit: u16) -> u16 {
@@ -549,7 +549,7 @@ impl NoteList {
 
     pub fn empty(&self) -> Option<(&'static str, String)> {
         self.is_empty().then(|| match &self.query {
-            Some(q) => (NO_MATCHES, no_matches_text(q)),
+            Some(q) => (NO_MATCHES, no_matches_text(q, Os::CURRENT)),
             None => empty_text(&self.view, Os::CURRENT),
         })
     }

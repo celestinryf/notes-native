@@ -84,6 +84,8 @@ mod scenes {
         Shot { name: "table-aligned", library: Library::Table, size: FULL, scene: short_note, pointer: None },
         Shot { name: "search", library: Library::Sample, size: FULL, scene: search, pointer: None },
         Shot { name: "list-search", library: Library::Sample, size: FULL, scene: list_search, pointer: None },
+        Shot { name: "palette", library: Library::Sample, size: FULL, scene: palette, pointer: None },
+        Shot { name: "palette-query", library: Library::Sample, size: FULL, scene: palette_query, pointer: None },
     ];
 
     const MISSPELLED: [&str; 4] = ["teh", "seperate", "wrod", "lsit"];
@@ -232,6 +234,15 @@ mod scenes {
     fn list_search(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         open_q4_planning(view, window, cx);
         type_filter(view, "the", window, cx);
+    }
+
+    fn palette(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_palette(window, cx);
+    }
+
+    fn palette_query(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        palette(view, window, cx);
+        view.palette().update(cx, |palette, cx| palette.set_query("plan", window, cx));
     }
 
     fn empty(_: &mut NotesWindow, _: &mut Window, _: &mut Context<NotesWindow>) {}
