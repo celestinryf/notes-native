@@ -288,8 +288,13 @@ impl Sided {
         settled + parts[parts.len() - 1]
     }
 
-    fn one_note(&self, key: &str) -> Option<OneNote> {
+    fn one_note(&self, key: &str, merged: &Names) -> Option<OneNote> {
         let (ours, theirs, base) = (self.ours.only_text(key)?, self.theirs.only_text(key)?, self.base.only_text(key)?);
+        let texts = merged.notes.get(key)?;
+        let is_version = texts.iter().all(|t| [ours, theirs, base].contains(&t)) || texts.iter().all(|t| *t == texts[0]);
+        if !is_version {
+            return None;
+        }
         if ours == base {
             return Some(OneNote { keep: theirs.clone(), copy: None });
         }
@@ -313,6 +318,7 @@ fn settle_spellings(ctx: &PullContext<'_>, merged_tree: &str, ours: &str, theirs
     let mut files = files_of(ctx, merged_tree)?;
     files.retain(|f| is_tracked(&f.path));
     let settled: Vec<String> = files.iter().map(|f| sides.settled_path(ctx, &f.path)).collect();
+    let merged = Names::of(&files);
     let mut kept: HashMap<String, usize> = HashMap::new();
     let mut holders: HashMap<&String, usize> = HashMap::new();
     for (i, path) in settled.iter().enumerate() {
@@ -328,7 +334,7 @@ fn settle_spellings(ctx: &PullContext<'_>, merged_tree: &str, ours: &str, theirs
     let mut copies: Vec<String> = Vec::new();
     for (i, file) in files.iter().enumerate() {
         let key = settled[i].to_lowercase();
-        let texts = sides.one_note(&key);
+        let texts = sides.one_note(&key, &merged);
         let holder = holders[&settled[i]];
         let at = if texts.is_none() && holder != i { holder } else { kept[&key] };
         let (keep, keep_path) = (&files[at], &settled[at]);

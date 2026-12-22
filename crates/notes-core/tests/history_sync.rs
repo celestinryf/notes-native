@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 #[path = "support/faulty_disk.rs"]
 mod faulty_disk;
 
@@ -526,88 +527,127 @@ fn a_folder_renamed_on_one_computer_keeps_the_new_name_when_the_other_added_a_no
 }
 
 #[derive(Clone, Debug)]
-enum Step {
-    Add { on_a: bool, name: usize },
-    Edit { on_a: bool, note: usize },
-    Respell { on_a: bool, note: usize, name: usize },
-    RespellFolder { on_a: bool, name: usize },
-    Sync { on_a: bool },
+enum Act {
+    Add { folder: usize, name: usize, spelling: usize },
+    EditLine { note: usize, line: usize },
+    Move { note: usize, folder: usize, name: usize, spelling: usize },
+    RespellFolder { folder: usize, spelling: usize },
+    Delete { note: usize },
+    Sync,
 }
 
-fn steps() -> impl Strategy<Value = Vec<Step>> {
-    let step = prop_oneof![
-        (any::<bool>(), 0..3_usize).prop_map(|(on_a, name)| Step::Add { on_a, name }),
-        (any::<bool>(), 0..8_usize).prop_map(|(on_a, note)| Step::Edit { on_a, note }),
-        (any::<bool>(), 0..8_usize, 0..3_usize).prop_map(|(on_a, note, name)| Step::Respell { on_a, note, name }),
-        (any::<bool>(), 0..3_usize).prop_map(|(on_a, name)| Step::RespellFolder { on_a, name }),
-        any::<bool>().prop_map(|on_a| Step::Sync { on_a }),
+fn acts() -> impl Strategy<Value = Vec<(bool, Act)>> {
+    let act = prop_oneof![
+        2 => (0..3_usize, 0..3_usize, 0..3_usize).prop_map(|(folder, name, spelling)| Act::Add { folder, name, spelling }),
+        3 => (0..8_usize, 0..6_usize).prop_map(|(note, line)| Act::EditLine { note, line }),
+        4 => (0..8_usize, 0..3_usize, 0..3_usize, 0..3_usize).prop_map(|(note, folder, name, spelling)| Act::Move { note, folder, name, spelling }),
+        2 => (0..2_usize, 0..3_usize).prop_map(|(folder, spelling)| Act::RespellFolder { folder, spelling }),
+        1 => (0..8_usize).prop_map(|note| Act::Delete { note }),
+        3 => Just(Act::Sync),
     ];
-    prop::collection::vec(step, 4..14)
+    prop::collection::vec((any::<bool>(), act), 4..16)
 }
 
-fn respelled(name: &str, how: usize) -> String {
-    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
-    let stem = match how {
-        0 => stem.to_lowercase(),
-        1 => stem.to_uppercase(),
-        _ => stem.chars().take(1).flat_map(char::to_uppercase).chain(stem.chars().skip(1).flat_map(char::to_lowercase)).collect(),
-    };
-    if ext.is_empty() { stem } else { format!("{stem}.{ext}") }
+fn spelled(word: &str, spelling: usize) -> String {
+    match spelling {
+        0 => word.to_lowercase(),
+        1 => word.to_uppercase(),
+        _ => word[..1].to_uppercase() + &word[1..],
+    }
+}
+
+fn note_path(folder: usize, name: usize, spelling: usize) -> String {
+    let name = format!("{}.md", spelled(["one", "two", "new"][name], spelling));
+    match folder {
+        0 => name,
+        folder => format!("{}/{name}", ["folder", "extra"][folder - 1]),
+    }
+}
+
+fn six_lines(mark: &str) -> String {
+    (0..6).map(|line| format!("{mark} line {line}\n")).collect()
+}
+
+fn lines_on(c: &Computer) -> BTreeMap<String, usize> {
+    let mut lines = BTreeMap::new();
+    for file in c.files() {
+        for line in c.text(&file).lines() {
+            *lines.entry(line.to_owned()).or_insert(0) += 1;
+        }
+    }
+    lines
+}
+
+fn perform(c: &Computer, act: &Act, mark: &str) {
+    let files = c.files();
+    let pick = |note: usize| files.get(note % files.len().max(1));
+    match act {
+        Act::Add { folder, name, spelling } => {
+            let path = note_path(*folder, *name, *spelling);
+            if !c.at(&path).exists() {
+                c.put(&path, &six_lines(mark));
+            }
+        }
+        Act::EditLine { note, line } => {
+            if let Some(file) = pick(*note) {
+                let text = c.text(file);
+                let edited: String = text.lines().enumerate().map(|(i, old)| if i == *line { format!("{mark} edit\n") } else { format!("{old}\n") }).collect();
+                c.put(file, &edited);
+            }
+        }
+        Act::Move { note, folder, name, spelling } => {
+            let path = note_path(*folder, *name, *spelling);
+            if let Some(file) = pick(*note)
+                && (!c.at(&path).exists() || file.eq_ignore_ascii_case(&path))
+            {
+                fs::create_dir_all(c.at(&path).parent().expect("a parent")).expect("mkdir");
+                fs::rename(c.at(file), c.at(&path)).expect("move");
+            }
+        }
+        Act::RespellFolder { folder, spelling } => {
+            let folder = ["folder", "extra"][*folder];
+            let now = files.iter().filter_map(|f| f.split_once('/')).map(|(now, _)| now).find(|now| now.eq_ignore_ascii_case(folder));
+            let to = spelled(folder, *spelling);
+            if let Some(now) = now
+                && !files.iter().any(|f| f.starts_with(&format!("{to}/")))
+            {
+                fs::rename(c.at(now), c.at(&to)).expect("rename");
+            }
+        }
+        Act::Delete { note } => {
+            if let Some(file) = pick(*note) {
+                fs::remove_file(c.at(file)).expect("delete");
+            }
+        }
+        Act::Sync => {}
+    }
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 4, max_shrink_iters: 40, rng_seed: RngSeed::Fixed(20_261_222), failure_persistence: None, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: 4, max_shrink_iters: 200, rng_seed: RngSeed::Fixed(20_261_222), failure_persistence: None, ..ProptestConfig::default() })]
     #[test]
-    fn capital_renames_edits_and_syncs_in_any_order_never_lose_a_text(steps in steps()) {
+    fn moves_capital_renames_edits_deletes_and_syncs_in_any_order_never_lose_a_line(acts in acts()) {
         let remote = bare();
         let mut a = Computer::new(remote.path());
         let mut b = Computer::new(remote.path());
-        a.put("folder/one.md", "one\n");
-        a.put("two.md", "two\n");
+        a.put("folder/one.md", &six_lines("first"));
+        a.put("two.md", &six_lines("second"));
         a.sync(T0);
         b.sync(T0);
-        let mut live: Vec<String> = vec!["one\n".to_owned(), "two\n".to_owned()];
+        let mut live: BTreeSet<String> = lines_on(&a).into_keys().collect();
         let mut now = T0;
-        for (i, step) in steps.iter().enumerate() {
+        for (i, (on_a, act)) in acts.iter().enumerate() {
             now += 60_000;
-            let (Step::Add { on_a, .. } | Step::Edit { on_a, .. } | Step::Respell { on_a, .. } | Step::RespellFolder { on_a, .. } | Step::Sync { on_a }) = step;
             let c = if *on_a { &mut a } else { &mut b };
-            let files = c.files();
-            let before_add: Vec<String> = files.iter().map(|f| c.text(f)).collect();
-            match step {
-                Step::Add { name, .. } => {
-                    let text = format!("text {i}\n");
-                    c.put(&format!("{}/{}.md", respelled("extra", *name), respelled("new", i % 3)), &text);
-                    let still = c.files().iter().map(|f| c.text(f)).collect::<Vec<_>>();
-                    live.retain(|t| still.contains(t) || !before_add.contains(t));
-                    live.push(text);
-                }
-                Step::Edit { note, .. } => {
-                    let file = &files[note % files.len()];
-                    let before = c.text(file);
-                    let text = format!("text {i}\n");
-                    c.put(file, &text);
-                    if !c.files().iter().any(|f| c.text(f) == before) {
-                        live.retain(|t| *t != before);
-                    }
-                    live.push(text);
-                }
-                Step::Respell { note, name, .. } => {
-                    let from = PathBuf::from(&files[note % files.len()]);
-                    let to = from.with_file_name(respelled(&from.file_name().expect("a name").to_string_lossy(), *name));
-                    if !files.iter().any(|f| Path::new(f) == to) {
-                        fs::rename(c.tree.path().join(&from), c.tree.path().join(&to)).expect("rename");
-                    }
-                }
-                Step::RespellFolder { name, .. } => {
-                    let folder = files.iter().filter_map(|f| f.split_once('/')).map(|(folder, _)| folder.to_owned()).find(|folder| folder.eq_ignore_ascii_case("folder")).expect("the folder");
-                    let to = respelled("folder", *name);
-                    if !files.iter().any(|f| f.starts_with(&format!("{to}/"))) {
-                        fs::rename(c.at(&folder), c.at(&to)).expect("rename");
-                    }
-                }
-                Step::Sync { .. } => prop_assert_eq!(c.sync(now), SyncResult::Done),
+            if matches!(act, Act::Sync) {
+                prop_assert_eq!(c.sync(now), SyncResult::Done);
+                continue;
             }
+            let before = lines_on(c);
+            perform(c, act, &format!("step {i}"));
+            let after = lines_on(c);
+            live.retain(|line| after.get(line).unwrap_or(&0) >= before.get(line).unwrap_or(&0));
+            live.extend(after.into_keys().filter(|line| !before.contains_key(line)));
         }
         for _ in 0..4 {
             now += 60_000;
@@ -620,11 +660,51 @@ proptest! {
         prop_assert_eq!(git(remote.path(), &["rev-parse", "main"]), head);
         prop_assert_eq!(a.files(), b.files());
         for c in [&a, &b] {
-            let texts: Vec<String> = c.files().iter().map(|f| c.text(f)).collect();
-            for text in &live {
-                prop_assert!(texts.contains(text), "{:?} is gone from {:?}", text, texts);
+            let lines = lines_on(c);
+            for line in &live {
+                prop_assert!(lines.contains_key(line), "{:?} is gone from {:?}", line, c.files());
             }
         }
+    }
+}
+
+#[test]
+fn a_new_note_that_git_moves_beside_another_spelling_is_kept() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    a.put("old/a.md", "a\n");
+    a.put("new/Note.md", "the first note\n");
+    a.sync(T0);
+    b.sync(T0);
+    fs::rename(a.at("old/a.md"), a.at("new/a.md")).expect("move");
+    fs::remove_dir(a.at("old")).expect("rmdir");
+    b.put("old/note.md", "an unrelated note\n");
+    b.sync(T0 + 500);
+    settle(remote.path(), &mut a, &mut b);
+    let texts: Vec<String> = a.files().iter().map(|f| a.text(f)).collect();
+    assert_eq!(texts.len(), 3, "{:?}", a.files());
+    assert!(texts.contains(&"an unrelated note\n".to_owned()) && texts.contains(&"the first note\n".to_owned()), "{texts:?}");
+}
+
+#[test]
+fn a_draft_that_takes_over_a_notes_name_keeps_the_edits_made_to_both_elsewhere() {
+    for draft_moves_on_a in [false, true] {
+        let remote = bare();
+        let mut a = Computer::new(remote.path());
+        let mut b = Computer::new(remote.path());
+        a.put("note.md", &six_lines("note"));
+        a.put("draft.md", &six_lines("draft"));
+        a.sync(T0);
+        b.sync(T0);
+        let (mover, editor) = if draft_moves_on_a { (&a, &b) } else { (&b, &a) };
+        fs::remove_file(mover.at("note.md")).expect("delete");
+        fs::rename(mover.at("draft.md"), mover.at("Note.md")).expect("rename");
+        editor.put("note.md", &(six_lines("note") + "note edited\n"));
+        editor.put("draft.md", &(six_lines("draft") + "draft edited\n"));
+        settle(remote.path(), &mut a, &mut b);
+        let lines = lines_on(&a);
+        assert!(lines.contains_key("note edited") && lines.contains_key("draft edited"), "{:?}", a.files());
     }
 }
 
