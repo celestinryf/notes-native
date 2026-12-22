@@ -20,6 +20,7 @@ pub mod model;
 pub mod note_index;
 pub mod palette;
 pub mod panes;
+pub mod pictures;
 pub mod process;
 pub mod recycle_bin;
 pub mod search;

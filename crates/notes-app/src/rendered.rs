@@ -2,17 +2,19 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, FontStyle, FontWeight, HighlightStyle, ListAlignment, ListState, Pixels, SharedString, StrikethroughStyle, StyledText, TextLayout, UnderlineStyle, Window,
-    canvas, div, fill, list, point, px, relative, size, svg,
+    AnyElement, App, FontStyle, FontWeight, HighlightStyle, ImageSource, InteractiveText, ListAlignment, ListState, MouseButton, ObjectFit, Pixels, RenderImage, SharedString,
+    StrikethroughStyle, StyledText, TextLayout, UnderlineStyle, Window, canvas, div, fill, img, list, point, px, relative, size, svg,
 };
 use notes_core::links::{wiki_link_label, wiki_link_name};
 use notes_core::live_marks::{Shown, shows_whole_source};
 use notes_core::markdown::{Align, Block, BlockKind, Inline, InlineKind, parse};
 
 use crate::editor::{BODY_LINE_HEIGHT, EDITOR_FONT, caret_color, selection_color, source_features};
+use crate::pictures::{Pictures, Slot};
 use crate::theme::{Color, FONT_DISPLAY, FONT_MONO, FONT_SANS, Mode, R_MD, R_XS, S1, S3, S4, S5, Theme};
 
 pub const PARAGRAPH_AFTER: f32 = 0.75;
@@ -46,6 +48,7 @@ pub const LINK_UNDERLINE: Pixels = px(1.0);
 pub const UNRESOLVED_UNDERLINE: Pixels = px(2.0);
 pub const LIST_OVERDRAW: Pixels = px(800.0);
 pub const CARET_W: Pixels = px(2.0);
+pub const PICTURE_MARGIN: f32 = 0.4;
 
 fn em(share: f32) -> Pixels {
     EDITOR_FONT * share
@@ -78,6 +81,7 @@ pub struct Drawn {
     pub text: String,
     pub runs: Vec<(Range<usize>, HighlightStyle)>,
     pub mono: Vec<Range<usize>>,
+    pub links: Vec<(Range<usize>, LinkTarget)>,
 }
 
 impl Drawn {
@@ -115,6 +119,51 @@ pub struct Look<'a> {
     pub note: &'a str,
     pub unresolved: &'a HashSet<String>,
     pub live: Option<&'a LiveLook>,
+    pub pictures: Option<&'a Pictures>,
+    pub on_task: Option<&'a TaskFn>,
+    pub follow: Option<&'a FollowFn>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkTarget {
+    Href(String),
+    Wiki(String),
+}
+
+pub type FollowFn = Rc<dyn Fn(LinkTarget, &mut Window, &mut App)>;
+pub type TaskFn = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+pub fn link_target(inline: &Inline) -> Option<LinkTarget> {
+    match &inline.kind {
+        InlineKind::Link { href, .. } => Some(LinkTarget::Href(href.clone())),
+        InlineKind::WikiLink { raw, embed: false } => Some(LinkTarget::Wiki(raw.clone())),
+        _ => None,
+    }
+}
+
+pub fn link_at(blocks: &[Block], at: usize) -> Option<LinkTarget> {
+    fn in_inlines(list: &[Inline], at: usize) -> Option<LinkTarget> {
+        for inline in list {
+            if inline.range.start <= at && at <= inline.range.end {
+                if let Some(target) = link_target(inline) {
+                    return Some(target);
+                }
+                if let Some(found) = in_inlines(&inline.children, at) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+    fn in_blocks(list: &[Block], at: usize) -> Option<LinkTarget> {
+        for block in list.iter().filter(|b| b.range.start <= at && at <= b.range.end) {
+            if let Some(found) = in_inlines(&block.inlines, at).or_else(|| in_blocks(&block.children, at)) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    in_blocks(blocks, at)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -374,6 +423,10 @@ pub fn live_drawn(range: &Range<usize>, inlines: &[Inline], look: &Look, live: &
 }
 
 fn live_element(range: &Range<usize>, inlines: &[Inline], look: &Look, live: &LiveLook, base: HighlightStyle, code: bool) -> AnyElement {
+    live_box(range, inlines, look, live, base, code).w_full().into_any_element()
+}
+
+fn live_box(range: &Range<usize>, inlines: &[Inline], look: &Look, live: &LiveLook, base: HighlightStyle, code: bool) -> gpui_kit::Div {
     let (d, map) = live_drawn(range, inlines, look, live, base, code);
     let caret_color: gpui_kit::Hsla = caret_color(look.theme).into();
     let caret = live.caret.filter(|c| map.claims(*c)).map(|c| map.to_display(c));
@@ -384,28 +437,23 @@ fn live_element(range: &Range<usize>, inlines: &[Inline], look: &Look, live: &Li
     let layout = styled.layout().clone();
     let hits = live.hits.clone();
     let source = range.clone();
-    div()
-        .relative()
-        .w_full()
-        .child(styled)
-        .child(
-            canvas(
-                |_, _, _| {},
-                move |_, _, window, _| {
-                    hits.borrow_mut().push(Hit { source: source.clone(), map: map.clone(), layout: layout.clone() });
-                    if let Some(at) = caret
-                        && let Some(p) = layout.position_for_index(at)
-                    {
-                        window.paint_quad(fill(gpui_kit::Bounds { origin: point(p.x, p.y), size: size(CARET_W, layout.line_height()) }, caret_color));
-                    }
-                },
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
+    div().relative().child(styled).child(
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                hits.borrow_mut().push(Hit { source: source.clone(), map: map.clone(), layout: layout.clone() });
+                if let Some(at) = caret
+                    && let Some(p) = layout.position_for_index(at)
+                {
+                    window.paint_quad(fill(gpui_kit::Bounds { origin: point(p.x, p.y), size: size(CARET_W, layout.line_height()) }, caret_color));
+                }
+            },
         )
-        .into_any_element()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full(),
+    )
 }
 
 impl Look<'_> {
@@ -450,12 +498,25 @@ fn draw_inline(inline: &Inline, look: &Look, style: HighlightStyle, out: &mut Dr
             children(over(style, HighlightStyle { strikethrough: Some(StrikethroughStyle { thickness: px(1.0), color: None }), ..HighlightStyle::default() }), out)
         }
         InlineKind::Code { code } => out.push(code, over(style, HighlightStyle { background_color: Some(t.well.into()), ..HighlightStyle::default() }), true),
-        InlineKind::Link { .. } => children(over(style, look.underlined(t.accent_text, LINK_UNDERLINE)), out),
-        InlineKind::Image { alt, .. } => out.push(alt, over(style, look.colored(t.fg_2)), false),
-        InlineKind::WikiLink { raw, embed: true } => out.push(&wiki_link_label(raw), over(style, look.colored(t.fg_2)), false),
+        InlineKind::Link { href, .. } => {
+            let start = out.text.len();
+            children(over(style, look.underlined(t.accent_text, LINK_UNDERLINE)), out);
+            out.links.push((start..out.text.len(), LinkTarget::Href(href.clone())));
+        }
+        InlineKind::Image { alt, src, .. } => {
+            let web = matches!(look.pictures.and_then(|p| p.slot(inline)), Some(Slot::Alt)) && src.to_lowercase().trim_start().starts_with("http");
+            let alt_style = if web { look.underlined(t.accent_text, LINK_UNDERLINE) } else { look.colored(t.fg_2) };
+            out.push(alt, over(style, alt_style), false);
+        }
+        InlineKind::WikiLink { raw, embed: true } => match look.pictures.and_then(|p| p.slot(inline)) {
+            Some(Slot::Missing(_)) => out.push(&wiki_link_label(raw), over(style, look.underlined(t.fg_2, UNRESOLVED_UNDERLINE)), false),
+            _ => out.push(&wiki_link_label(raw), over(style, look.colored(t.fg_2)), false),
+        },
         InlineKind::WikiLink { raw, embed: false } => {
             let link = if look.is_unresolved(raw) { look.underlined(t.fg_2, UNRESOLVED_UNDERLINE) } else { look.underlined(t.accent_text, LINK_UNDERLINE) };
+            let start = out.text.len();
             out.push(&wiki_link_label(raw), over(style, link), false);
+            out.links.push((start..out.text.len(), LinkTarget::Wiki(raw.clone())));
         }
         InlineKind::Math { .. } => out.push(look.source(&inline.range), style, true),
         InlineKind::EscapedDollar => out.push("$", style, false),
@@ -466,6 +527,23 @@ fn draw_inline(inline: &Inline, look: &Look, style: HighlightStyle, out: &mut Dr
 fn text_element(d: Drawn) -> AnyElement {
     let mono: Vec<(Range<usize>, SharedString)> = d.mono.into_iter().map(|r| (r, SharedString::from(FONT_MONO))).collect();
     StyledText::new(d.text).with_highlights(d.runs).with_font_family_overrides(mono).into_any_element()
+}
+
+fn linked_text(d: Drawn, at: usize, look: &Look) -> AnyElement {
+    let Some(follow) = look.follow.filter(|_| !d.links.is_empty()).cloned() else { return text_element(d) };
+    let links = d.links.clone();
+    let ranges: Vec<Range<usize>> = links.iter().map(|(r, _)| r.clone()).collect();
+    let mono: Vec<(Range<usize>, SharedString)> = d.mono.into_iter().map(|r| (r, SharedString::from(FONT_MONO))).collect();
+    let styled = StyledText::new(d.text).with_highlights(d.runs).with_font_family_overrides(mono);
+    InteractiveText::new(("rendered-text", at), styled)
+        .on_click(ranges, move |ix, window, cx| {
+            if window.modifiers().secondary(cx)
+                && let Some((_, target)) = links.get(ix)
+            {
+                follow(target.clone(), window, cx);
+            }
+        })
+        .into_any_element()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -593,10 +671,92 @@ fn base_style(ctx: Ctx, look: &Look) -> HighlightStyle {
 }
 
 fn inline_text(block: &Block, look: &Look, base: HighlightStyle) -> AnyElement {
+    if let Some(parts) = picture_parts(&block.range, &block.inlines, look) {
+        return parts_element(parts, look, base);
+    }
     match look.live {
         Some(live) => live_element(&block.range, &block.inlines, look, live, base, false),
-        None => text_element(drawn(&block.inlines, look, base)),
+        None => linked_text(drawn(&block.inlines, look, base), block.range.start, look),
     }
+}
+
+enum Part {
+    Text(Range<usize>, Vec<Inline>),
+    Picture(Arc<RenderImage>, f32, f32),
+    Missing(usize, String, String),
+}
+
+fn picture_parts(range: &Range<usize>, inlines: &[Inline], look: &Look) -> Option<Vec<Part>> {
+    let pictures = look.pictures?;
+    let mut parts = Vec::new();
+    let mut texts: Vec<Inline> = Vec::new();
+    let mut from = range.start;
+    let mut any = false;
+    for inline in inlines {
+        let shown = look.live.is_some_and(|live| inline.marks.iter().any(|m| live.shows_mark(m)));
+        let part = match pictures.slot(inline) {
+            Some(Slot::Ready { image, width, height }) if !shown => Some(Part::Picture(image, width, height)),
+            Some(Slot::Missing(title)) if !shown => match &inline.kind {
+                InlineKind::WikiLink { raw, .. } => Some(Part::Missing(inline.range.start, wiki_link_label(raw), title)),
+                _ => None,
+            },
+            _ => None,
+        };
+        match part {
+            Some(part) => {
+                any = true;
+                if from < inline.range.start {
+                    parts.push(Part::Text(from..inline.range.start, std::mem::take(&mut texts)));
+                }
+                texts.clear();
+                parts.push(part);
+                from = inline.range.end;
+            }
+            None => texts.push(inline.clone()),
+        }
+    }
+    if !any {
+        return None;
+    }
+    if from < range.end {
+        parts.push(Part::Text(from..range.end, texts));
+    }
+    Some(parts)
+}
+
+fn parts_element(parts: Vec<Part>, look: &Look, base: HighlightStyle) -> AnyElement {
+    let t = look.theme;
+    let mut row = div().debug_selector(|| "rendered-picture-line".into()).w_full().flex().flex_row().flex_wrap().items_center();
+    for part in parts {
+        row = row.child(match part {
+            Part::Text(range, inlines) => match look.live {
+                Some(live) => live_box(&range, &inlines, look, live, base, false).min_w_0().into_any_element(),
+                None => div().min_w_0().child(linked_text(drawn(&inlines, look, base), range.start, look)).into_any_element(),
+            },
+            Part::Picture(image, width, height) => img(ImageSource::Render(image))
+                .debug_selector(|| "rendered-picture".into())
+                .flex_none()
+                .w(px(width))
+                .h(px(height))
+                .max_w_full()
+                .my(em(PICTURE_MARGIN))
+                .rounded(R_MD)
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            Part::Missing(at, label, title) => {
+                let mut d = Drawn::default();
+                d.push(&label, over(base, look.underlined(t.fg_2, UNRESOLVED_UNDERLINE)), false);
+                div()
+                    .id(("missing-picture", at))
+                    .debug_selector(|| "rendered-missing-picture".into())
+                    .min_w_0()
+                    .child(text_element(d))
+                    .tooltip(crate::window::tip(title, t))
+                    .into_any_element()
+            }
+        });
+    }
+    row.into_any_element()
 }
 
 fn source_block(block: &Block, look: &Look, live: &LiveLook) -> AnyElement {
@@ -697,6 +857,24 @@ fn task_box(checked: bool, t: &Theme) -> AnyElement {
     div().flex_none().mt(em(TASK_BOX_DROP)).h(EDITOR_FONT * BODY_LINE_HEIGHT).child(square).into_any_element()
 }
 
+fn clickable_task(item: &Block, checked: bool, look: &Look) -> AnyElement {
+    let boxed = task_box(checked, look.theme);
+    let (Some(on_task), Some(mark)) = (look.on_task, item.marks.get(1)) else { return boxed };
+    let on_task = on_task.clone();
+    let at = mark.start + 1;
+    div()
+        .id(("task-box", item.range.start))
+        .debug_selector(|| "rendered-task-box".into())
+        .flex_none()
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            cx.stop_propagation();
+            on_task(at, window, cx);
+        })
+        .child(boxed)
+        .into_any_element()
+}
+
 fn marker(bullet: Option<Bullet>, number: Option<u64>, indent: Pixels, t: &Theme) -> AnyElement {
     let line = EDITOR_FONT * BODY_LINE_HEIGHT;
     let slot = div().absolute().top_0().left(-indent).h(line).flex().flex_row().items_center().justify_end().text_color(t.fg_3);
@@ -742,7 +920,7 @@ fn list_element(list: &Block, look: &Look, ctx: Ctx) -> AnyElement {
                 .gap(TASK_GAP)
                 .child(match &shown_marker {
                     Some((live, range)) => div().flex_none().child(live_element(range, &[], look, live, base_style(ctx, look), false)).into_any_element(),
-                    None => task_box(checked, t),
+                    None => clickable_task(item, checked, look),
                 })
                 .child(div().flex_1().min_w_0().child(stacked(&item.children, look, Ctx { done: ctx.done || checked, ..inner })))
                 .into_any_element(),
@@ -848,12 +1026,12 @@ impl RenderedNote {
         Self { text, blocks, gaps, unresolved }
     }
 
-    pub fn look(&self, theme: &'static Theme) -> Look<'_> {
-        Look { theme, note: &self.text, unresolved: &self.unresolved, live: None }
+    pub fn look<'a>(&'a self, theme: &'static Theme, pictures: Option<&'a Pictures>, follow: Option<&'a FollowFn>) -> Look<'a> {
+        Look { theme, note: &self.text, unresolved: &self.unresolved, live: None, pictures, on_task: None, follow }
     }
 
     pub fn row(&self, ix: usize, theme: &'static Theme) -> AnyElement {
-        block_row(&self.blocks, &self.gaps, ix, &self.look(theme))
+        block_row(&self.blocks, &self.gaps, ix, &self.look(theme, None, None))
     }
 }
 
@@ -889,7 +1067,7 @@ pub fn rendered_list() -> ListState {
     ListState::new(0, ListAlignment::Top, LIST_OVERDRAW)
 }
 
-pub fn rendered_view(note: Rc<RenderedNote>, state: ListState, theme: &'static Theme) -> AnyElement {
+pub fn rendered_view(note: Rc<RenderedNote>, state: ListState, theme: &'static Theme, pictures: Option<Rc<Pictures>>, follow: Option<FollowFn>) -> AnyElement {
     div()
         .debug_selector(|| "rendered-view".into())
         .size_full()
@@ -897,6 +1075,14 @@ pub fn rendered_view(note: Rc<RenderedNote>, state: ListState, theme: &'static T
         .text_size(EDITOR_FONT)
         .line_height(relative(BODY_LINE_HEIGHT))
         .text_color(theme.fg)
-        .child(list(state, move |ix: usize, _: &mut Window, _: &mut App| note.row(ix, theme)).size_full())
+        .child(
+            list(state, move |ix: usize, window: &mut Window, cx: &mut App| {
+                if let (Some(pictures), Some(block)) = (&pictures, note.blocks.get(ix)) {
+                    pictures.want_block(block, window, cx);
+                }
+                block_row(&note.blocks, &note.gaps, ix, &note.look(theme, pictures.as_deref(), follow.as_ref()))
+            })
+            .size_full(),
+        )
         .into_any_element()
 }

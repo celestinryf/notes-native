@@ -27,10 +27,11 @@ use notes_core::text::{count_lines, count_words};
 
 use crate::highlight::{Syntax, grammar_for, highlighter_factory};
 use crate::library::{OpenLibrary, SharedLibrary};
-use crate::live::{LiveEdited, LiveNote};
+use crate::live::{LiveEdited, LiveNote, LiveRequest};
 use crate::note_list::SCROLL_GUTTER;
 use crate::note_rows::away_mark;
-use crate::rendered::{RenderedNote, rendered_list, rendered_view};
+use crate::pictures::{PictureContext, Pictures};
+use crate::rendered::{FollowFn, RenderedNote, rendered_list, rendered_view};
 use crate::spelling::{CHECK_BUDGET, Prose, Spelling, words_for};
 use crate::theme::{CONTROL_H, Color, FONT_DISPLAY, FONT_MONO, FONT_SANS, Mode, S1, S2, S3, S4, S5, S7, T_LG, T_SM, T_XL, T_XS, Theme};
 
@@ -62,6 +63,7 @@ pub const VIEWER_ONLY_SWITCH: &str = "This file is shown as it is; it has no Mar
 pub const PLAIN_TEXT_SWITCH: &str = "This is a plain-text file, so it is edited as the text it is.";
 pub const SHOW_SOURCE: &str = "Show Markdown source";
 pub const SHOW_RENDERED: &str = "Back to the rendered view";
+pub const LINK_HINT: &str = "Alt+Enter opens the link";
 pub const SAVED: &str = "Saved";
 pub const SAVING: &str = "Saving\u{2026}";
 pub const SAVE_FAILED: &str = "Save failed";
@@ -372,7 +374,10 @@ pub struct NoteView {
     retry_timer: Option<Task<()>>,
     counting: Option<Task<()>>,
     source_mode: Option<bool>,
-    hint: Option<&'static str>,
+    pictures: Rc<Pictures>,
+    follow: FollowFn,
+    _live_requests: Option<Subscription>,
+    _live_caret: Option<Subscription>,
     width: Pixels,
     markdown_spelling: Option<Rc<Spelling>>,
     text_spelling: Option<Rc<Spelling>>,
@@ -386,6 +391,7 @@ pub struct NoteView {
 }
 
 impl EventEmitter<NoteSaved> for NoteView {}
+impl EventEmitter<LiveRequest> for NoteView {}
 
 impl NoteView {
     pub fn new(library: SharedLibrary, theme: &'static Theme, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -454,7 +460,15 @@ impl NoteView {
             retry_timer: None,
             counting: None,
             source_mode: None,
-            hint: None,
+            pictures: Rc::new(Pictures::default()),
+            follow: {
+                let this = cx.weak_entity();
+                Rc::new(move |target, _: &mut Window, cx: &mut App| {
+                    let _ = this.update(cx, |_, cx| cx.emit(LiveRequest::Follow(target)));
+                })
+            },
+            _live_requests: None,
+            _live_caret: None,
             width: window.viewport_size().width,
             markdown_spelling,
             text_spelling,
@@ -555,6 +569,18 @@ impl NoteView {
         self.live_note.as_ref()
     }
 
+    fn picture_context(&self, note: &Note) -> PictureContext {
+        let library = self.library.borrow();
+        let vault_root = note.vault_id.as_deref().and_then(|id| library.store.get_vault(id)).map(|v| std::path::PathBuf::from(&v.path));
+        PictureContext { note_path: note.file_path.clone(), vault_root }
+    }
+
+    pub fn refresh_links(&mut self, cx: &mut Context<Self>) {
+        if let Some(live) = &self.live_note {
+            live.update(cx, |live, cx| live.refresh_links(cx));
+        }
+    }
+
     fn wants_source(&self) -> bool {
         self.source_mode.unwrap_or_else(|| {
             let library = self.library.borrow();
@@ -574,8 +600,13 @@ impl NoteView {
         self.note.as_deref().is_some_and(is_markdown_note)
     }
 
-    pub fn hint(&self) -> Option<&'static str> {
-        self.hint
+    pub fn hint(&self, cx: &App) -> Option<String> {
+        let live = self.live_note.as_ref()?;
+        live.read(cx).caret_link().map(|_| crate::note_list::key_text(LINK_HINT, crate::band::Os::CURRENT))
+    }
+
+    pub fn pictures(&self) -> &Rc<Pictures> {
+        &self.pictures
     }
 
     pub fn selection(&self, cx: &App) -> Range<usize> {
@@ -592,13 +623,11 @@ impl NoteView {
     pub fn switch_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(note) = self.note.clone() else { return };
         if is_viewer_only_file(file_ref(&note)) {
-            self.hint = Some(VIEWER_ONLY_SWITCH);
-            cx.notify();
+            cx.emit(LiveRequest::Notice(VIEWER_ONLY_SWITCH));
             return;
         }
         if !is_markdown_note(&note) {
-            self.hint = Some(PLAIN_TEXT_SWITCH);
-            cx.notify();
+            cx.emit(LiveRequest::Notice(PLAIN_TEXT_SWITCH));
             return;
         }
         let source = !self.shows_source;
@@ -679,7 +708,6 @@ impl NoteView {
         self.save = SaveState::Saved;
         self.live = None;
         self.counting = None;
-        self.hint = None;
         let renders = note.as_deref().is_some_and(|n| self.renders(n));
         self.shows_source = !renders && note.as_deref().is_some_and(uses_source);
         let writable = note.as_deref().is_some_and(|n| self.can_edit(n));
@@ -687,6 +715,10 @@ impl NoteView {
         self.editable = (self.shows_source || live) && writable;
         self.live_note = None;
         self._live_note = None;
+        self._live_requests = None;
+        self._live_caret = None;
+        let context = note.as_deref().map(|n| self.picture_context(n)).unwrap_or_default();
+        self.pictures.reset(context, Some(window), cx);
         let pending = note.as_ref().and_then(|n| self.pending.get(&n.id).cloned());
         let text = pending.clone().unwrap_or_else(|| note.as_ref().map_or_else(String::new, |n| n.body.clone()));
         self.rendered = None;
@@ -694,8 +726,11 @@ impl NoteView {
             let id = note.as_ref().map(|n| n.id.clone()).unwrap_or_default();
             let library = self.library.clone();
             let theme = self.theme;
-            let entity = cx.new(|cx| LiveNote::new(library, id, text.clone(), theme, cx));
+            let pictures = self.pictures.clone();
+            let entity = cx.new(|cx| LiveNote::new(library, id, text.clone(), theme, cx).with_pictures(pictures));
             self._live_note = Some(cx.subscribe(&entity, |this: &mut Self, _, _: &LiveEdited, cx| this.edited(cx)));
+            self._live_requests = Some(cx.subscribe(&entity, |_: &mut Self, _, request: &LiveRequest, cx| cx.emit(request.clone())));
+            self._live_caret = Some(cx.observe(&entity, |_: &mut Self, _, cx| cx.notify()));
             self.live_note = Some(entity);
             self.body.update(cx, |body, cx| body.set_value(String::new(), window, cx));
             self.source.update(cx, |source, cx| {
@@ -828,7 +863,6 @@ impl NoteView {
         if !self.editable || self.note.is_none() {
             return;
         }
-        self.hint = None;
         let text = self.text_now(cx);
         if self.live_note.is_some() {
             self.recount_in_background(text, cx);
@@ -1085,7 +1119,9 @@ impl NoteView {
                             .min_w_0()
                             .truncate()
                             .when_some(self.error.clone(), |gap, error| gap.debug_selector(|| "status-error".into()).text_color(t.danger).child(error))
-                            .when(self.error.is_none(), |gap| gap.when_some(self.hint, |gap, hint| gap.debug_selector(|| "status-hint".into()).text_color(t.fg_2).child(hint))),
+                            .when(self.error.is_none(), |gap| {
+                                gap.when_some(self.hint(cx), |gap, hint| gap.flex().justify_end().child(div().debug_selector(|| "status-hint".into()).child(hint)))
+                            }),
                     )
                     .when_some(at, |line, at| line.child(div().debug_selector(|| "status-position".into()).child(at)))
                     .child(div().debug_selector(|| "status-saved".into()).text_color(saved).child(self.save.label()))
@@ -1099,7 +1135,7 @@ impl NoteView {
             return div().size_full().child(live).into_any_element();
         }
         if let Some(rendered) = self.rendered.clone() {
-            return rendered_view(rendered, self.rendered_list.clone(), t);
+            return rendered_view(rendered, self.rendered_list.clone(), t, Some(self.pictures.clone()), Some(self.follow.clone()));
         }
         if self.shows_source {
             return div()

@@ -5008,6 +5008,7 @@ dependencies = [
  "gpui-kit",
  "icu_decimal",
  "icu_locale_core",
+ "image",
  "notes-core",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

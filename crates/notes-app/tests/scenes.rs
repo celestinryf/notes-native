@@ -14,6 +14,10 @@ mod libraries;
 mod long_folder;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "support/sample_png.rs"]
+mod sample_png;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod scenes {
     use std::ops::Range;
     use std::path::{Path, PathBuf};
@@ -34,6 +38,7 @@ mod scenes {
 
     use super::libraries::{open_at, write};
     use super::long_folder::with_long_folder;
+    use super::sample_png::write_sample_png;
     use notes_core::store::Store;
     use serde_json::{Value, json};
 
@@ -54,6 +59,7 @@ mod scenes {
         Source,
         Spelling,
         Table,
+        Vault,
         Writable,
     }
 
@@ -91,6 +97,9 @@ mod scenes {
         Shot { name: "palette-query", library: Library::Sample, size: FULL, scene: palette_query, pointer: None, switch_view: false },
         Shot { name: "caret-marks", library: Library::Writable, size: FULL, scene: caret_in_bold, pointer: None, switch_view: false },
         Shot { name: "caret-marks-heading", library: Library::Writable, size: FULL, scene: caret_on_heading, pointer: None, switch_view: false },
+        Shot { name: "embed-pictures", library: Library::Vault, size: FULL, scene: embed_pictures, pointer: None, switch_view: false },
+        Shot { name: "embed-pictures-end", library: Library::Vault, size: FULL, scene: embed_pictures_end, pointer: None, switch_view: false },
+        Shot { name: "wikilink-selected", library: Library::Vault, size: FULL, scene: wikilink_selected, pointer: None, switch_view: false },
     ];
 
     const MISSPELLED: [&str; 4] = ["teh", "seperate", "wrod", "lsit"];
@@ -140,6 +149,43 @@ mod scenes {
         if let Some(notes) = library["notes"].as_array_mut() {
             for note in notes.iter_mut().filter(|n| n["id"] == "n-groceries") {
                 note["body"] = json!(ALIGNED_TABLE);
+            }
+        }
+        library
+    }
+
+    const TRAIL_PHOTOS: &str = "# Trail photos\n\nThe ridge in October:\n\n![[ridge.png]]\n\nThe same view, small: ![[ridge.png|200]]\n\nStill to scan: ![[summit.png]]\n";
+    const GARDEN_HOME: &str = "# Garden home\n\nThe beds follow [[projects/Bed plan|the bed plan]]. New ideas go to [[Garden ideas]], and the [[Planting log|planting log]] tracks what went in. The [[Compost]] note is still to write.\n";
+    const GARDEN_IDEAS: &str = "# Garden ideas\n\nA rain barrel by the shed.\n";
+    const PLANTING_LOG: &str = "# Planting log\n\nGarlic went in on the north bed.\n";
+    const BED_PLAN: &str = "# Bed plan\n\nFour beds, one fallow each year.\n";
+
+    fn with_garden_vault(dir: &Path, now: i64) -> Value {
+        let root = dir.join("Garden vault");
+        write_sample_png(&root.join("attachments").join("ridge.png"), 480, 300);
+        let mut library = sample_library(now);
+        let folder = |id: &str, name: &str, parent: Option<&str>, path: &Path| json!({ "id": id, "name": name, "parentId": parent, "vaultId": "v-garden", "dirPath": path.to_string_lossy(), "createdAt": now });
+        if let Some(folders) = library["folders"].as_array_mut() {
+            folders.push(folder("f-garden", "Garden vault", None, &root));
+            folders.push(folder("f-attachments", "attachments", Some("f-garden"), &root.join("attachments")));
+            folders.push(folder("f-projects", "projects", Some("f-garden"), &root.join("projects")));
+        }
+        library["vaults"] =
+            json!([{ "id": "v-garden", "name": "Garden vault", "path": root.to_string_lossy(), "remote": "", "autoSync": false, "syncMinutes": 5, "createdAt": now }]);
+        let files = [
+            ("n-garden-home", "Garden home.md", "f-garden", GARDEN_HOME, now - 4),
+            ("n-garden-ideas", "Garden ideas.md", "f-garden", GARDEN_IDEAS, now - 3),
+            ("n-planting-log", "Planting log.md", "f-garden", PLANTING_LOG, now - 2),
+            ("n-trail-photos", "Trail photos.md", "f-garden", TRAIL_PHOTOS, now - 1),
+            ("n-bed-plan", "projects/Bed plan.md", "f-projects", BED_PLAN, now - 5),
+        ];
+        if let Some(notes) = library["notes"].as_array_mut() {
+            for (id, rel, folder_id, body, at) in files {
+                let path = root.join(rel);
+                std::fs::create_dir_all(path.parent().expect("a folder")).expect("the vault folder is made");
+                std::fs::write(&path, body).expect("the vault note is written");
+                let title = Path::new(rel).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                notes.push(json!({ "id": id, "title": title, "body": body, "tags": [], "folderId": folder_id, "pinned": false, "vaultId": "v-garden", "filePath": path.to_string_lossy(), "fileKind": "text", "createdAt": at, "updatedAt": at }));
             }
         }
         library
@@ -207,6 +253,29 @@ mod scenes {
             live.set_selection(at..at, cx);
             live.focus(window, cx);
         });
+    }
+
+    fn caret_in(view: &mut NotesWindow, id: &str, at: impl Fn(&str) -> usize, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.sidebar().update(cx, |sidebar, cx| sidebar.choose_folder("f-garden", cx));
+        view.open_note(id, false, window, cx);
+        let Some(live) = view.note_view().read(cx).live_note().cloned() else { return };
+        live.update(cx, |live, cx| {
+            let at = at(live.text());
+            live.set_selection(at..at, cx);
+            live.focus(window, cx);
+        });
+    }
+
+    fn embed_pictures(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        caret_in(view, "n-trail-photos", |_| 0, window, cx);
+    }
+
+    fn embed_pictures_end(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        caret_in(view, "n-trail-photos", str::len, window, cx);
+    }
+
+    fn wikilink_selected(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        caret_in(view, "n-garden-home", |text| text.find("Garden ideas]]").map_or(0, |at| at + "Garden".len()), window, cx);
     }
 
     fn caret_in_bold(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
@@ -316,7 +385,7 @@ mod scenes {
             load_fonts(cx).expect("the bundled fonts load");
             cx.set_global(WordSource(Rc::new(|| Some(Rc::new(SceneWords) as Rc<dyn Words>))));
         });
-        let writable = matches!(shot.library, Library::Spelling | Library::Source | Library::Writable);
+        let writable = matches!(shot.library, Library::Spelling | Library::Source | Library::Vault | Library::Writable);
         let fresh = tempfile::tempdir().expect("a scratch folder");
         if writable {
             copy_dir(library, fresh.path());
@@ -374,6 +443,8 @@ mod scenes {
         write(table.path(), &with_aligned_table(SCENE_NOW));
         let writable = tempfile::tempdir().expect("a scratch folder");
         write_sample_library(writable.path(), SCENE_NOW).expect("the sample library is written");
+        let garden = tempfile::tempdir().expect("a scratch folder");
+        write(garden.path(), &with_garden_vault(garden.path(), SCENE_NOW));
         for shot in SCENES {
             let library = match shot.library {
                 Library::Sample => sample.path(),
@@ -382,6 +453,7 @@ mod scenes {
                 Library::Source => files.path(),
                 Library::Spelling => trip.path(),
                 Library::Table => table.path(),
+                Library::Vault => garden.path(),
                 Library::Writable => writable.path(),
             };
             for (theme, appearance) in THEMES {

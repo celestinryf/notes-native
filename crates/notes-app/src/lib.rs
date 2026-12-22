@@ -15,12 +15,14 @@ pub mod note_list;
 pub mod note_rows;
 pub mod palette;
 pub mod panes;
+pub mod pictures;
 pub mod read_only;
 pub mod rendered;
 pub mod sidebar;
 pub mod spelling;
 pub mod tabs;
 pub mod theme;
+pub mod toast;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod tray;
 pub mod window;

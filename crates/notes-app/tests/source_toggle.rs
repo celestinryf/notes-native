@@ -113,6 +113,10 @@ fn body_text(cx: &mut VisualTestContext, view: &Entity<NoteView>) -> String {
     })
 }
 
+fn toast(cx: &mut VisualTestContext, window: &Entity<NotesWindow>) -> Option<String> {
+    window.read_with(cx, |w, cx| w.toast().read(cx).message().map(str::to_owned))
+}
+
 fn stored(cx: &mut VisualTestContext, window: &Entity<NotesWindow>, id: &str) -> String {
     window.read_with(cx, |w, _| w.library().store.get(id).map(|n| n.body.clone()).unwrap_or_default())
 }
@@ -213,8 +217,8 @@ fn ctrl_e_on_a_code_or_text_file_says_why_and_changes_nothing(cx: &mut TestAppCo
         let before = view.read_with(cx, |v, _| (v.shows_source(), v.shows_rendered()));
         assert!(cx.debug_bounds("source-button").is_none(), "{id}: no button where there is nothing to switch to");
         ctrl_e(cx);
-        assert_eq!(view.read_with(cx, |v, _| v.hint()), Some(PLAIN_TEXT_SWITCH), "{id}");
-        assert!(cx.debug_bounds("status-hint").is_some());
+        assert_eq!(toast(cx, &window).as_deref(), Some(PLAIN_TEXT_SWITCH), "{id}");
+        assert!(cx.debug_bounds("toast").is_some());
         assert_eq!(view.read_with(cx, |v, _| (v.shows_source(), v.shows_rendered())), before, "{id}");
         assert_eq!(body_text(cx, &view), text);
         assert_eq!(mode(cx, &window), "rendered", "{id}: no setting is saved");
@@ -231,7 +235,7 @@ fn ctrl_e_on_a_file_shown_as_it_is_says_so_and_changes_nothing(cx: &mut TestAppC
     let view = show(cx, &window, "n-pdf");
     let before = view.read_with(cx, |v, _| (v.shows_source(), v.shows_rendered()));
     ctrl_e(cx);
-    assert_eq!(view.read_with(cx, |v, _| v.hint()), Some(VIEWER_ONLY_SWITCH));
+    assert_eq!(toast(cx, &window).as_deref(), Some(VIEWER_ONLY_SWITCH));
     assert_eq!(view.read_with(cx, |v, _| (v.shows_source(), v.shows_rendered())), before);
     assert_eq!(mode(cx, &window), "rendered");
 }
@@ -264,8 +268,7 @@ fn unlike_notes_app_the_rendered_view_never_warns_or_rewrites_formatting_it_cann
     assert!(in_source(cx, &view));
     ctrl_e(cx);
     assert!(!in_source(cx, &view), "no forced fallback to the source");
-    assert_eq!(view.read_with(cx, |v, _| v.hint()), None, "no heads-up warning");
-    assert!(cx.debug_bounds("status-hint").is_none());
+    assert_eq!(toast(cx, &window), None, "no heads-up warning");
     cx.executor().advance_clock(SAVE_PAUSE * 2);
     cx.run_until_parked();
     assert_eq!(body_text(cx, &view), body);

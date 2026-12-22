@@ -153,3 +153,9 @@ pub fn web_link_name(url: &str) -> String {
         None => host.to_owned(),
     }
 }
+
+pub fn new_note_name(inner: &str) -> Option<String> {
+    let name = js_regex!(r"\.(md|markdown|mdx)$", "i").replace(wiki_link_target(inner), "").into_owned();
+    let plain = !name.is_empty() && !name.contains('/') && !js_regex!(r"\.[a-z0-9]{2,5}$", "i").is_match(&name);
+    plain.then_some(name)
+}
