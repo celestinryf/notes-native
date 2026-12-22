@@ -21,7 +21,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 fn history_with(dir: &Path, timing: VersionTiming, hooks: Hooks) -> History {
-    History::new(dir, HistoryOptions { timing, git: Git::find(), hooks })
+    History::new(dir, HistoryOptions { timing, git: Git::find(), hooks, ..HistoryOptions::default() })
 }
 
 fn history(dir: &Path) -> History {
@@ -66,7 +66,7 @@ fn commits_snapshots_of_notes_json_into_history_skips_empty_commits_and_keeps_th
     write(&dir.path().join("notes.json"), r#"{"v":1}"#);
     write(&dir.path().join("runtime.json"), "{}");
     let mut h = history(dir.path());
-    let status = h.configure(true);
+    let status = h.configure(true, "");
     assert!(status.initialized);
     assert_eq!(status.repo_dir, dir.path().join("history"));
     assert!(!dir.path().join(".git").exists());
@@ -97,7 +97,7 @@ fn does_nothing_while_disabled() {
     let dir = tmp();
     write(&dir.path().join("notes.json"), "{}");
     let mut h = history(dir.path());
-    h.configure(false);
+    h.configure(false, "");
     h.note_changed(T0);
     assert_eq!(h.flush(T0), None);
     assert_eq!(h.commit(T0, None), CommitResult::Disabled);
@@ -117,7 +117,7 @@ fn a_read_only_notes_file_does_not_poison_later_snapshots() {
     write(&file, r#"{"v":1}"#);
     set_read_only(&file, true);
     let mut h = history(dir.path());
-    h.configure(true);
+    h.configure(true, "");
     assert_eq!(h.commit(T0, None), CommitResult::Committed, "snapshot of a read-only source commits");
     set_read_only(&file, false);
     write(&file, r#"{"v":2}"#);
@@ -130,7 +130,7 @@ fn a_read_only_notes_file_does_not_poison_later_snapshots() {
 fn a_missing_notes_file_is_not_an_error() {
     let dir = tmp();
     let mut h = history(dir.path());
-    h.configure(true);
+    h.configure(true, "");
     assert_eq!(h.commit(T0, None), CommitResult::NothingToCommit);
 }
 
@@ -148,7 +148,7 @@ fn with_a_notes_folder_history_commits_its_files_instead_of_a_copy_of_notes_json
         ..Hooks::default()
     };
     let mut h = history_with(dir.path(), uniform_timing(10), hooks);
-    h.configure(true);
+    h.configure(true, "");
     assert_eq!(h.commit(T0, None), CommitResult::Committed);
     *compacts.lock().expect("flag") = false;
     *home.lock().expect("home") = Some(tree.path().to_path_buf());
@@ -181,7 +181,7 @@ fn history_of_the_notes_folder_survives_a_nested_repository_a_stale_lock_and_a_c
     let dir = tmp();
     let tree = tmp();
     let mut h = history_with(dir.path(), uniform_timing(10), tree_hooks(tree.path()));
-    h.configure(true);
+    h.configure(true, "");
     for nested in ["proj", "sub/p 2", "p[3]"] {
         let at = tree.path().join(nested);
         fs::create_dir_all(&at).expect("mkdir");
@@ -246,8 +246,8 @@ fn files_outside_the_notes_folder_keep_their_history_by_id_at_linked_and_a_probl
     let read = Arc::clone(&files);
     let tree_path = tree.path().to_path_buf();
     let hooks = Hooks { work_tree: Box::new(move || Some(tree_path.clone())), linked_files: Box::new(move || read.lock().expect("files").clone()), ..Hooks::default() };
-    let mut h = History::new(dir.path(), HistoryOptions { timing: uniform_timing(10), git: failing_git(tools.path(), &flag), hooks });
-    h.configure(true);
+    let mut h = History::new(dir.path(), HistoryOptions { timing: uniform_timing(10), git: failing_git(tools.path(), &flag), hooks, ..HistoryOptions::default() });
+    h.configure(true, "");
     assert_eq!(h.commit(T0, None), CommitResult::Committed);
     assert_eq!(tracked(&h), [at(A, "AGENTS.md"), at(B, "memory.md"), "Home.md".to_owned()], "readable files by id and name; over 4 MB and unsafe ids stay out");
     assert_eq!(h.commit(T0, None), CommitResult::NothingToCommit);
@@ -310,7 +310,7 @@ fn typing_with_short_pauses_makes_no_version_and_one_comes_after_the_quiet() {
     let file = dir.path().join("notes.json");
     write(&file, &note_doc(1, ""));
     let mut h = history_with(dir.path(), VersionTiming { quiet_ms: 2500, max_wait_ms: 60_000 }, Hooks::default());
-    h.configure(true);
+    h.configure(true, "");
     let sentences = ["Half a sent", "Half a sentence, finished.", "Half a sentence, finished.\n\nA new paragraph.", "Half a sentence, finished.\n\nA new paragraph. And mo"];
     let mut now = T0;
     for (i, sentence) in sentences.iter().enumerate() {
@@ -340,7 +340,7 @@ fn continuous_typing_still_gets_a_version_at_the_cap() {
     let file = dir.path().join("notes.json");
     write(&file, r#"{"v":1}"#);
     let mut h = history_with(dir.path(), VersionTiming { quiet_ms: 5000, max_wait_ms: 600 }, Hooks::default());
-    h.configure(true);
+    h.configure(true, "");
     let mut now = T0;
     let mut started = None;
     for i in 2..12 {
@@ -364,7 +364,7 @@ fn quitting_and_save_a_version_now_do_not_wait_for_the_quiet() {
     let file = dir.path().join("notes.json");
     write(&file, r#"{"v":1}"#);
     let mut h = history_with(dir.path(), VersionTiming { quiet_ms: 60_000, max_wait_ms: 600_000 }, Hooks::default());
-    h.configure(true);
+    h.configure(true, "");
     write(&file, r#"{"v":2}"#);
     h.note_changed(T0);
     assert!(h.commit(T0, Some("manual commit")).ok());
@@ -383,7 +383,7 @@ fn a_background_sync_is_not_due_while_edits_wait_for_their_quiet() {
     let dir = tmp();
     write(&dir.path().join("notes.json"), r#"{"v":1}"#);
     let mut h = history_with(dir.path(), VersionTiming { quiet_ms: 60_000, max_wait_ms: 600_000 }, Hooks::default());
-    h.configure(true);
+    h.configure(true, "");
     h.state.remote = "https://example.invalid/notes.git".to_owned();
     assert!(h.sync_due(T0, 0));
     h.note_changed(T0);
@@ -415,7 +415,7 @@ fn a_failed_commit_attempt_restarts_the_wait_cap() {
     write(&dir.path().join("notes.json"), r#"{"v":1}"#);
     let hooks = Hooks { before_snapshot: Box::new(|| Err("no snapshot today".to_owned())), ..Hooks::default() };
     let mut h = history_with(dir.path(), VersionTiming { quiet_ms: 20, max_wait_ms: 500 }, hooks);
-    h.configure(true);
+    h.configure(true, "");
     h.note_changed(T0);
     assert_eq!(h.tick(T0 + 20), Some(CommitResult::Failed("no snapshot today".to_owned())));
     assert!(h.status().last_error.as_deref().is_some_and(|e| e.contains("no snapshot today")));
@@ -439,7 +439,7 @@ fn an_edit_made_while_a_version_is_written_keeps_its_own_wait() {
         ..Hooks::default()
     };
     let mut h = history_with(dir.path(), VersionTiming { quiet_ms: 60_000, max_wait_ms: 600_000 }, hooks);
-    h.configure(true);
+    h.configure(true, "");
     *handle.lock().expect("handle") = Some(h.changes());
     h.note_changed(T0);
     assert!(h.commit(T0, Some("first")).ok());
@@ -463,7 +463,7 @@ fn a_manual_version_stops_the_waiting_timer_and_one_that_cannot_start_leaves_the
     let file = dir.path().join("notes.json");
     write(&file, r#"{"v":1}"#);
     let mut h = history_with(dir.path(), VersionTiming { quiet_ms: 60_000, max_wait_ms: 600_000 }, Hooks::default());
-    h.configure(true);
+    h.configure(true, "");
     h.note_changed(T0);
     assert!(h.commit(T0, Some("manual")).ok());
     assert_eq!(h.changes().due(), None);
@@ -492,7 +492,7 @@ fn a_history_repository_made_here_has_notes_apps_layout() {
     let dir = tmp();
     write(&dir.path().join("notes.json"), r#"{"notes":[]}"#);
     let mut h = history(dir.path());
-    h.configure(true);
+    h.configure(true, "");
     assert_eq!(h.commit(T0, None), CommitResult::Committed);
     let repo = dir.path().join("history");
     assert_eq!(git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]), "main");
@@ -507,7 +507,7 @@ fn a_failed_commit_from_a_hook_keeps_the_edit_unversioned_and_the_next_attempt_c
     let file = dir.path().join("notes.json");
     write(&file, r#"{"v":1}"#);
     let mut h = history_with(dir.path(), VersionTiming { quiet_ms: 20, max_wait_ms: 500 }, Hooks::default());
-    h.configure(true);
+    h.configure(true, "");
     let hook = h.git_dir().join("hooks").join("pre-commit");
     fs::create_dir_all(hook.parent().expect("hooks dir")).expect("mkdir");
     write(&hook, "#!/bin/sh\necho refused by the hook >&2\nexit 1\n");
@@ -535,7 +535,7 @@ fn a_fresh_index_lock_is_left_and_the_commit_retries_later_while_a_stale_one_is_
     let file = dir.path().join("notes.json");
     write(&file, r#"{"v":1}"#);
     let mut h = history(dir.path());
-    h.configure(true);
+    h.configure(true, "");
     assert_eq!(h.commit(T0, None), CommitResult::Committed);
     let lock = h.git_dir().join("index.lock");
     write(&lock, "");
@@ -581,7 +581,7 @@ fn a_note_kept_out_of_history_never_appears_in_any_commit() {
         ..Hooks::default()
     };
     let mut h = history_with(dir.path(), uniform_timing(10), hooks);
-    h.configure(true);
+    h.configure(true, "");
     assert_eq!(h.commit(T0, None), CommitResult::Committed);
     let snapshot = git(h.dir(), &["show", "HEAD:notes.json"]);
     assert_eq!(
@@ -604,7 +604,7 @@ fn versions_list_each_commit_with_its_changed_files_and_renames() {
     let dir = tmp();
     let tree = tmp();
     let mut h = history_with(dir.path(), uniform_timing(10), tree_hooks(tree.path()));
-    h.configure(true);
+    h.configure(true, "");
     let lines: String = (0..8).map(|i| format!("line {i} of a note long enough for git to see the rename\n")).collect();
     write(&tree.path().join("One.md"), &lines);
     write(&tree.path().join("Two words.md"), "two\n");

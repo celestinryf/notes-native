@@ -7,7 +7,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+mod pull;
+
+pub use pull::{PullFailure, Pulled, StageEntry, TreeChange, conflict_name, parse_diff_tree, parse_merge_tree, stamp_of};
+
+use crate::disk::{Disk, RealDisk};
 use crate::git::{AUTHOR, Git, GitCode, GitRun, RunOptions};
+use crate::github::is_auth_failure;
 use crate::js::{js_regex, len16};
 use crate::vault_files::{MAX_TEXT_BYTES, NOTE_FILE_EXT};
 use crate::version_timing::{DEFAULT_TIMING, VersionClock, VersionTiming};
@@ -24,6 +30,7 @@ const RACY_MS: f64 = 3000.0;
 const STAT_TIMEOUT: Duration = Duration::from_secs(5);
 const ADD_PASSES: usize = 50;
 const KEPT_OUT_FIELDS: [&str; 3] = ["body", "title", "tags"];
+const PUSH_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub fn note_exts() -> Vec<&'static str> {
     NOTE_FILE_EXT.iter().copied().chain(["mdlock"]).collect()
@@ -86,6 +93,19 @@ pub enum CommitResult {
 impl CommitResult {
     pub fn ok(&self) -> bool {
         matches!(self, Self::Committed | Self::NothingToCommit)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SyncResult {
+    Done,
+    Failed(String),
+    NoRemote,
+}
+
+impl SyncResult {
+    pub fn ok(&self) -> bool {
+        *self == Self::Done
     }
 }
 
@@ -156,29 +176,47 @@ type BeforeSnapshot = Box<dyn FnMut() -> Result<(), String> + Send>;
 type WorkTree = Box<dyn Fn() -> Option<PathBuf> + Send>;
 type LinkedFiles = Box<dyn Fn() -> Vec<LinkedFile> + Send>;
 type KeptOutList = Box<dyn Fn() -> Vec<KeptOut> + Send>;
+type DiscardFile = Box<dyn Fn(&Path) -> io::Result<()> + Send>;
+type RemoteEnv = Box<dyn Fn(&str) -> Vec<(String, String)> + Send>;
+type AuthFailed = Box<dyn FnMut(&str) -> Result<bool, String> + Send>;
+type OnPulled = Box<dyn FnMut(&Pulled) -> Result<(), String> + Send>;
 
 pub struct Hooks {
     pub before_snapshot: BeforeSnapshot,
     pub work_tree: WorkTree,
     pub linked_files: LinkedFiles,
     pub kept_out: KeptOutList,
+    pub discard_file: Option<DiscardFile>,
+    pub remote_env: RemoteEnv,
+    pub on_auth_failed: AuthFailed,
+    pub on_pulled: OnPulled,
 }
 
 impl Default for Hooks {
     fn default() -> Self {
-        Self { before_snapshot: Box::new(|| Ok(())), work_tree: Box::new(|| None), linked_files: Box::new(Vec::new), kept_out: Box::new(Vec::new) }
+        Self {
+            before_snapshot: Box::new(|| Ok(())),
+            work_tree: Box::new(|| None),
+            linked_files: Box::new(Vec::new),
+            kept_out: Box::new(Vec::new),
+            discard_file: None,
+            remote_env: Box::new(|_| Vec::new()),
+            on_auth_failed: Box::new(|_| Ok(false)),
+            on_pulled: Box::new(|_| Ok(())),
+        }
     }
 }
 
 pub struct HistoryOptions {
     pub timing: VersionTiming,
     pub git: Git,
+    pub disk: Arc<dyn Disk>,
     pub hooks: Hooks,
 }
 
 impl Default for HistoryOptions {
     fn default() -> Self {
-        Self { timing: DEFAULT_TIMING, git: Git::find(), hooks: Hooks::default() }
+        Self { timing: DEFAULT_TIMING, git: Git::find(), disk: Arc::new(RealDisk), hooks: Hooks::default() }
     }
 }
 
@@ -202,6 +240,7 @@ pub struct History {
     snapshot: PathBuf,
     git_dir: PathBuf,
     git: Git,
+    disk: Arc<dyn Disk>,
     changes: Changes,
     pub state: HistoryState,
     pub hooks: Hooks,
@@ -540,6 +579,7 @@ impl History {
             dir,
             data_dir,
             git: options.git,
+            disk: options.disk,
             changes,
             hooks: options.hooks,
             linked_seen: HashMap::new(),
@@ -816,7 +856,7 @@ impl History {
         r.ok()
     }
 
-    pub fn configure(&mut self, enabled: bool) -> HistoryState {
+    pub fn configure(&mut self, enabled: bool, remote: &str) -> HistoryState {
         {
             let mut p = self.changes.lock();
             p.enabled = enabled;
@@ -832,8 +872,36 @@ impl History {
             return self.status();
         }
         self.ensure_repo();
+        let wanted = remote.trim();
+        if wanted.starts_with('-') {
+            self.state.remote = String::new();
+            self.state.last_error = Some("That does not look like a repository URL.".to_owned());
+            self.sync_remote("");
+        } else {
+            self.sync_remote(wanted);
+        }
         self.refresh_counts();
         self.status()
+    }
+
+    pub fn sync_remote(&mut self, url: &str) {
+        if !self.state.initialized {
+            return;
+        }
+        let current = self.run(&["remote", "get-url", "origin"], None, None);
+        let have = if current.ok() { current.stdout.trim().to_owned() } else { String::new() };
+        if !url.is_empty() && url.trim_start().starts_with('-') {
+            self.state.last_error = Some("That does not look like a repository URL.".to_owned());
+            return;
+        }
+        if url.is_empty() && !have.is_empty() {
+            self.run(&["remote", "remove", "origin"], None, None);
+        } else if !url.is_empty() && have.is_empty() {
+            self.run(&["remote", "add", "--", "origin", url], None, None);
+        } else if !url.is_empty() && have != url {
+            self.run(&["remote", "set-url", "--", "origin", url], None, None);
+        }
+        self.state.remote = url.to_owned();
     }
 
     pub fn ensure_repo(&mut self) -> bool {
@@ -914,7 +982,7 @@ impl History {
             p.due = None;
             waiting
         };
-        waiting.then(|| self.commit(now, None))
+        waiting.then(|| self.commit_with(now, None, false))
     }
 
     fn ready(&mut self) -> Option<CommitResult> {
@@ -991,10 +1059,119 @@ impl History {
     }
 
     pub fn commit(&mut self, now: i64, message: Option<&str>) -> CommitResult {
+        self.commit_with(now, message, true)
+    }
+
+    pub fn commit_with(&mut self, now: i64, message: Option<&str>, pull: bool) -> CommitResult {
         if !self.changes.lock().enabled {
             return CommitResult::Disabled;
         }
-        self.commit_now(now, message)
+        let r = self.commit_now(now, message);
+        if r == CommitResult::Committed && !self.state.remote.is_empty() {
+            if pull {
+                self.push_or_sync(now);
+            } else {
+                self.push_now(now);
+            }
+        }
+        r
+    }
+
+    pub fn push(&mut self, now: i64) -> SyncResult {
+        if !self.changes.lock().enabled || self.state.remote.is_empty() {
+            return SyncResult::NoRemote;
+        }
+        self.push_or_sync(now)
+    }
+
+    pub fn sync(&mut self, now: i64) -> SyncResult {
+        if !self.changes.lock().enabled || self.state.remote.is_empty() {
+            return SyncResult::NoRemote;
+        }
+        self.last_sync_try = now;
+        if let CommitResult::Failed(error) = self.commit_now(now, None) {
+            return SyncResult::Failed(error);
+        }
+        let pulled = self.pull(now);
+        if !pulled.ok() {
+            return pulled;
+        }
+        self.push_now(now)
+    }
+
+    fn remote_env(&self) -> Vec<(String, String)> {
+        (self.hooks.remote_env)(&self.state.remote)
+    }
+
+    fn push_now(&mut self, now: i64) -> SyncResult {
+        let env = self.remote_env();
+        let pairs: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let r = self.git.run(&["push", "-q", "-u", "origin", "HEAD:main"], &self.dir, RunOptions { timeout: Some(PUSH_TIMEOUT), input: None, env: &pairs });
+        if !r.ok() {
+            let error = r.error.unwrap_or_default();
+            self.state.last_error = Some(format!("push failed: {error}"));
+            self.check_auth(&error);
+            return SyncResult::Failed(error);
+        }
+        self.state.last_push_at = Some(now);
+        self.state.last_error = self.linked_notice();
+        SyncResult::Done
+    }
+
+    fn check_auth(&mut self, error: &str) {
+        if !is_auth_failure(error) {
+            return;
+        }
+        let remote = self.state.remote.clone();
+        let _ = (self.hooks.on_auth_failed)(&remote);
+    }
+
+    fn push_or_sync(&mut self, now: i64) -> SyncResult {
+        let pushed = self.push_now(now);
+        match &pushed {
+            SyncResult::Failed(error) if js_regex!(r"\[rejected\]|fetch first|non-fast-forward", "i").is_match(error) => {}
+            _ => return pushed,
+        }
+        let pulled = self.pull(now);
+        if pulled.ok() { self.push_now(now) } else { pulled }
+    }
+
+    fn pull(&mut self, now: i64) -> SyncResult {
+        if let Some(CommitResult::Failed(error)) = self.ready() {
+            return SyncResult::Failed(error);
+        }
+        let Some(tree) = (self.hooks.work_tree)() else { return SyncResult::Done };
+        if self.owned_linked().is_none() {
+            self.state.last_error = Some("sync failed: could not read which files this PC keeps".to_owned());
+            return SyncResult::Failed("could not read the index".to_owned());
+        }
+        let env = self.remote_env();
+        let pairs: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let disk = Arc::clone(&self.disk);
+        let remove = |file: &Path| disk.remove(file);
+        let discard: &dyn Fn(&Path) -> io::Result<()> = match &self.hooks.discard_file {
+            Some(discard) => discard.as_ref(),
+            None => &remove,
+        };
+        let ctx = pull::PullContext { git: &self.git, dir: &self.dir, git_dir: &self.git_dir, tree: &tree, now, disk: self.disk.as_ref(), discard, env: &pairs };
+        let result = pull::pull_into(&ctx);
+        match result {
+            Ok(pulled) => {
+                if !pulled.changed.is_empty() || !pulled.copies.is_empty() || pulled.merged {
+                    self.refresh_counts();
+                    let _ = (self.hooks.on_pulled)(&pulled);
+                }
+                SyncResult::Done
+            }
+            Err(failure) => {
+                self.state.last_error = Some(format!("sync failed: {}", failure.error));
+                if !failure.written.is_empty() {
+                    let _ = (self.hooks.on_pulled)(&Pulled { changed: failure.written.clone(), copies: Vec::new(), merged: false });
+                }
+                self.check_auth(&failure.error);
+                SyncResult::Failed(failure.error)
+            }
+        }
     }
 
     pub fn sync_due(&self, now: i64, min_gap_ms: i64) -> bool {
