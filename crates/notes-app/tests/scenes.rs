@@ -100,6 +100,9 @@ mod scenes {
         Shot { name: "embed-pictures", library: Library::Vault, size: FULL, scene: embed_pictures, pointer: None, switch_view: false },
         Shot { name: "embed-pictures-end", library: Library::Vault, size: FULL, scene: embed_pictures_end, pointer: None, switch_view: false },
         Shot { name: "wikilink-selected", library: Library::Vault, size: FULL, scene: wikilink_selected, pointer: None, switch_view: false },
+        Shot { name: "slash", library: Library::Writable, size: FULL, scene: slash_menu, pointer: None, switch_view: false },
+        Shot { name: "slash-query", library: Library::Writable, size: FULL, scene: slash_query, pointer: None, switch_view: false },
+        Shot { name: "wikilink", library: Library::Writable, size: FULL, scene: wikilink_picker, pointer: None, switch_view: false },
     ];
 
     const MISSPELLED: [&str; 4] = ["teh", "seperate", "wrod", "lsit"];
@@ -276,6 +279,30 @@ mod scenes {
 
     fn wikilink_selected(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         caret_in(view, "n-garden-home", |text| text.find("Garden ideas]]").map_or(0, |at| at + "Garden".len()), window, cx);
+    }
+
+    fn type_at_end_of_ideas(view: &mut NotesWindow, typed: &str, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.sidebar().update(cx, |sidebar, cx| sidebar.choose_folder("f-home", cx));
+        view.open_note("n-ideas", false, window, cx);
+        let Some(live) = view.note_view().read(cx).live_note().cloned() else { return };
+        live.update(cx, |live, cx| {
+            let end = live.text().len();
+            live.set_selection(end..end, cx);
+            live.focus(window, cx);
+            live.type_text(typed, cx);
+        });
+    }
+
+    fn slash_menu(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        type_at_end_of_ideas(view, "\n\n/", window, cx);
+    }
+
+    fn slash_query(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        type_at_end_of_ideas(view, "\n\n/che", window, cx);
+    }
+
+    fn wikilink_picker(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        type_at_end_of_ideas(view, " [[gro", window, cx);
     }
 
     fn caret_in_bold(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {

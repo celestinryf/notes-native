@@ -20,6 +20,7 @@ const NARROW_NO_BREAK_SPACE: char = '\u{202F}';
 pub enum DateStyle {
     MonthDay,
     FullDate,
+    LongDate,
     WeekdayMonthDay,
     Clock,
 }
@@ -28,6 +29,7 @@ pub struct Dates {
     zone: TimeZone,
     month_day: DateTimeFormatter<MD>,
     full_date: DateTimeFormatter<YMD>,
+    long_date: DateTimeFormatter<YMD>,
     weekday_month_day: DateTimeFormatter<MDE>,
     clock: NoCalendarFormatter<T>,
     gregorian_years: bool,
@@ -95,11 +97,13 @@ impl Dates {
     pub fn new(locale: &Locale, zone: TimeZone) -> Self {
         let locale = &supported(locale);
         let full_date = formatter(locale, |l| DateTimeFormatter::try_new(l.into(), YMD::medium().with_year_style(YearStyle::Full)));
+        let long_date = formatter(locale, |l| DateTimeFormatter::try_new(l.into(), YMD::long().with_year_style(YearStyle::Full)));
         let gregorian_years = matches!(full_date.calendar().kind(), AnyCalendarKind::Gregorian | AnyCalendarKind::Iso);
         Self {
             zone,
             month_day: formatter(locale, |l| DateTimeFormatter::try_new(l.into(), MD::medium())),
             full_date,
+            long_date,
             weekday_month_day: formatter(locale, |l| DateTimeFormatter::try_new(l.into(), MDE::medium())),
             clock: formatter(locale, |l| NoCalendarFormatter::try_new(l.into(), T::hm().with_alignment(Alignment::Column))),
             gregorian_years,
@@ -123,6 +127,8 @@ impl Dates {
             DateStyle::MonthDay => self.month_day.format(&dt).to_string(),
             DateStyle::FullDate if self.gregorian_years => WithoutEra::of(&self.full_date.format(&dt)),
             DateStyle::FullDate => self.full_date.format(&dt).to_string(),
+            DateStyle::LongDate if self.gregorian_years => WithoutEra::of(&self.long_date.format(&dt)),
+            DateStyle::LongDate => self.long_date.format(&dt).to_string(),
             DateStyle::WeekdayMonthDay => self.weekday_month_day.format(&dt).to_string(),
             DateStyle::Clock => self.clock.format(&dt.time).to_string(),
         };

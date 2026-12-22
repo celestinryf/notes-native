@@ -7,6 +7,7 @@ pub mod front_matter;
 pub mod git;
 pub mod github;
 pub mod history;
+pub mod inline_menu;
 pub mod journal;
 pub mod js;
 pub mod links;

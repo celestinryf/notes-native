@@ -200,6 +200,12 @@ impl NotesWindow {
         let requests = cx.subscribe_in(&note_view, window, |this: &mut Self, _, request: &LiveRequest, window, cx| match request {
             LiveRequest::Follow(target) => this.follow_link(target.clone(), window, cx),
             LiveRequest::Notice(message) => this.show_toast(*message, None, cx),
+            LiveRequest::Toast(message) => this.show_toast(message.clone(), None, cx),
+            LiveRequest::Created(message) => {
+                this.note_list.update(cx, |list, cx| list.refresh(cx));
+                this.note_view.update(cx, |view, cx| view.refresh_links(cx));
+                this.show_toast(message.clone(), None, cx);
+            }
         });
         let chosen = cx.subscribe_in(&palette, window, |this: &mut Self, _, event: &PaletteEvent, window, cx| this.palette_chose(event, window, cx));
         let trigger = cx.subscribe_in(&sidebar, window, |this: &mut Self, _, _: &OpenPalette, window, cx| this.open_palette(window, cx));
