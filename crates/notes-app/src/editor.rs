@@ -1,15 +1,17 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::base::input::{
-    Editor, EditorLineNumberRenderer, EditorState, InputEditorStyle, InputEvent, TextDecoration, TextDecorationCollection, Textarea, TextareaState, WrappingIndent,
+    DiagnosticColors, Editor, EditorLineNumberRenderer, EditorState, InputEditorStyle, InputEvent, SpellChecker, TextDecoration, TextDecorationCollection, Textarea, TextareaState,
+    WrappingIndent,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, Edges, Entity, EventEmitter, FontFeatures, FontStyle, FontWeight, Global, HighlightStyle, KeyBinding, Pixels, Render, Role, ShapedLine, SharedString,
-    Subscription, Task, TextRun, TextStyle, Window, actions, div, px, relative, svg,
+    Subscription, Task, TextRun, TextStyle, UnderlineStyle, Window, actions, div, px, relative, svg,
 };
 use icu_decimal::DecimalFormatter;
 use icu_decimal::input::Decimal;
@@ -27,6 +29,7 @@ use crate::highlight::{Syntax, grammar_for, highlighter_factory};
 use crate::library::{OpenLibrary, SharedLibrary};
 use crate::note_list::SCROLL_GUTTER;
 use crate::note_rows::away_mark;
+use crate::spelling::{CHECK_BUDGET, Prose, Spelling, words_for};
 use crate::theme::{CONTROL_H, Color, FONT_DISPLAY, FONT_MONO, FONT_SANS, Mode, S1, S2, S3, S4, S5, S7, T_LG, T_SM, T_XL, T_XS, Theme};
 
 pub const EDITOR_FONT: Pixels = px(16.0);
@@ -126,6 +129,21 @@ pub fn uses_source(note: &Note) -> bool {
 
 pub fn wraps_selection(note: &Note) -> bool {
     !is_plain_text_file(file_ref(note))
+}
+
+pub fn is_text_note(note: &Note) -> bool {
+    let file = file_ref(note);
+    is_plain_text_file(file) && !is_table_file(file) && !is_code_file(note)
+}
+
+pub fn prose_of(note: &Note) -> Option<Prose> {
+    if is_markdown_note(note) {
+        Some(Prose::Markdown)
+    } else if is_text_note(note) {
+        Some(Prose::Text)
+    } else {
+        None
+    }
 }
 
 pub fn is_code_file(note: &Note) -> bool {
@@ -312,6 +330,10 @@ pub fn caret_color(t: &Theme) -> Color {
     }
 }
 
+pub fn misspelled_style(t: &Theme) -> HighlightStyle {
+    HighlightStyle { underline: Some(UnderlineStyle { color: Some(t.danger.into()), thickness: px(1.0), wavy: true }), ..HighlightStyle::default() }
+}
+
 pub fn front_matter_style(t: &Theme) -> HighlightStyle {
     HighlightStyle { color: Some(t.fg_3.into()), font_weight: Some(FontWeight::NORMAL), font_style: Some(FontStyle::Normal), ..HighlightStyle::default() }
 }
@@ -339,6 +361,13 @@ pub struct NoteView {
     save_timer: Option<Task<()>>,
     retry_timer: Option<Task<()>>,
     width: Pixels,
+    markdown_spelling: Option<Rc<Spelling>>,
+    text_spelling: Option<Rc<Spelling>>,
+    spelling: Option<Prose>,
+    marks: TextDecorationCollection,
+    found: Vec<Range<usize>>,
+    marked: Vec<Range<usize>>,
+    learned: usize,
     _edits: Subscription,
     _source: Subscription,
 }
@@ -368,9 +397,26 @@ impl NoteView {
         let edits = cx.subscribe(&source, |this: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.edited(cx);
+                this.refresh_spelling(cx);
             }
         });
-        let observed = cx.observe(&source, |_, _, cx| cx.notify());
+        let observed = cx.observe(&source, |this: &mut Self, _, cx| {
+            this.show_spelling(cx);
+            cx.notify();
+        });
+        let marks = source.update(cx, |state, cx| state.create_decorations_collection(Vec::new(), cx));
+        let words = words_for(cx);
+        let markdown_spelling = words.clone().map(|words| Spelling::new(words, Prose::Markdown, CHECK_BUDGET));
+        let text_spelling = words.map(|words| Spelling::new(words, Prose::Text, CHECK_BUDGET));
+        if let Some(spelling) = &markdown_spelling {
+            let me = cx.weak_entity();
+            spelling.on_recheck(move |_, cx| {
+                let _ = me.update(cx, |view, cx| view.refresh_spelling(cx));
+            });
+        }
+        if let Some(spelling) = &text_spelling {
+            spelling.attach(body.downgrade());
+        }
         let view = Self {
             library,
             theme,
@@ -390,6 +436,13 @@ impl NoteView {
             save_timer: None,
             retry_timer: None,
             width: window.viewport_size().width,
+            markdown_spelling,
+            text_spelling,
+            spelling: None,
+            marks,
+            found: Vec::new(),
+            marked: Vec::new(),
+            learned: 0,
             _edits: edits,
             _source: observed,
         };
@@ -406,6 +459,7 @@ impl NoteView {
             border: t.line.into(),
             selection: selection_color(t).into(),
             caret: t.fg.into(),
+            diagnostics: DiagnosticColors { error: t.danger.into(), ..DiagnosticColors::default() },
             ..InputEditorStyle::default()
         };
         self.body.update(cx, |body, _| body.set_editor_style(style.clone()));
@@ -425,6 +479,8 @@ impl NoteView {
             self.theme = theme;
             self.style_editors(cx);
             self.mark_front_matter(cx);
+            self.marked.clear();
+            self.show_spelling(cx);
             cx.notify();
         }
     }
@@ -451,6 +507,10 @@ impl NoteView {
 
     pub fn is_editable(&self) -> bool {
         self.editable
+    }
+
+    pub fn spelling(&self) -> Option<Prose> {
+        self.spelling
     }
 
     pub fn save_state(&self) -> SaveState {
@@ -519,7 +579,9 @@ impl NoteView {
                 source.set_value(String::new(), window, cx);
             });
         }
+        self.spell_check(note.as_deref(), cx);
         self.note = note;
+        self.refresh_spelling(cx);
         if pending.is_some() && self.editable {
             self.recount(&text);
             self.dirty = true;
@@ -527,6 +589,57 @@ impl NoteView {
         }
         self.mark_front_matter(cx);
         cx.notify();
+    }
+
+    fn spell_check(&mut self, note: Option<&Note>, cx: &mut Context<Self>) {
+        let prose = note.filter(|n| self.can_edit(n)).and_then(prose_of);
+        let markdown = self.markdown_spelling.clone().filter(|_| prose == Some(Prose::Markdown));
+        let text = self.text_spelling.clone().filter(|_| prose == Some(Prose::Text));
+        self.spelling = if markdown.is_some() || text.is_some() { prose } else { None };
+        for (spelling, on) in [(&self.markdown_spelling, markdown.is_some()), (&self.text_spelling, text.is_some())] {
+            if let Some(spelling) = spelling {
+                spelling.set_active(on);
+            }
+        }
+        self.source.update(cx, |source, cx| source.set_spell_checker(markdown.map(|s| -> Rc<dyn SpellChecker> { s }), cx));
+        self.body.update(cx, |body, cx| body.set_spell_checker(text.map(|s| -> Rc<dyn SpellChecker> { s }), cx));
+    }
+
+    fn refresh_spelling(&mut self, cx: &mut Context<Self>) {
+        self.found = match self.markdown_spelling.as_ref().filter(|_| self.spelling == Some(Prose::Markdown)) {
+            Some(spelling) => {
+                let text = self.source.read(cx).value();
+                let (found, complete) = spelling.find(&text);
+                if !complete {
+                    spelling.schedule(cx);
+                }
+                self.learned = spelling.learned();
+                found
+            }
+            None => Vec::new(),
+        };
+        self.show_spelling(cx);
+    }
+
+    fn show_spelling(&mut self, cx: &mut Context<Self>) {
+        let learned = self.markdown_spelling.as_ref().map_or(0, |spelling| spelling.learned());
+        if learned != self.learned && self.spelling == Some(Prose::Markdown) {
+            self.refresh_spelling(cx);
+            return;
+        }
+        let source = self.source.read(cx);
+        let cursor = source.cursor();
+        let typing = source.selected_range().is_empty();
+        let shown: Vec<Range<usize>> = self.found.iter().filter(|r| !(typing && r.end == cursor)).cloned().collect();
+        if shown != self.marked {
+            let style = misspelled_style(self.theme);
+            self.marks.set(shown.iter().map(|r| TextDecoration::new(r.clone(), style)).collect(), cx);
+            self.marked = shown;
+        }
+    }
+
+    pub fn misspelled_ranges(&self, cx: &App) -> Vec<Range<usize>> {
+        self.marks.get_ranges(cx)
     }
 
     fn mark_front_matter(&mut self, cx: &mut Context<Self>) {

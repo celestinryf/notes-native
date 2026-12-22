@@ -15,21 +15,25 @@ mod long_folder;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod scenes {
+    use std::ops::Range;
     use std::path::{Path, PathBuf};
+    use std::rc::Rc;
     use std::sync::Arc;
 
     use gpui_kit::{
         Bounds, Context, Focusable as _, HeadlessAppContext, Modifiers, MouseMoveEvent, PlatformInput, Window, WindowAppearance, WindowBounds, WindowOptions, point, px, size,
     };
     use notes_app::assets::{Assets, load_fonts};
-    use notes_app::library::{sample_library, write_sample_library};
+    use notes_app::library::{OpenLibrary, open, sample_library, write_sample_library};
     use notes_app::note_list::ListMode;
     use notes_app::panes::Peek;
     use notes_app::sidebar::View;
+    use notes_app::spelling::{WordSource, Words};
     use notes_app::window::{self, NotesWindow};
 
     use super::libraries::{open_at, write};
     use super::long_folder::with_long_folder;
+    use notes_core::store::Store;
     use serde_json::{Value, json};
 
     const SCENE_NOW: i64 = 1_797_724_800_000;
@@ -47,6 +51,7 @@ mod scenes {
         Empty,
         LongFolder,
         Source,
+        Spelling,
     }
 
     struct Shot {
@@ -73,7 +78,54 @@ mod scenes {
         Shot { name: "narrow", library: Library::Sample, size: NARROW, scene: main, pointer: None },
         Shot { name: "source", library: Library::Source, size: FULL, scene: source, pointer: None },
         Shot { name: "code-js", library: Library::Source, size: FULL, scene: code_js, pointer: None },
+        Shot { name: "spelling", library: Library::Spelling, size: FULL, scene: spelling, pointer: None },
     ];
+
+    const MISSPELLED: [&str; 4] = ["teh", "seperate", "wrod", "lsit"];
+    const TRIP_NOTES: &str = "# Trip notes\n\nPack the tent, the stove and teh maps in seperate bags.\nThe code word `wrod` and the [[Gear lsit]] note are left alone, and so is https://exmaple.com/lsit.\n";
+
+    struct SceneWords;
+
+    impl Words for SceneWords {
+        fn check(&self, line: &str) -> Vec<Range<usize>> {
+            let mut found = Vec::new();
+            let mut start = None;
+            for (at, c) in line.char_indices().chain(std::iter::once((line.len(), ' '))) {
+                match (c.is_alphanumeric(), start) {
+                    (true, None) => start = Some(at),
+                    (false, Some(from)) => {
+                        if MISSPELLED.contains(&&line[from..at]) {
+                            found.push(from..at);
+                        }
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+            found
+        }
+
+        fn guesses(&self, _: &str) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn learn(&self, _: &str) {}
+    }
+
+    fn with_trip_notes(now: i64) -> Value {
+        let mut library = sample_library(now);
+        if let Some(notes) = library["notes"].as_array_mut() {
+            notes.push(json!({ "id": "n-trip", "title": "Trip notes", "body": TRIP_NOTES, "tags": [], "folderId": null, "pinned": true, "createdAt": now, "updatedAt": now }));
+        }
+        library
+    }
+
+    fn writable_at(dir: &Path, now: i64) -> OpenLibrary {
+        let mut opened = open(dir, false);
+        let store = std::mem::replace(&mut opened.store, Store::new(dir));
+        opened.store = store.with_clock(Arc::new(move || now));
+        opened
+    }
 
     const PLAN_FRONT: &str = "---\ntags:\n  - work\n  - planning\n---\n";
     const TRAIL_JS: &str = "// Elevation gain over the first loop, in metres.\nconst loop = { name: 'North loop', gain: 640, open: true };\n\nexport function describe(trail) {\n  return trail.name + ': ' + trail.gain + ' m' + (trail.open ? '' : ' (closed)');\n}\n";
@@ -105,6 +157,12 @@ mod scenes {
 
     fn source(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         open_q4_planning(view, window, cx);
+        let source = view.note_view().read(cx).source().clone();
+        source.update(cx, |source, cx| source.focus_handle(cx).focus(window, cx));
+    }
+
+    fn spelling(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-trip", false, window, cx);
         let source = view.note_view().read(cx).source().clone();
         source.update(cx, |source, cx| source.focus_handle(cx).focus(window, cx));
     }
@@ -170,6 +228,7 @@ mod scenes {
         cx.update(|cx| {
             gpui_kit::init(cx);
             load_fonts(cx).expect("the bundled fonts load");
+            cx.set_global(WordSource(Rc::new(|| Some(Rc::new(SceneWords) as Rc<dyn Words>))));
         });
         let opening = cx.update(|cx| {
             let options = WindowOptions {
@@ -178,7 +237,8 @@ mod scenes {
                 show: false,
                 ..window::window_options(cx)
             };
-            window::open(open_at(library, SCENE_NOW), options, cx)
+            let opened = if matches!(shot.library, Library::Spelling) { writable_at(library, SCENE_NOW) } else { open_at(library, SCENE_NOW) };
+            window::open(opened, options, cx)
         });
         cx.run_until_parked();
         let (handle, view) = cx.foreground_executor().block_test(opening).expect("the window opens");
@@ -211,12 +271,15 @@ mod scenes {
         write(long.path(), &with_long_folder(SCENE_NOW));
         let files = tempfile::tempdir().expect("a scratch folder");
         write(files.path(), &with_source_files(files.path(), SCENE_NOW));
+        let trip = tempfile::tempdir().expect("a scratch folder");
+        write(trip.path(), &with_trip_notes(SCENE_NOW));
         for shot in SCENES {
             let library = match shot.library {
                 Library::Sample => sample.path(),
                 Library::Empty => empty.path(),
                 Library::LongFolder => long.path(),
                 Library::Source => files.path(),
+                Library::Spelling => trip.path(),
             };
             for (theme, appearance) in THEMES {
                 render(shot, theme, appearance, library, &out);
