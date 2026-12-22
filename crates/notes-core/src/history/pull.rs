@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -189,12 +189,16 @@ fn resolve_conflicts(ctx: &PullContext<'_>, merged_tree: &str, entries: &[StageE
             copies.push(copy);
         }
     }
+    edited_tree(ctx, merged_tree, &lines).map(|tree| (tree, copies))
+}
+
+fn edited_tree(ctx: &PullContext<'_>, tree: &str, lines: &[String]) -> Option<String> {
     let index = ctx.git_dir.join("notes-sync-index");
     let index_text = index.to_string_lossy().into_owned();
     let env = [("GIT_INDEX_FILE", index_text.as_str())];
     let input: String = lines.iter().map(|l| format!("{l}\0")).collect();
-    let tree = (|| {
-        if !ctx.run(&["read-tree", merged_tree], Some(LIST_TIMEOUT), None, &env).ok() {
+    let edited = (|| {
+        if !ctx.run(&["read-tree", tree], Some(LIST_TIMEOUT), None, &env).ok() {
             return None;
         }
         if !ctx.run(&["update-index", "-z", "--index-info"], Some(LIST_TIMEOUT), Some(&input), &env).ok() {
@@ -204,7 +208,48 @@ fn resolve_conflicts(ctx: &PullContext<'_>, merged_tree: &str, entries: &[StageE
         written.ok().then(|| written.stdout.trim().to_owned())
     })();
     let _ = std::fs::remove_file(&index);
-    tree.map(|tree| (tree, copies))
+    edited
+}
+
+fn files_of(ctx: &PullContext<'_>, tree: &str) -> Option<Vec<TreeChange>> {
+    let r = ctx.run(&["ls-tree", "-r", "-z", tree], Some(LONG_TIMEOUT), None, &[]);
+    r.ok().then(|| parse_ls_tree(&r.stdout))
+}
+
+fn settle_spellings(ctx: &PullContext<'_>, merged_tree: &str, ours: &str, theirs: &str, stamp: &str) -> Option<(String, Vec<String>)> {
+    let mut files = files_of(ctx, merged_tree)?;
+    files.retain(|f| is_tracked(&f.path));
+    let mut taken: HashSet<String> = files.iter().map(|f| f.path.to_lowercase()).collect();
+    if taken.len() == files.len() {
+        return Some((merged_tree.to_owned(), Vec::new()));
+    }
+    let names = |tree: &str| files_of(ctx, tree).map(|files| files.into_iter().map(|f| f.path).collect::<HashSet<String>>());
+    let (in_ours, in_theirs) = (names(ours)?, names(theirs)?);
+    let mut kept: HashMap<String, &TreeChange> = HashMap::new();
+    let rank = |f: &TreeChange| (!in_ours.contains(&f.path), in_theirs.contains(&f.path));
+    for file in &files {
+        let keep = kept.entry(file.path.to_lowercase()).or_insert(file);
+        if rank(file) < rank(keep) {
+            *keep = file;
+        }
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut copies: Vec<String> = Vec::new();
+    for file in &files {
+        let keep = kept[&file.path.to_lowercase()];
+        let side_by_side = [&in_ours, &in_theirs].iter().any(|side| side.contains(&keep.path) && side.contains(&file.path));
+        if keep.path == file.path || side_by_side || !ctx.disk.same_entry(&ctx.abs(&keep.path), &ctx.abs(&file.path)) {
+            continue;
+        }
+        lines.push(format!("0 {}\t{}", "0".repeat(40), file.path));
+        if let (Some(oid), true) = (&file.new_oid, file.new_oid != keep.new_oid) {
+            let copy = conflict_name(&keep.path, stamp, &mut |c| taken.contains(&c.to_lowercase()) || ctx.disk.may_exist(&ctx.abs(c)));
+            taken.insert(copy.to_lowercase());
+            lines.push(format!("{} {oid} 0\t{copy}", file.mode));
+            copies.push(copy);
+        }
+    }
+    if lines.is_empty() { Some((merged_tree.to_owned(), copies)) } else { edited_tree(ctx, merged_tree, &lines).map(|tree| (tree, copies)) }
 }
 
 #[derive(Clone, Debug)]
@@ -286,29 +331,35 @@ fn rename_by_case(disk: &dyn Disk, from: &Path, to: &Path, data: &[u8]) -> std::
     Ok(true)
 }
 
-fn folder_respellings(groups: &[(String, Vec<&TreeChange>)]) -> HashSet<(String, String)> {
-    let folder = |c: &TreeChange| c.path.rsplit_once('/').map(|(dir, _)| dir.to_owned());
-    groups
-        .iter()
-        .filter_map(|(_, group)| {
-            let gone = group.iter().find(|c| c.new_oid.is_none())?;
-            let arriving = group.iter().find(|c| c.new_oid.is_some())?;
-            Some((folder(gone)?, folder(arriving)?))
-        })
-        .filter(|(old, new)| old != new)
-        .collect()
-}
-
-fn respell_folder(disk: &dyn Disk, tree: &Path, old: &str, new: &str) -> std::io::Result<()> {
-    let mut parent = tree.to_path_buf();
-    for (old, new) in old.split('/').zip(new.split('/')) {
-        let (from, to) = (parent.join(old), parent.join(new));
-        if old != new && disk.same_entry(&from, &to) {
-            disk.rename(&from, &to)?;
+fn respell_folders(ctx: &PullContext<'_>, changes: &[&TreeChange]) -> std::io::Result<()> {
+    let folders: BTreeSet<&str> = changes.iter().filter(|c| c.new_oid.is_some()).filter_map(|c| c.path.rsplit_once('/')).map(|(folder, _)| folder).collect();
+    let mut settled: HashSet<PathBuf> = HashSet::new();
+    for folder in folders {
+        let mut parent = ctx.tree.to_path_buf();
+        for name in folder.split('/') {
+            let wanted = parent.join(name);
+            if settled.insert(wanted.clone()) {
+                respell_folder(ctx.disk, &parent, name)?;
+            }
+            parent = wanted;
         }
-        parent = to;
     }
     Ok(())
+}
+
+fn respell_folder(disk: &dyn Disk, parent: &Path, name: &str) -> std::io::Result<()> {
+    let wanted = parent.join(name);
+    if !disk.is_dir(&wanted) {
+        return Ok(());
+    }
+    let entries = disk.entries(parent)?;
+    if entries.iter().any(|e| e.name == name) {
+        return Ok(());
+    }
+    match entries.iter().map(|e| parent.join(&e.name)).find(|on_disk| disk.same_entry(on_disk, &wanted)) {
+        Some(on_disk) => disk.rename(&on_disk, &wanted),
+        None => Ok(()),
+    }
 }
 
 fn write_copy(ctx: &PullContext<'_>, file: &Path, data: &[u8], stamp: &str) -> std::io::Result<String> {
@@ -355,9 +406,7 @@ fn apply_changes(ctx: &PullContext<'_>, changes: &[TreeChange], stamp: &str) -> 
         }
     }
     let mut applied = Applied { changed: Vec::new(), copies: Vec::new() };
-    for (old, new) in folder_respellings(&groups) {
-        respell_folder(ctx.disk, ctx.tree, &old, &new).map_err(|e| applied.failure(io_text(&e)))?;
-    }
+    respell_folders(ctx, &relevant).map_err(|e| applied.failure(io_text(&e)))?;
     for (_, group) in &groups {
         let gone = group.iter().find(|c| c.new_oid.is_none());
         let arriving = group.iter().find(|c| c.new_oid.is_some());
@@ -461,7 +510,12 @@ pub fn pull_into(ctx: &PullContext<'_>) -> Result<Pulled, PullFailure> {
             return Err(PullFailure::plain(format!("merge failed: {}", or_text(m.error, "no tree"))));
         }
         let resolved = if entries.is_empty() { Some((tree, Vec::new())) } else { resolve_conflicts(ctx, &tree, &entries, &stamp) };
-        let Some((tree, copies)) = resolved else { return Err(PullFailure::plain("could not settle the conflicts")) };
+        let settled = resolved.and_then(|(tree, mut copies)| {
+            let (tree, more) = settle_spellings(ctx, &tree, ours, &theirs, &stamp)?;
+            copies.extend(more);
+            Some((tree, copies))
+        });
+        let Some((tree, copies)) = settled else { return Err(PullFailure::plain("could not settle the conflicts")) };
         let message = format!("sync {stamp}");
         let mut args: Vec<&str> = AUTHOR.to_vec();
         args.extend(["commit-tree", &tree, "-p", ours, "-p", &theirs, "-m", &message]);

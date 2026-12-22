@@ -637,10 +637,10 @@ impl History {
         self.in_tree(tree, &["rm", "--cached", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"], Some(LONG_TIMEOUT), Some(&input.join("\0")))
     }
 
-    fn unstage_old_spellings(&self, tree: &Path) -> GitRun {
+    fn unstage_respelled(&self, tree: &Path) -> GitRun {
         let exclude_linked = format!(":(exclude){LINKED_DIR}");
         let list = |args: &[&str]| self.in_tree(tree, &[args, &["-z", "--", ".", &exclude_linked]].concat(), Some(LONG_TIMEOUT), None);
-        let untracked = list(&["-c", "core.ignorecase=false", "ls-files", "--others", "--exclude-standard"]);
+        let untracked = list(&["-c", "core.ignorecase=false", "ls-files", "--others"]);
         if !untracked.ok() {
             return untracked;
         }
@@ -652,9 +652,9 @@ impl History {
         if !tracked.ok() {
             return tracked;
         }
-        let same_file = |old: &str| on_disk.get(&old.to_lowercase()).is_some_and(|new| self.disk.same_entry(&tree.join(old), &tree.join(new)));
-        let old_spellings: String = tracked.stdout.split('\0').filter(|rel| same_file(rel)).map(|rel| format!("{rel}\0")).collect();
-        if old_spellings.is_empty() { tracked } else { self.in_tree(tree, &["update-index", "--force-remove", "-z", "--stdin"], Some(LONG_TIMEOUT), Some(&old_spellings)) }
+        let is_respelled = |rel: &str| on_disk.get(&rel.to_lowercase()).is_some_and(|now| self.disk.same_entry(&tree.join(rel), &tree.join(now)));
+        let respelled: String = tracked.stdout.split('\0').filter(|rel| is_respelled(rel)).map(|rel| format!("{rel}\0")).collect();
+        if respelled.is_empty() { tracked } else { self.in_tree(tree, &["update-index", "--force-remove", "-z", "--stdin"], Some(LONG_TIMEOUT), Some(&respelled)) }
     }
 
     fn add_tree(&self, tree: &Path) -> GitRun {
@@ -708,7 +708,7 @@ impl History {
         if !cleared.ok() {
             return Ok(Some(cleared));
         }
-        let respelled = self.unstage_old_spellings(&tree);
+        let respelled = self.unstage_respelled(&tree);
         if !respelled.ok() {
             return Ok(Some(respelled));
         }

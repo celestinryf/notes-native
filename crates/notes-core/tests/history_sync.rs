@@ -16,6 +16,7 @@ use notes_core::history::{
 };
 use notes_core::version_timing::uniform_timing;
 use proptest::prelude::*;
+use proptest::test_runner::RngSeed;
 
 const T0: i64 = 1_700_000_000_000;
 
@@ -298,6 +299,169 @@ fn a_case_only_folder_rename_reaches_the_other_computer_and_is_not_undone_by_lat
     for c in [&a, &b] {
         assert_eq!(c.files(), ["Outer/Inner/One.md", "Outer/Inner/Two.md"]);
         assert_eq!(c.text("Outer/Inner/One.md"), "one\n");
+    }
+}
+
+#[test]
+fn a_folder_renamed_together_with_its_only_note_keeps_its_new_name() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    a.put("folder/Old.md", "text\n");
+    a.sync(T0);
+    b.sync(T0);
+    fs::rename(a.at("folder"), a.at("Folder")).expect("rename");
+    fs::rename(a.at("Folder/Old.md"), a.at("Folder/New.md")).expect("rename");
+    for at in [T0 + 1000, T0 + 2000] {
+        assert_eq!(a.sync(at), SyncResult::Done);
+        assert_eq!(b.sync(at + 1), SyncResult::Done);
+    }
+    for c in [&a, &b] {
+        assert_eq!(c.files(), ["Folder/New.md"]);
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_note_renamed_two_ways_or_renamed_and_edited_ends_as_one_name_without_losing_text() {
+    for edited in [false, true] {
+        let remote = bare();
+        let mut a = Computer::new(remote.path());
+        let mut b = Computer::new(remote.path());
+        a.put("note.md", "start\n");
+        a.sync(T0);
+        b.sync(T0);
+        fs::rename(a.at("note.md"), a.at("Note.md")).expect("rename");
+        if edited {
+            a.put("Note.md", "a new text from A\n");
+            b.put("note.md", "start\nand B\n");
+        } else {
+            fs::rename(b.at("note.md"), b.at("NOTE.md")).expect("rename");
+        }
+        for round in 1..=3 {
+            assert_eq!(a.sync(T0 + 1000 * round), SyncResult::Done);
+            assert_eq!(b.sync(T0 + 1000 * round + 1), SyncResult::Done);
+        }
+        let settled = git(remote.path(), &["rev-parse", "main"]);
+        a.sync(T0 + 9000);
+        b.sync(T0 + 9001);
+        assert_eq!(git(remote.path(), &["rev-parse", "main"]), settled, "the syncs settle");
+        assert_eq!(a.files(), b.files());
+        let texts: Vec<String> = a.files().iter().map(|f| a.text(f)).collect();
+        if edited {
+            assert_eq!(texts.len(), 2, "{:?}", a.files());
+            assert!(texts.contains(&"a new text from A\n".to_owned()) && texts.contains(&"start\nand B\n".to_owned()), "{texts:?}");
+        } else {
+            assert_eq!(texts, ["start\n"]);
+        }
+    }
+}
+
+#[test]
+fn a_folder_renamed_on_one_computer_and_its_note_on_the_other_end_as_one_name() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    a.put("folder/one.md", "one\n");
+    a.sync(T0);
+    b.sync(T0);
+    fs::rename(a.at("folder"), a.at("FOLDER")).expect("rename");
+    fs::rename(b.at("folder/one.md"), b.at("folder/ONE.md")).expect("rename");
+    for round in 1..=3 {
+        assert_eq!(a.sync(T0 + 1000 * round), SyncResult::Done);
+        assert_eq!(b.sync(T0 + 1000 * round + 1), SyncResult::Done);
+    }
+    assert_eq!(a.files(), b.files());
+    let names = git(remote.path(), &["ls-tree", "-r", "--name-only", "main"]);
+    assert_eq!(names.lines().collect::<Vec<_>>(), a.files());
+}
+
+#[derive(Clone, Debug)]
+enum Step {
+    Edit { on_a: bool, note: usize },
+    Respell { on_a: bool, note: usize, name: usize },
+    RespellFolder { on_a: bool, name: usize },
+    Sync { on_a: bool },
+}
+
+fn steps() -> impl Strategy<Value = Vec<Step>> {
+    let step = prop_oneof![
+        (any::<bool>(), 0..8_usize).prop_map(|(on_a, note)| Step::Edit { on_a, note }),
+        (any::<bool>(), 0..8_usize, 0..3_usize).prop_map(|(on_a, note, name)| Step::Respell { on_a, note, name }),
+        (any::<bool>(), 0..3_usize).prop_map(|(on_a, name)| Step::RespellFolder { on_a, name }),
+        any::<bool>().prop_map(|on_a| Step::Sync { on_a }),
+    ];
+    prop::collection::vec(step, 4..14)
+}
+
+fn respelled(name: &str, how: usize) -> String {
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    let stem = match how {
+        0 => stem.to_lowercase(),
+        1 => stem.to_uppercase(),
+        _ => stem.chars().take(1).flat_map(char::to_uppercase).chain(stem.chars().skip(1).flat_map(char::to_lowercase)).collect(),
+    };
+    if ext.is_empty() { stem } else { format!("{stem}.{ext}") }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 4, max_shrink_iters: 40, rng_seed: RngSeed::Fixed(20_261_222), failure_persistence: None, ..ProptestConfig::default() })]
+    #[test]
+    fn capital_renames_edits_and_syncs_in_any_order_never_lose_a_text(steps in steps()) {
+        let remote = bare();
+        let mut a = Computer::new(remote.path());
+        let mut b = Computer::new(remote.path());
+        a.put("folder/one.md", "one\n");
+        a.put("two.md", "two\n");
+        a.sync(T0);
+        b.sync(T0);
+        let mut live: Vec<String> = vec!["one\n".to_owned(), "two\n".to_owned()];
+        let mut now = T0;
+        for (i, step) in steps.iter().enumerate() {
+            now += 60_000;
+            let (Step::Edit { on_a, .. } | Step::Respell { on_a, .. } | Step::RespellFolder { on_a, .. } | Step::Sync { on_a }) = step;
+            let c = if *on_a { &mut a } else { &mut b };
+            let files = c.files();
+            match step {
+                Step::Edit { note, .. } => {
+                    let file = &files[note % files.len()];
+                    let before = c.text(file);
+                    let text = format!("text {i}\n");
+                    c.put(file, &text);
+                    if !c.files().iter().any(|f| c.text(f) == before) {
+                        live.retain(|t| *t != before);
+                    }
+                    live.push(text);
+                }
+                Step::Respell { note, name, .. } => {
+                    let from = PathBuf::from(&files[note % files.len()]);
+                    let to = from.with_file_name(respelled(&from.file_name().expect("a name").to_string_lossy(), *name));
+                    if !files.iter().any(|f| Path::new(f) == to) {
+                        fs::rename(c.tree.path().join(&from), c.tree.path().join(&to)).expect("rename");
+                    }
+                }
+                Step::RespellFolder { name, .. } => {
+                    let folder = files.iter().find_map(|f| f.split_once('/').map(|(folder, _)| folder.to_owned())).expect("the folder");
+                    let to = respelled("folder", *name);
+                    if !files.iter().any(|f| f.starts_with(&format!("{to}/"))) {
+                        fs::rename(c.at(&folder), c.at(&to)).expect("rename");
+                    }
+                }
+                Step::Sync { .. } => prop_assert_eq!(c.sync(now), SyncResult::Done),
+            }
+        }
+        for _ in 0..4 {
+            now += 60_000;
+            prop_assert_eq!(a.sync(now), SyncResult::Done);
+            prop_assert_eq!(b.sync(now + 1), SyncResult::Done);
+        }
+        prop_assert_eq!(a.files(), b.files());
+        for c in [&a, &b] {
+            let texts: Vec<String> = c.files().iter().map(|f| c.text(f)).collect();
+            for text in &live {
+                prop_assert!(texts.contains(text), "{:?} is gone from {:?}", text, texts);
+            }
+        }
     }
 }
 

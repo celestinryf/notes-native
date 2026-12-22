@@ -238,6 +238,26 @@ fn a_case_only_rename_is_committed_when_the_old_name_was_staged_but_never_commit
 }
 
 #[test]
+fn a_folder_rename_carries_notes_with_capital_extensions() {
+    let dir = tmp();
+    let tree = tmp();
+    let mut h = history_with(dir.path(), uniform_timing(10), tree_hooks(tree.path()));
+    h.configure(true, "");
+    fs::create_dir(tree.path().join("folder")).expect("mkdir");
+    write(&tree.path().join("folder").join("a.md"), "a\n");
+    assert_eq!(h.commit(T0, None), CommitResult::Committed);
+    write(&tree.path().join("folder").join("README.MD"), "read me\n");
+    let (git_dir, work_tree) = (h.git_dir().to_string_lossy().into_owned(), tree.path().to_string_lossy().into_owned());
+    git(tree.path(), &["--git-dir", &git_dir, "--work-tree", &work_tree, "add", "folder/README.MD"]);
+    git(h.dir(), &["-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "-m", "track it"]);
+    fs::rename(tree.path().join("folder"), tree.path().join("Folder")).expect("rename");
+    assert_eq!(h.commit(T0, None), CommitResult::Committed);
+    let names = tracked(&h);
+    assert!(names.contains(&"Folder/a.md".to_owned()), "{names:?}");
+    assert!(names.iter().all(|n| n.starts_with("Folder/")), "{names:?}");
+}
+
+#[test]
 fn a_case_only_rename_outside_ascii_leaves_one_name() {
     let dir = tmp();
     let tree = tmp();
