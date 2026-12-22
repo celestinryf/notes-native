@@ -220,7 +220,7 @@ fn a_case_only_rename_of_a_note_or_a_folder_is_committed_under_the_new_name() {
 }
 
 #[test]
-fn a_case_only_rename_is_committed_when_the_old_name_was_staged_but_never_committed() {
+fn a_case_only_rename_is_committed_when_an_edit_or_a_new_note_was_staged_under_the_old_name() {
     let dir = tmp();
     let tree = tmp();
     let mut h = history_with(dir.path(), uniform_timing(10), tree_hooks(tree.path()));
@@ -228,12 +228,14 @@ fn a_case_only_rename_is_committed_when_the_old_name_was_staged_but_never_commit
     write(&tree.path().join("note.md"), "one\n");
     assert_eq!(h.commit(T0, None), CommitResult::Committed);
     write(&tree.path().join("note.md"), "one\ntwo\n");
+    write(&tree.path().join("new.md"), "new\n");
     let (git_dir, work_tree) = (h.git_dir().to_string_lossy().into_owned(), tree.path().to_string_lossy().into_owned());
-    git(tree.path(), &["--git-dir", &git_dir, "--work-tree", &work_tree, "add", "note.md"]);
+    git(tree.path(), &["--git-dir", &git_dir, "--work-tree", &work_tree, "add", "note.md", "new.md"]);
     fs::rename(tree.path().join("note.md"), tree.path().join("Note.md")).expect("rename");
+    fs::rename(tree.path().join("new.md"), tree.path().join("New.md")).expect("rename");
     write(&tree.path().join("Note.md"), "one\ntwo\nthree\n");
     assert_eq!(h.commit(T0, None), CommitResult::Committed);
-    assert_eq!(tracked(&h), ["Note.md"]);
+    assert_eq!(tracked(&h), ["New.md", "Note.md"]);
     assert_eq!(git(h.dir(), &["show", "HEAD:Note.md"]), "one\ntwo\nthree");
 }
 
@@ -255,6 +257,9 @@ fn a_folder_rename_carries_notes_with_capital_extensions() {
     let names = tracked(&h);
     assert!(names.contains(&"Folder/a.md".to_owned()), "{names:?}");
     assert!(names.iter().all(|n| n.starts_with("Folder/")), "{names:?}");
+    if cfg!(any(windows, target_os = "macos")) {
+        assert_eq!(names, ["Folder/README.MD", "Folder/a.md"]);
+    }
 }
 
 #[cfg(any(windows, target_os = "macos"))]
