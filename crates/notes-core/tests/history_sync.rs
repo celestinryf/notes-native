@@ -321,7 +321,6 @@ fn a_folder_renamed_together_with_its_only_note_keeps_its_new_name() {
     }
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn a_note_renamed_two_ways_or_renamed_and_edited_ends_as_one_name_without_losing_text() {
     for edited in [false, true] {
@@ -355,6 +354,53 @@ fn a_note_renamed_two_ways_or_renamed_and_edited_ends_as_one_name_without_losing
             assert_eq!(texts, ["start\n"]);
         }
     }
+}
+
+#[test]
+fn a_note_renamed_two_ways_with_the_same_line_edited_keeps_both_texts_and_no_conflict_marks() {
+    let lines = |word: &str| format!("one\ntwo\nthree\n{word}\nfive\nsix\nseven\n");
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    a.put("note.md", &lines("four"));
+    a.sync(T0);
+    b.sync(T0);
+    for (c, name, word) in [(&a, "Note.md", "from A"), (&b, "NOTE.md", "from B")] {
+        fs::rename(c.at("note.md"), c.at(name)).expect("rename");
+        c.put(name, &lines(word));
+    }
+    settle(remote.path(), &mut a, &mut b);
+    let files = b.files();
+    assert_eq!(files.len(), 2, "{files:?}");
+    let copy = files.iter().find(|f| f.contains("(conflict ")).expect("the conflict copy");
+    assert_eq!(b.text("NOTE.md"), lines("from B"));
+    assert_eq!(b.text(copy), lines("from A"));
+}
+
+#[test]
+fn deleting_one_of_two_spellings_of_a_note_elsewhere_keeps_the_other_one_here() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    a.put("Note.md", "text\n");
+    a.sync(T0);
+    let blob = git(remote.path(), &["rev-parse", "main:Note.md"]);
+    let elsewhere = |names: &[&str]| {
+        git(remote.path(), &["read-tree", "--empty"]);
+        for name in names {
+            git(remote.path(), &["-c", "core.ignorecase=false", "update-index", "--add", "--cacheinfo", &format!("100644,{blob},{name}")]);
+        }
+        let tree = git(remote.path(), &["write-tree"]);
+        let commit = git(remote.path(), &["-c", "user.name=t", "-c", "user.email=t@localhost", "commit-tree", &tree, "-p", "main", "-m", "elsewhere"]);
+        git(remote.path(), &["update-ref", "refs/heads/main", &commit]);
+    };
+    elsewhere(&["NOTE.md", "Note.md"]);
+    assert_eq!(a.sync(T0 + 1000), SyncResult::Done);
+    elsewhere(&["Note.md"]);
+    assert_eq!(a.sync(T0 + 2000), SyncResult::Done);
+    assert_eq!(a.sync(T0 + 3000), SyncResult::Done);
+    assert_eq!(a.files(), ["Note.md"]);
+    assert_eq!(a.text("Note.md"), "text\n");
+    assert_eq!(git(remote.path(), &["ls-tree", "--name-only", "main"]), "Note.md");
 }
 
 #[test]
@@ -403,7 +449,6 @@ fn one_folder_made_with_different_capitals_on_two_computers_settles_on_one_name(
     assert_eq!(a.files(), ["Start.md", "folder/a.md", "folder/b.md"]);
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn a_folder_renamed_two_ways_with_a_new_note_settles_on_one_name() {
     let remote = bare();
@@ -419,7 +464,6 @@ fn a_folder_renamed_two_ways_with_a_new_note_settles_on_one_name() {
     assert_eq!(a.files(), ["Folder/new.md", "Folder/one.md"]);
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn a_folder_renamed_on_one_computer_keeps_the_new_name_when_the_other_added_a_note() {
     let remote = bare();
