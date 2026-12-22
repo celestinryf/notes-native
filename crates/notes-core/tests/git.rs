@@ -39,6 +39,8 @@ fn a_failing_command_returns_its_stderr_trimmed_as_the_error() {
 #[test]
 fn a_failure_with_nothing_on_stderr_names_the_command() {
     let dir = repo();
+    let plain_line_ends = run(&["config", "core.autocrlf", "false"], dir.path(), RunOptions::default());
+    assert!(plain_line_ends.ok(), "git config: {:?}", plain_line_ends.error);
     std::fs::write(dir.path().join("a"), "one\n").expect("write a");
     std::fs::write(dir.path().join("b"), "two\n").expect("write b");
     let r = run(&["diff", "--quiet", "--no-index", "--", "a", "b"], dir.path(), RunOptions::default());

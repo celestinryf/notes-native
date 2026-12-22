@@ -330,21 +330,6 @@ fn look_at_all(paths: &[PathBuf]) -> Vec<Look> {
     looks
 }
 
-fn make_writable(path: &Path) {
-    let Ok(meta) = fs::metadata(path) else { return };
-    let mut perms = meta.permissions();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        perms.set_mode(0o666);
-    }
-    #[cfg(not(unix))]
-    {
-        perms.set_readonly(false);
-    }
-    let _ = fs::set_permissions(path, perms);
-}
-
 pub fn parse_version(chunk: &str) -> RawVersion {
     let tokens: Vec<&str> = chunk.split('\0').collect();
     let mut head = tokens[0].trim().split('\u{1f}');
@@ -637,6 +622,33 @@ impl History {
         self.in_tree(tree, &["rm", "--cached", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"], Some(LONG_TIMEOUT), Some(&input.join("\0")))
     }
 
+    fn respell_index(&self, tree: &Path) -> GitRun {
+        let exclude_linked = format!(":(exclude){LINKED_DIR}");
+        let list = |args: &[&str]| self.in_tree(tree, &[args, &["-z", "--", ".", &exclude_linked]].concat(), Some(LONG_TIMEOUT), None);
+        let untracked = list(&["-c", "core.ignorecase=false", "ls-files", "--others"]);
+        if !untracked.ok() {
+            return untracked;
+        }
+        let on_disk: HashMap<String, &str> = untracked.stdout.split('\0').filter(|rel| !rel.is_empty()).map(|rel| (rel.to_lowercase(), rel)).collect();
+        if on_disk.is_empty() {
+            return untracked;
+        }
+        let tracked = list(&["ls-files", "-s"]);
+        if !tracked.ok() {
+            return tracked;
+        }
+        let moves: String = tracked
+            .stdout
+            .split('\0')
+            .filter_map(|entry| {
+                let (blob, old) = entry.split_once('\t')?;
+                let now = on_disk.get(&old.to_lowercase())?;
+                self.disk.same_entry(&tree.join(old), &tree.join(now)).then(|| format!("0 {}\t{old}\0{blob}\t{now}\0", "0".repeat(40)))
+            })
+            .collect();
+        if moves.is_empty() { tracked } else { self.in_tree(tree, &["update-index", "-z", "--index-info"], Some(LONG_TIMEOUT), Some(&moves)) }
+    }
+
     fn add_tree(&self, tree: &Path) -> GitRun {
         let exclude_linked = format!(":(exclude){LINKED_DIR}");
         let mut pass = 0;
@@ -687,6 +699,10 @@ impl History {
         let cleared = self.unstage(&tree, &first);
         if !cleared.ok() {
             return Ok(Some(cleared));
+        }
+        let respelled = self.respell_index(&tree);
+        if !respelled.ok() {
+            return Ok(Some(respelled));
         }
         let added = self.add_tree(&tree);
         if !added.ok() {
@@ -946,19 +962,18 @@ impl History {
         if !self.source.exists() {
             return Ok(false);
         }
-        if self.snapshot.exists() {
-            make_writable(&self.snapshot);
-        }
         let ids: HashSet<String> = (self.hooks.kept_out)().into_iter().map(|k| k.id).collect();
-        if ids.is_empty() {
-            fs::copy(&self.source, &self.snapshot).map_err(|e| e.to_string())?;
+        let text = if ids.is_empty() {
+            fs::read(&self.source).map_err(|e| e.to_string())?
         } else {
             let text = fs::read_to_string(&self.source).map_err(|e| e.to_string())?;
             let doc: Ordered = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-            let out = serde_json::to_string_pretty(&without_kept_out(doc, &ids)).map_err(|e| e.to_string())?;
-            fs::write(&self.snapshot, out).map_err(|e| e.to_string())?;
+            serde_json::to_vec_pretty(&without_kept_out(doc, &ids)).map_err(|e| e.to_string())?
+        };
+        if self.snapshot.exists() {
+            fs::remove_file(&self.snapshot).map_err(|e| e.to_string())?;
         }
-        make_writable(&self.snapshot);
+        fs::write(&self.snapshot, text).map_err(|e| e.to_string())?;
         Ok(true)
     }
 

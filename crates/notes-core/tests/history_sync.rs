@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 #[path = "support/faulty_disk.rs"]
 mod faulty_disk;
 
@@ -10,12 +11,14 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use faulty_disk::{Faults, FaultyDisk};
+use notes_core::disk::{Disk, RealDisk};
 use notes_core::git::Git;
 use notes_core::history::{
     CommitResult, History, HistoryOptions, Hooks, KeptOut, Pulled, StageEntry, SyncResult, TreeChange, conflict_name, parse_diff_tree, parse_merge_tree, stamp_of,
 };
 use notes_core::version_timing::uniform_timing;
 use proptest::prelude::*;
+use proptest::test_runner::RngSeed;
 
 const T0: i64 = 1_700_000_000_000;
 
@@ -274,6 +277,513 @@ fn renames_on_one_computer_reach_the_other_including_a_case_only_rename() {
     assert_eq!(b.files(), ["Case.md", "Moved.md"]);
     assert_eq!(b.text("Moved.md"), "first\n");
     assert_eq!(b.text("Case.md"), "case\n");
+}
+
+#[test]
+fn a_case_only_folder_rename_reaches_the_other_computer_and_is_not_undone_by_later_syncs() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    a.put("outer/inner/One.md", "one\n");
+    a.put("outer/inner/Two.md", "two\n");
+    a.sync(T0);
+    b.sync(T0);
+    fs::rename(a.at("outer/inner"), a.at("outer/Inner")).expect("rename");
+    fs::rename(a.at("outer"), a.at("Outer")).expect("rename");
+    assert_eq!(a.sync(T0 + 1000), SyncResult::Done);
+    assert_eq!(b.sync(T0 + 2000), SyncResult::Done);
+    let renamed = git(remote.path(), &["rev-parse", "main"]);
+    for round in 0..2 {
+        assert_eq!(b.sync(T0 + 3000 + round), SyncResult::Done);
+        assert_eq!(a.sync(T0 + 4000 + round), SyncResult::Done);
+    }
+    assert_eq!(git(remote.path(), &["rev-parse", "main"]), renamed, "nothing renames it back");
+    for c in [&a, &b] {
+        assert_eq!(c.files(), ["Outer/Inner/One.md", "Outer/Inner/Two.md"]);
+        assert_eq!(c.text("Outer/Inner/One.md"), "one\n");
+    }
+}
+
+#[test]
+fn a_folder_renamed_together_with_its_only_note_keeps_its_new_name() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    a.put("folder/Old.md", "text\n");
+    a.sync(T0);
+    b.sync(T0);
+    fs::rename(a.at("folder"), a.at("Folder")).expect("rename");
+    fs::rename(a.at("Folder/Old.md"), a.at("Folder/New.md")).expect("rename");
+    for at in [T0 + 1000, T0 + 2000] {
+        assert_eq!(a.sync(at), SyncResult::Done);
+        assert_eq!(b.sync(at + 1), SyncResult::Done);
+    }
+    for c in [&a, &b] {
+        assert_eq!(c.files(), ["Folder/New.md"]);
+    }
+}
+
+#[test]
+fn a_note_renamed_two_ways_or_renamed_and_edited_ends_as_one_name_without_losing_text() {
+    for edited in [false, true] {
+        let remote = bare();
+        let mut a = Computer::new(remote.path());
+        let mut b = Computer::new(remote.path());
+        a.put("note.md", "start\n");
+        a.sync(T0);
+        b.sync(T0);
+        fs::rename(a.at("note.md"), a.at("Note.md")).expect("rename");
+        if edited {
+            a.put("Note.md", "a new text from A\n");
+            b.put("note.md", "start\nand B\n");
+        } else {
+            fs::rename(b.at("note.md"), b.at("NOTE.md")).expect("rename");
+        }
+        for round in 1..=3 {
+            assert_eq!(a.sync(T0 + 1000 * round), SyncResult::Done);
+            assert_eq!(b.sync(T0 + 1000 * round + 1), SyncResult::Done);
+        }
+        let settled = git(remote.path(), &["rev-parse", "main"]);
+        assert_eq!(a.sync(T0 + 9000), SyncResult::Done);
+        assert_eq!(b.sync(T0 + 9001), SyncResult::Done);
+        assert_eq!(git(remote.path(), &["rev-parse", "main"]), settled, "the syncs settle");
+        assert_eq!(a.files(), b.files());
+        let texts: Vec<String> = a.files().iter().map(|f| a.text(f)).collect();
+        if edited {
+            assert_eq!(texts.len(), 2, "{:?}", a.files());
+            assert!(texts.contains(&"a new text from A\n".to_owned()) && texts.contains(&"start\nand B\n".to_owned()), "{texts:?}");
+        } else {
+            assert_eq!(texts, ["start\n"]);
+        }
+    }
+}
+
+#[test]
+fn a_note_renamed_two_ways_with_the_same_line_edited_keeps_both_texts_and_no_conflict_marks() {
+    let lines = |word: &str| format!("one\ntwo\nthree\n{word}\nfive\nsix\nseven\n");
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    a.put("note.md", &lines("four"));
+    a.sync(T0);
+    b.sync(T0);
+    for (c, name, word) in [(&a, "Note.md", "from A"), (&b, "NOTE.md", "from B")] {
+        fs::rename(c.at("note.md"), c.at(name)).expect("rename");
+        c.put(name, &lines(word));
+    }
+    settle(remote.path(), &mut a, &mut b);
+    let files = b.files();
+    assert_eq!(files.len(), 2, "{files:?}");
+    let copy = files.iter().find(|f| f.contains("(conflict ")).expect("the conflict copy");
+    assert!(files.contains(&"NOTE.md".to_owned()), "{files:?}");
+    assert_eq!(b.text("NOTE.md"), lines("from B"));
+    assert_eq!(b.text(copy), lines("from A"));
+}
+
+#[test]
+fn two_new_notes_of_one_name_in_a_folder_renamed_two_ways_are_both_kept() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    a.put("folder/one.md", "one\n");
+    a.sync(T0);
+    b.sync(T0);
+    for (c, name) in [(&a, "FOLDER"), (&b, "Folder")] {
+        fs::rename(c.at("folder"), c.at(name)).expect("rename");
+        c.put(&format!("{name}/new.md"), &format!("from {name}\n"));
+    }
+    settle(remote.path(), &mut a, &mut b);
+    let files = b.files();
+    assert_eq!(files.len(), 3, "{files:?}");
+    let copy = files.iter().find(|f| f.contains("(conflict ")).expect("the conflict copy");
+    assert!(files.contains(&"Folder/new.md".to_owned()), "{files:?}");
+    assert_eq!(b.text("Folder/new.md"), "from Folder\n");
+    assert_eq!(b.text(copy), "from FOLDER\n");
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+#[test]
+fn a_note_moved_into_a_renamed_folder_never_replaces_the_one_already_there() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    a.put("folder/Note.md", "upper\n");
+    a.put("folder/note.md", "lower\n");
+    a.sync(T0);
+    b.sync(T0);
+    a.put("folder/note.md", "lower\nedited on A\n");
+    fs::rename(b.at("folder"), b.at("Folder")).expect("rename");
+    b.put("Folder/note.md", "a new text from B\n");
+    settle(remote.path(), &mut a, &mut b);
+    assert_eq!(b.text("Folder/note.md"), "a new text from B\n");
+    let mut texts: Vec<String> = b.files().iter().map(|f| b.text(f)).collect();
+    texts.sort();
+    assert_eq!(texts, ["a new text from B\n", "lower\nedited on A\n", "upper\n"]);
+}
+
+fn commit_elsewhere(remote: &Path, notes: &[(&str, &str)]) {
+    let texts = tmp();
+    git(remote, &["read-tree", "--empty"]);
+    for (name, text) in notes {
+        let file = texts.path().join("text");
+        write(&file, text);
+        let blob = git(remote, &["hash-object", "-w", "--no-filters", &file.to_string_lossy()]);
+        git(remote, &["-c", "core.ignorecase=false", "update-index", "--add", "--cacheinfo", &format!("100644,{blob},{name}")]);
+    }
+    let tree = git(remote, &["write-tree"]);
+    let commit = git(remote, &["-c", "user.name=t", "-c", "user.email=t@localhost", "commit-tree", &tree, "-p", "main", "-m", "elsewhere"]);
+    git(remote, &["update-ref", "refs/heads/main", &commit]);
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+#[test]
+fn deleting_one_note_and_editing_another_whose_name_differs_in_capitals_does_both() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    for (name, text) in [("NOTE.md", "upper\n"), ("Note.md", "middle\n"), ("note.md", "lower\n")] {
+        a.put(name, text);
+    }
+    a.sync(T0);
+    b.sync(T0);
+    fs::remove_file(a.at("NOTE.md")).expect("delete");
+    fs::remove_file(a.at("note.md")).expect("delete");
+    a.put("Note.md", "middle\nedited\n");
+    settle(remote.path(), &mut a, &mut b);
+    assert_eq!(b.files(), ["Note.md"]);
+    assert_eq!(b.text("Note.md"), "middle\nedited\n");
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+#[test]
+fn a_folder_renamed_inside_one_spelling_of_its_parent_leaves_the_other_parent_alone() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    a.put("folder/sub/a.md", "a\n");
+    a.sync(T0);
+    b.sync(T0);
+    fs::rename(a.at("folder/sub"), a.at("folder/SUB")).expect("rename");
+    b.put("Folder/sub/b.md", "b\n");
+    settle(remote.path(), &mut a, &mut b);
+    assert_eq!(a.files(), ["Folder/sub/b.md", "folder/SUB/a.md"]);
+}
+
+#[test]
+fn two_notes_that_arrive_under_one_name_on_this_disk_both_keep_their_text() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    a.put("note.md", "first\n");
+    a.sync(T0);
+    commit_elsewhere(remote.path(), &[("NOTE.md", "second\n"), ("Note.md", "first\n")]);
+    for round in 1..=3 {
+        assert_eq!(a.sync(T0 + 1000 * round), SyncResult::Done);
+    }
+    let mut texts: Vec<String> = a.files().iter().map(|f| a.text(f)).collect();
+    texts.sort();
+    assert_eq!(texts, ["first\n", "second\n"], "{:?}", a.files());
+}
+
+#[test]
+fn deleting_one_of_two_spellings_of_a_note_elsewhere_keeps_the_other_one_here() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    a.put("Note.md", "text\n");
+    a.sync(T0);
+    let elsewhere = |names: &[&str]| commit_elsewhere(remote.path(), &names.iter().map(|name| (*name, "text\n")).collect::<Vec<_>>());
+    elsewhere(&["NOTE.md", "Note.md"]);
+    assert_eq!(a.sync(T0 + 1000), SyncResult::Done);
+    elsewhere(&["Note.md"]);
+    assert_eq!(a.sync(T0 + 2000), SyncResult::Done);
+    assert_eq!(a.sync(T0 + 3000), SyncResult::Done);
+    assert_eq!(a.files(), ["Note.md"]);
+    assert_eq!(a.text("Note.md"), "text\n");
+    assert_eq!(git(remote.path(), &["ls-tree", "--name-only", "main"]), "Note.md");
+    elsewhere(&["NOTE.md", "Note.md"]);
+    assert_eq!(a.sync(T0 + 4000), SyncResult::Done);
+    elsewhere(&["note.md"]);
+    assert_eq!(a.sync(T0 + 5000), SyncResult::Done);
+    assert_eq!(a.sync(T0 + 6000), SyncResult::Done);
+    assert_eq!(a.files(), ["note.md"]);
+    assert_eq!(a.text("note.md"), "text\n");
+}
+
+#[test]
+fn a_folder_renamed_on_one_computer_and_its_note_on_the_other_end_as_one_name() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    a.put("folder/one.md", "one\n");
+    a.sync(T0);
+    b.sync(T0);
+    fs::rename(a.at("folder"), a.at("FOLDER")).expect("rename");
+    fs::rename(b.at("folder/one.md"), b.at("folder/ONE.md")).expect("rename");
+    for round in 1..=3 {
+        assert_eq!(a.sync(T0 + 1000 * round), SyncResult::Done);
+        assert_eq!(b.sync(T0 + 1000 * round + 1), SyncResult::Done);
+    }
+    assert_eq!(a.files(), b.files());
+    let names = git(remote.path(), &["ls-tree", "-r", "--name-only", "main"]);
+    assert_eq!(names.lines().collect::<Vec<_>>(), a.files());
+}
+
+fn settle(remote: &Path, a: &mut Computer, b: &mut Computer) {
+    for round in 1..=3 {
+        assert_eq!(a.sync(T0 + 1000 * round), SyncResult::Done);
+        assert_eq!(b.sync(T0 + 1000 * round + 1), SyncResult::Done);
+    }
+    let head = git(remote, &["rev-parse", "main"]);
+    assert_eq!(a.sync(T0 + 9000), SyncResult::Done);
+    assert_eq!(b.sync(T0 + 9001), SyncResult::Done);
+    assert_eq!(git(remote, &["rev-parse", "main"]), head, "the syncs settle");
+    assert_eq!(a.files(), b.files());
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn one_folder_made_with_different_capitals_on_two_computers_settles_on_one_name() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    a.put("Start.md", "start\n");
+    a.sync(T0);
+    b.sync(T0);
+    a.put("Folder/a.md", "a\n");
+    b.put("folder/b.md", "b\n");
+    settle(remote.path(), &mut a, &mut b);
+    assert_eq!(a.files(), ["Start.md", "folder/a.md", "folder/b.md"]);
+}
+
+#[test]
+fn a_folder_renamed_two_ways_with_a_new_note_settles_on_one_name() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    a.put("folder/one.md", "one\n");
+    a.sync(T0);
+    b.sync(T0);
+    fs::rename(a.at("folder"), a.at("FOLDER")).expect("rename");
+    a.put("FOLDER/new.md", "new\n");
+    fs::rename(b.at("folder"), b.at("Folder")).expect("rename");
+    settle(remote.path(), &mut a, &mut b);
+    assert_eq!(a.files(), ["Folder/new.md", "Folder/one.md"]);
+}
+
+#[test]
+fn a_folder_renamed_on_one_computer_keeps_the_new_name_when_the_other_added_a_note() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    a.put("folder/one.md", "one\n");
+    a.sync(T0);
+    b.sync(T0);
+    fs::rename(a.at("folder"), a.at("Folder")).expect("rename");
+    b.put("folder/new.md", "new\n");
+    settle(remote.path(), &mut a, &mut b);
+    assert_eq!(a.files(), ["Folder/new.md", "Folder/one.md"]);
+}
+
+#[derive(Clone, Debug)]
+enum Act {
+    Add { folder: usize, name: usize, spelling: usize },
+    EditLine { note: usize, line: usize },
+    Move { note: usize, folder: usize, name: usize, spelling: usize },
+    RespellFolder { folder: usize, spelling: usize },
+    Delete { note: usize },
+    Sync,
+}
+
+fn acts() -> impl Strategy<Value = Vec<(bool, Act)>> {
+    let act = prop_oneof![
+        2 => (0..3_usize, 0..3_usize, 0..3_usize).prop_map(|(folder, name, spelling)| Act::Add { folder, name, spelling }),
+        3 => (0..8_usize, 0..6_usize).prop_map(|(note, line)| Act::EditLine { note, line }),
+        4 => (0..8_usize, 0..3_usize, 0..3_usize, 0..3_usize).prop_map(|(note, folder, name, spelling)| Act::Move { note, folder, name, spelling }),
+        2 => (0..2_usize, 0..3_usize).prop_map(|(folder, spelling)| Act::RespellFolder { folder, spelling }),
+        1 => (0..8_usize).prop_map(|note| Act::Delete { note }),
+        3 => Just(Act::Sync),
+    ];
+    prop::collection::vec((any::<bool>(), act), 4..16)
+}
+
+fn spelled(word: &str, spelling: usize) -> String {
+    match spelling {
+        0 => word.to_lowercase(),
+        1 => word.to_uppercase(),
+        _ => word[..1].to_uppercase() + &word[1..],
+    }
+}
+
+fn note_path(folder: usize, name: usize, spelling: usize) -> String {
+    let name = format!("{}.md", spelled(["one", "two", "new"][name], spelling));
+    match folder {
+        0 => name,
+        folder => format!("{}/{name}", ["folder", "extra"][folder - 1]),
+    }
+}
+
+fn six_lines(mark: &str) -> String {
+    (0..6).map(|line| format!("{mark} line {line}\n")).collect()
+}
+
+fn lines_on(c: &Computer) -> BTreeMap<String, usize> {
+    let mut lines = BTreeMap::new();
+    for file in c.files() {
+        for line in c.text(&file).lines() {
+            *lines.entry(line.to_owned()).or_insert(0) += 1;
+        }
+    }
+    lines
+}
+
+fn perform(c: &Computer, act: &Act, mark: &str) {
+    let files = c.files();
+    let pick = |note: usize| files.get(note % files.len().max(1));
+    match act {
+        Act::Add { folder, name, spelling } => {
+            let path = note_path(*folder, *name, *spelling);
+            if !c.at(&path).exists() {
+                c.put(&path, &six_lines(mark));
+            }
+        }
+        Act::EditLine { note, line } => {
+            if let Some(file) = pick(*note) {
+                let text = c.text(file);
+                let edited: String = text.lines().enumerate().map(|(i, old)| if i == *line { format!("{mark} edit\n") } else { format!("{old}\n") }).collect();
+                c.put(file, &edited);
+            }
+        }
+        Act::Move { note, folder, name, spelling } => {
+            let path = note_path(*folder, *name, *spelling);
+            if let Some(file) = pick(*note)
+                && (!c.at(&path).exists() || RealDisk.same_entry(&c.at(file), &c.at(&path)))
+            {
+                fs::create_dir_all(c.at(&path).parent().expect("a parent")).expect("mkdir");
+                fs::rename(c.at(file), c.at(&path)).expect("move");
+            }
+        }
+        Act::RespellFolder { folder, spelling } => {
+            let folder = ["folder", "extra"][*folder];
+            let now = files.iter().filter_map(|f| f.split_once('/')).map(|(now, _)| now).find(|now| now.eq_ignore_ascii_case(folder));
+            let to = spelled(folder, *spelling);
+            if let Some(now) = now
+                && !files.iter().any(|f| f.starts_with(&format!("{to}/")))
+            {
+                fs::rename(c.at(now), c.at(&to)).expect("rename");
+            }
+        }
+        Act::Delete { note } => {
+            if let Some(file) = pick(*note) {
+                fs::remove_file(c.at(file)).expect("delete");
+            }
+        }
+        Act::Sync => {}
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 4, max_shrink_iters: 200, rng_seed: RngSeed::Fixed(20_261_222), failure_persistence: None, ..ProptestConfig::default() })]
+    #[test]
+    fn moves_capital_renames_edits_deletes_and_syncs_in_any_order_never_lose_a_line(acts in acts()) {
+        let remote = bare();
+        let mut a = Computer::new(remote.path());
+        let mut b = Computer::new(remote.path());
+        a.put("folder/one.md", &six_lines("first"));
+        a.put("two.md", &six_lines("second"));
+        a.sync(T0);
+        b.sync(T0);
+        let mut live: BTreeSet<String> = lines_on(&a).into_keys().collect();
+        let mut now = T0;
+        for (i, (on_a, act)) in acts.iter().enumerate() {
+            now += 60_000;
+            let c = if *on_a { &mut a } else { &mut b };
+            if matches!(act, Act::Sync) {
+                prop_assert_eq!(c.sync(now), SyncResult::Done);
+                continue;
+            }
+            let before = lines_on(c);
+            perform(c, act, &format!("step {i}"));
+            let after = lines_on(c);
+            live.retain(|line| after.get(line).unwrap_or(&0) >= before.get(line).unwrap_or(&0));
+            live.extend(after.into_keys().filter(|line| !before.contains_key(line)));
+        }
+        for _ in 0..4 {
+            now += 60_000;
+            prop_assert_eq!(a.sync(now), SyncResult::Done);
+            prop_assert_eq!(b.sync(now + 1), SyncResult::Done);
+        }
+        let head = git(remote.path(), &["rev-parse", "main"]);
+        prop_assert_eq!(a.sync(now + 60_000), SyncResult::Done);
+        prop_assert_eq!(b.sync(now + 60_001), SyncResult::Done);
+        prop_assert_eq!(git(remote.path(), &["rev-parse", "main"]), head);
+        prop_assert_eq!(a.files(), b.files());
+        for c in [&a, &b] {
+            let lines = lines_on(c);
+            for line in &live {
+                prop_assert!(lines.contains_key(line), "{:?} is gone from {:?}", line, c.files());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_new_note_that_git_moves_beside_another_spelling_is_kept() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    a.put("old/a.md", "a\n");
+    a.put("new/Note.md", "the first note\n");
+    a.sync(T0);
+    b.sync(T0);
+    fs::rename(a.at("old/a.md"), a.at("new/a.md")).expect("move");
+    fs::remove_dir(a.at("old")).expect("rmdir");
+    b.put("old/note.md", "an unrelated note\n");
+    b.sync(T0 + 500);
+    settle(remote.path(), &mut a, &mut b);
+    let texts: Vec<String> = a.files().iter().map(|f| a.text(f)).collect();
+    assert_eq!(texts.len(), 3, "{:?}", a.files());
+    assert!(texts.contains(&"an unrelated note\n".to_owned()) && texts.contains(&"the first note\n".to_owned()), "{texts:?}");
+}
+
+#[test]
+fn a_draft_that_takes_over_a_notes_name_keeps_the_edits_made_to_both_elsewhere() {
+    for draft_moves_on_a in [false, true] {
+        let remote = bare();
+        let mut a = Computer::new(remote.path());
+        let mut b = Computer::new(remote.path());
+        a.put("note.md", &six_lines("note"));
+        a.put("draft.md", &six_lines("draft"));
+        a.sync(T0);
+        b.sync(T0);
+        let (mover, editor) = if draft_moves_on_a { (&a, &b) } else { (&b, &a) };
+        fs::remove_file(mover.at("note.md")).expect("delete");
+        fs::rename(mover.at("draft.md"), mover.at("Note.md")).expect("rename");
+        editor.put("note.md", &(six_lines("note") + "note edited\n"));
+        editor.put("draft.md", &(six_lines("draft") + "draft edited\n"));
+        settle(remote.path(), &mut a, &mut b);
+        let lines = lines_on(&a);
+        assert!(lines.contains_key("note edited") && lines.contains_key("draft edited"), "{:?}", a.files());
+    }
+}
+
+#[test]
+fn a_folder_that_cannot_be_renamed_yet_fails_the_sync_and_the_next_one_finishes() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let faults = Arc::new(Faults::default());
+    let mut b = Computer::with_disk(remote.path(), Some(Arc::new(FaultyDisk(Arc::clone(&faults)))), Vec::new());
+    a.put("folder/Note.md", "note\n");
+    a.sync(T0);
+    b.sync(T0);
+    fs::rename(a.at("folder"), a.at("Folder")).expect("rename");
+    a.sync(T0 + 1000);
+    *faults.refused_moves.lock().expect("faults") = Some("Folder");
+    let failed = b.sync(T0 + 2000);
+    assert!(matches!(&failed, SyncResult::Failed(e) if e.contains("locked")), "{failed:?}");
+    assert_eq!(b.files(), ["folder/Note.md"]);
+    assert_eq!(b.text("folder/Note.md"), "note\n");
+    *faults.refused_moves.lock().expect("faults") = None;
+    assert_eq!(b.sync(T0 + 3000), SyncResult::Done);
+    assert_eq!(b.files(), ["Folder/Note.md"]);
 }
 
 #[test]

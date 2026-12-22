@@ -110,7 +110,7 @@ test('commit attribution fails and plain commits pass', () => {
 
 function repo() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'house-rules-'));
-  const run = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+  const run = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' } });
   run('init', '-q', '-b', 'main');
   run('config', 'user.email', 'test@example.com');
   run('config', 'user.name', 'Test');

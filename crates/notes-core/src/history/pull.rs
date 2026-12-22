@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -189,12 +189,16 @@ fn resolve_conflicts(ctx: &PullContext<'_>, merged_tree: &str, entries: &[StageE
             copies.push(copy);
         }
     }
+    edited_tree(ctx, merged_tree, &lines).map(|tree| (tree, copies))
+}
+
+fn edited_tree(ctx: &PullContext<'_>, tree: &str, lines: &[String]) -> Option<String> {
     let index = ctx.git_dir.join("notes-sync-index");
     let index_text = index.to_string_lossy().into_owned();
     let env = [("GIT_INDEX_FILE", index_text.as_str())];
     let input: String = lines.iter().map(|l| format!("{l}\0")).collect();
-    let tree = (|| {
-        if !ctx.run(&["read-tree", merged_tree], Some(LIST_TIMEOUT), None, &env).ok() {
+    let edited = (|| {
+        if !ctx.run(&["read-tree", tree], Some(LIST_TIMEOUT), None, &env).ok() {
             return None;
         }
         if !ctx.run(&["update-index", "-z", "--index-info"], Some(LIST_TIMEOUT), Some(&input), &env).ok() {
@@ -204,7 +208,173 @@ fn resolve_conflicts(ctx: &PullContext<'_>, merged_tree: &str, entries: &[StageE
         written.ok().then(|| written.stdout.trim().to_owned())
     })();
     let _ = std::fs::remove_file(&index);
-    tree.map(|tree| (tree, copies))
+    edited
+}
+
+fn files_of(ctx: &PullContext<'_>, tree: &str) -> Option<Vec<TreeChange>> {
+    let r = ctx.run(&["ls-tree", "-r", "-z", tree], Some(LONG_TIMEOUT), None, &[]);
+    r.ok().then(|| parse_ls_tree(&r.stdout))
+}
+
+#[derive(Default)]
+struct Names {
+    files: HashSet<String>,
+    notes: HashMap<String, Vec<String>>,
+    folders: HashMap<String, BTreeSet<String>>,
+}
+
+impl Names {
+    fn of(files: &[TreeChange]) -> Self {
+        let mut names = Self::default();
+        for file in files {
+            let parts: Vec<&str> = file.path.split('/').collect();
+            for depth in 1..parts.len() {
+                names.folders.entry(parts[..depth].join("/").to_lowercase()).or_default().insert(parts[depth - 1].to_owned());
+            }
+            names.notes.entry(file.path.to_lowercase()).or_default().extend(file.new_oid.clone());
+            names.files.insert(file.path.clone());
+        }
+        names
+    }
+
+    fn folder(&self, key: &str) -> Option<&String> {
+        self.folders.get(key).and_then(BTreeSet::first)
+    }
+
+    fn only_text(&self, key: &str) -> Option<&String> {
+        self.notes.get(key).filter(|texts| texts.len() == 1).map(|texts| &texts[0])
+    }
+
+    fn has_both(&self, key: &str) -> bool {
+        self.folders.get(key).is_some_and(|spellings| spellings.len() > 1)
+    }
+}
+
+struct OneNote {
+    keep: String,
+    copy: Option<String>,
+}
+
+struct Sided {
+    ours: Names,
+    theirs: Names,
+    base: Names,
+}
+
+impl Sided {
+    fn folder_name<'a>(&'a self, key: &str, name: &'a str) -> &'a str {
+        if self.ours.has_both(key) || self.theirs.has_both(key) {
+            return name;
+        }
+        match (self.ours.folder(key), self.theirs.folder(key)) {
+            (Some(ours), Some(theirs)) if self.base.folder(key) == Some(ours) => theirs,
+            (Some(ours), _) => ours,
+            (None, Some(theirs)) => theirs,
+            (None, None) => name,
+        }
+    }
+
+    fn settled_path(&self, ctx: &PullContext<'_>, path: &str) -> String {
+        let parts: Vec<&str> = path.split('/').collect();
+        let mut settled = String::new();
+        let mut parents_match = true;
+        for (i, name) in parts[..parts.len() - 1].iter().enumerate() {
+            let key = parts[..=i].join("/").to_lowercase();
+            let wanted = self.folder_name(&key, name);
+            parents_match &= self.base.folders.get(&key).is_some_and(|spellings| spellings.len() == 1) && !self.ours.has_both(&key) && !self.theirs.has_both(&key);
+            let same = parents_match || ctx.disk.same_entry(&ctx.abs(&format!("{settled}{name}")), &ctx.abs(&format!("{settled}{wanted}")));
+            settled += if same { wanted } else { name };
+            settled.push('/');
+        }
+        settled + parts[parts.len() - 1]
+    }
+
+    fn one_note(&self, key: &str, merged: &Names) -> Option<OneNote> {
+        let (ours, theirs, base) = (self.ours.only_text(key)?, self.theirs.only_text(key)?, self.base.only_text(key)?);
+        let texts = merged.notes.get(key)?;
+        let is_version = texts.iter().all(|t| [ours, theirs, base].contains(&t)) || texts.iter().all(|t| *t == texts[0]);
+        if !is_version {
+            return None;
+        }
+        if ours == base {
+            return Some(OneNote { keep: theirs.clone(), copy: None });
+        }
+        Some(OneNote { keep: ours.clone(), copy: (theirs != ours && theirs != base).then(|| theirs.clone()) })
+    }
+
+    fn rank(&self, path: &str) -> (bool, bool) {
+        (!self.ours.files.contains(path), self.theirs.files.contains(path))
+    }
+
+    fn side_by_side(&self, a: &str, b: &str) -> bool {
+        [&self.ours, &self.theirs].iter().any(|side| side.files.contains(a) && side.files.contains(b))
+    }
+}
+
+fn settle_spellings(ctx: &PullContext<'_>, merged_tree: &str, mut copies: Vec<String>, ours: &str, theirs: &str, stamp: &str) -> Option<(String, Vec<String>)> {
+    let names = |tree: &str| files_of(ctx, tree).map(|files| Names::of(&files));
+    let base = ctx.run(&["merge-base", ours, theirs], None, None, &[]);
+    let base = if base.ok() { names(base.stdout.trim())? } else { Names::default() };
+    let sides = Sided { ours: names(ours)?, theirs: names(theirs)?, base };
+    let mut files = files_of(ctx, merged_tree)?;
+    files.retain(|f| is_tracked(&f.path));
+    let settled: Vec<String> = files.iter().map(|f| sides.settled_path(ctx, &f.path)).collect();
+    let merged = Names::of(&files);
+    let mut kept: HashMap<String, usize> = HashMap::new();
+    let mut holders: HashMap<&String, usize> = HashMap::new();
+    for (i, path) in settled.iter().enumerate() {
+        for keep in [kept.entry(path.to_lowercase()).or_insert(i), holders.entry(path).or_insert(i)] {
+            if sides.rank(&files[i].path) < sides.rank(&files[*keep].path) {
+                *keep = i;
+            }
+        }
+    }
+    let mut taken: HashSet<String> = kept.keys().cloned().collect();
+    let mut copied: HashSet<(String, String)> = HashSet::new();
+    let (mut removed, mut added, mut keeps): (Vec<String>, Vec<String>, Vec<String>) = Default::default();
+    for copy in &mut copies {
+        if let Some(i) = files.iter().position(|f| f.path == *copy) {
+            copy.clone_from(&settled[i]);
+        }
+    }
+    for (i, file) in files.iter().enumerate() {
+        let key = settled[i].to_lowercase();
+        let texts = sides.one_note(&key, &merged);
+        let holder = holders[&settled[i]];
+        let at = if texts.is_none() && holder != i { holder } else { kept[&key] };
+        let (keep, keep_path) = (&files[at], &settled[at]);
+        let is_double = i != at
+            && (settled[i] == *keep_path || !sides.side_by_side(&keep.path, &file.path) && (texts.is_some() || ctx.disk.same_entry(&ctx.abs(&keep.path), &ctx.abs(&file.path))));
+        if !is_double && settled[i] == file.path {
+            continue;
+        }
+        removed.push(format!("0 {}\t{}", "0".repeat(40), file.path));
+        if !is_double {
+            added.push(format!("{} {} 0\t{}", file.mode, file.new_oid.as_deref()?, settled[i]));
+            continue;
+        }
+        let other = match texts {
+            Some(texts) => {
+                keeps.push(format!("{} {} 0\t{keep_path}", keep.mode, texts.keep));
+                texts.copy
+            }
+            None => file.new_oid.clone().filter(|_| file.new_oid != keep.new_oid),
+        };
+        let Some(other) = other else { continue };
+        if !copied.insert((key, other.clone())) {
+            continue;
+        }
+        let copy = conflict_name(keep_path, stamp, &mut |c| taken.contains(&c.to_lowercase()) || ctx.disk.may_exist(&ctx.abs(c)));
+        taken.insert(copy.to_lowercase());
+        added.push(format!("{} {other} 0\t{copy}", file.mode));
+        copies.push(copy);
+    }
+    if removed.is_empty() {
+        return Some((merged_tree.to_owned(), copies));
+    }
+    removed.extend(added);
+    removed.extend(keeps);
+    edited_tree(ctx, merged_tree, &removed).map(|tree| (tree, copies))
 }
 
 #[derive(Clone, Debug)]
@@ -286,6 +456,37 @@ fn rename_by_case(disk: &dyn Disk, from: &Path, to: &Path, data: &[u8]) -> std::
     Ok(true)
 }
 
+fn respell_folders(ctx: &PullContext<'_>, changes: &[&TreeChange]) -> std::io::Result<()> {
+    let folders: BTreeSet<&str> = changes.iter().filter(|c| c.new_oid.is_some()).filter_map(|c| c.path.rsplit_once('/')).map(|(folder, _)| folder).collect();
+    let mut settled: HashSet<PathBuf> = HashSet::new();
+    for folder in folders {
+        let mut parent = ctx.tree.to_path_buf();
+        for name in folder.split('/') {
+            let wanted = parent.join(name);
+            if settled.insert(wanted.clone()) {
+                respell_folder(ctx.disk, &parent, name)?;
+            }
+            parent = wanted;
+        }
+    }
+    Ok(())
+}
+
+fn respell_folder(disk: &dyn Disk, parent: &Path, name: &str) -> std::io::Result<()> {
+    let wanted = parent.join(name);
+    if !disk.is_dir(&wanted) {
+        return Ok(());
+    }
+    let entries = disk.entries(parent)?;
+    if entries.iter().any(|e| e.name == name) {
+        return Ok(());
+    }
+    match entries.iter().map(|e| parent.join(&e.name)).find(|on_disk| disk.same_entry(on_disk, &wanted)) {
+        Some(on_disk) => disk.rename(&on_disk, &wanted),
+        None => Ok(()),
+    }
+}
+
 fn write_copy(ctx: &PullContext<'_>, file: &Path, data: &[u8], stamp: &str) -> std::io::Result<String> {
     let dir = file.parent().unwrap_or(ctx.tree);
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -317,8 +518,26 @@ fn io_text(err: &std::io::Error) -> String {
     err.to_string()
 }
 
+fn with_survivors(ctx: &PullContext<'_>, mut changes: Vec<TreeChange>, target: &str) -> Option<Vec<TreeChange>> {
+    changes.retain(|c| is_tracked(&c.path));
+    let arriving: HashSet<String> = changes.iter().filter(|c| c.new_oid.is_some()).map(|c| c.path.to_lowercase()).collect();
+    let lone: Vec<String> = changes.iter().filter(|c| c.new_oid.is_none() && !arriving.contains(&c.path.to_lowercase())).map(|c| c.path.clone()).collect();
+    if lone.is_empty() {
+        return Some(changes);
+    }
+    let mut left: HashMap<String, Vec<TreeChange>> = HashMap::new();
+    for file in files_of(ctx, target)? {
+        left.entry(file.path.to_lowercase()).or_default().push(file);
+    }
+    let survivor = |gone: &String| left.get(&gone.to_lowercase())?.iter().find(|f| ctx.disk.same_entry(&ctx.abs(&f.path), &ctx.abs(gone))).cloned();
+    let survivors: Vec<TreeChange> = lone.iter().filter_map(survivor).collect();
+    let mut listed: HashSet<String> = HashSet::new();
+    changes.extend(survivors.into_iter().filter(|f| listed.insert(f.path.clone())));
+    Some(changes)
+}
+
 fn apply_changes(ctx: &PullContext<'_>, changes: &[TreeChange], stamp: &str) -> Result<Applied, PullFailure> {
-    let relevant: Vec<&TreeChange> = changes.iter().filter(|c| is_tracked(&c.path)).collect();
+    let relevant: Vec<&TreeChange> = changes.iter().collect();
     let looks = look_at_files(ctx, &relevant.iter().map(|c| ctx.abs(&c.path)).collect::<Vec<_>>()).map_err(PullFailure::plain)?;
     let look_of = |file: &Path| looks.iter().find(|(f, _)| f == file).map(|(_, l)| l.clone());
     let mut groups: Vec<(String, Vec<&TreeChange>)> = Vec::new();
@@ -330,21 +549,30 @@ fn apply_changes(ctx: &PullContext<'_>, changes: &[TreeChange], stamp: &str) -> 
         }
     }
     let mut applied = Applied { changed: Vec::new(), copies: Vec::new() };
+    respell_folders(ctx, &relevant).map_err(|e| applied.failure(io_text(&e)))?;
+    let same = |one: &TreeChange, other: &TreeChange| ctx.disk.same_entry(&ctx.abs(&one.path), &ctx.abs(&other.path));
+    let is_as_committed = |c: &TreeChange| look_of(&ctx.abs(&c.path)).map(|l| l.oid) == c.old_oid;
     for (_, group) in &groups {
-        let gone = group.iter().find(|c| c.new_oid.is_none());
-        let arriving = group.iter().find(|c| c.new_oid.is_some());
-        if let (Some(gone), Some(arriving)) = (gone, arriving)
-            && gone.path != arriving.path
-        {
-            let (from, to) = (ctx.abs(&gone.path), ctx.abs(&arriving.path));
-            let look = look_of(&from);
+        let (mut leaving, arrivals): (Vec<&TreeChange>, Vec<&TreeChange>) = group.iter().partition(|c| c.new_oid.is_none());
+        let mut placed: Vec<&TreeChange> = Vec::new();
+        for arriving in arrivals {
+            let to = ctx.abs(&arriving.path);
             let data = blob_of(ctx, arriving).map_err(|e| applied.failure(e))?;
-            let moved = match &look {
-                None => write_if_still(ctx.disk, &to, &data, None).map_err(|e| applied.failure(io_text(&e)))?,
-                Some(look) if Some(&look.oid) == gone.old_oid.as_ref() && still_as_looked(ctx.disk, &from, Some(look)) => {
-                    rename_by_case(ctx.disk, &from, &to, &data).map_err(|e| applied.failure(io_text(&e)))?
+            if let Some(twin) = placed.iter().find(|c| same(c, arriving)) {
+                if twin.new_oid != arriving.new_oid {
+                    let copy = write_copy(ctx, &to, &data, stamp).map_err(|e| applied.failure(io_text(&e)))?;
+                    applied.copies.push(copy);
                 }
-                Some(look) => Some(&look.oid) == arriving.new_oid.as_ref(),
+                continue;
+            }
+            placed.push(arriving);
+            let is_new_name = arriving.old_oid.is_none() && !ctx.disk.may_exist(&to);
+            let gone = leaving.iter().position(|c| is_as_committed(c) && (is_new_name || same(c, arriving))).map(|i| ctx.abs(&leaving.remove(i).path));
+            let look = look_of(gone.as_deref().unwrap_or(&to));
+            let moved = match &gone {
+                Some(from) => still_as_looked(ctx.disk, from, look.as_ref()) && rename_by_case(ctx.disk, from, &to, &data).map_err(|e| applied.failure(io_text(&e)))?,
+                None if look.as_ref().is_some_and(|l| Some(&l.oid) == arriving.new_oid.as_ref()) => continue,
+                None => is_as_committed(arriving) && write_if_still(ctx.disk, &to, &data, look.as_ref()).map_err(|e| applied.failure(io_text(&e)))?,
             };
             if moved {
                 applied.changed.push(arriving.path.clone());
@@ -352,30 +580,14 @@ fn apply_changes(ctx: &PullContext<'_>, changes: &[TreeChange], stamp: &str) -> 
                 let copy = write_copy(ctx, &to, &data, stamp).map_err(|e| applied.failure(io_text(&e)))?;
                 applied.copies.push(copy);
             }
-            continue;
         }
-        for c in group {
-            let file = ctx.abs(&c.path);
-            let look = look_of(&file);
-            let untouched = look.as_ref().map(|l| &l.oid) == c.old_oid.as_ref();
-            if c.new_oid.is_none() {
-                if untouched && look.is_some() && still_as_looked(ctx.disk, &file, look.as_ref()) {
-                    (ctx.discard)(&file).map_err(|e| applied.failure(io_text(&e)))?;
-                    applied.changed.push(c.path.clone());
-                }
+        for gone in leaving {
+            let file = ctx.abs(&gone.path);
+            if !is_as_committed(gone) || placed.iter().any(|c| same(c, gone)) || !still_as_looked(ctx.disk, &file, look_of(&file).as_ref()) {
                 continue;
             }
-            if look.as_ref().is_some_and(|l| Some(&l.oid) == c.new_oid.as_ref()) {
-                continue;
-            }
-            let data = blob_of(ctx, c).map_err(|e| applied.failure(e))?;
-            let written = untouched && write_if_still(ctx.disk, &file, &data, look.as_ref()).map_err(|e| applied.failure(io_text(&e)))?;
-            if written {
-                applied.changed.push(c.path.clone());
-            } else {
-                let copy = write_copy(ctx, &file, &data, stamp).map_err(|e| applied.failure(io_text(&e)))?;
-                applied.copies.push(copy);
-            }
+            (ctx.discard)(&file).map_err(|e| applied.failure(io_text(&e)))?;
+            applied.changed.push(gone.path.clone());
         }
     }
     Ok(applied)
@@ -433,7 +645,8 @@ pub fn pull_into(ctx: &PullContext<'_>) -> Result<Pulled, PullFailure> {
             return Err(PullFailure::plain(format!("merge failed: {}", or_text(m.error, "no tree"))));
         }
         let resolved = if entries.is_empty() { Some((tree, Vec::new())) } else { resolve_conflicts(ctx, &tree, &entries, &stamp) };
-        let Some((tree, copies)) = resolved else { return Err(PullFailure::plain("could not settle the conflicts")) };
+        let settled = resolved.and_then(|(tree, copies)| settle_spellings(ctx, &tree, copies, ours, &theirs, &stamp));
+        let Some((tree, copies)) = settled else { return Err(PullFailure::plain("could not settle the conflicts")) };
         let message = format!("sync {stamp}");
         let mut args: Vec<&str> = AUTHOR.to_vec();
         args.extend(["commit-tree", &tree, "-p", ours, "-p", &theirs, "-m", &message]);
@@ -453,6 +666,9 @@ pub fn pull_into(ctx: &PullContext<'_>) -> Result<Pulled, PullFailure> {
         return Err(PullFailure::plain(or_text(diff.error, "could not compare versions")));
     }
     let changes = if ours.is_some() { parse_diff_tree(&diff.stdout) } else { parse_ls_tree(&diff.stdout) };
+    let Some(changes) = with_survivors(ctx, changes, &target) else {
+        return Err(PullFailure::plain("could not list the new version".to_owned()));
+    };
     let applied = apply_changes(ctx, &changes, &stamp)?;
     let mut update = vec!["update-ref", "-m", "notes sync", "HEAD", &target];
     if let Some(ours) = ours.as_deref() {
