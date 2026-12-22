@@ -286,6 +286,31 @@ fn rename_by_case(disk: &dyn Disk, from: &Path, to: &Path, data: &[u8]) -> std::
     Ok(true)
 }
 
+fn folder_respellings(groups: &[(String, Vec<&TreeChange>)]) -> HashSet<(String, String)> {
+    let folder = |c: &TreeChange| c.path.rsplit_once('/').map(|(dir, _)| dir.to_owned());
+    groups
+        .iter()
+        .filter_map(|(_, group)| {
+            let gone = group.iter().find(|c| c.new_oid.is_none())?;
+            let arriving = group.iter().find(|c| c.new_oid.is_some())?;
+            Some((folder(gone)?, folder(arriving)?))
+        })
+        .filter(|(old, new)| old != new)
+        .collect()
+}
+
+fn respell_folder(disk: &dyn Disk, tree: &Path, old: &str, new: &str) -> std::io::Result<()> {
+    let mut parent = tree.to_path_buf();
+    for (old, new) in old.split('/').zip(new.split('/')) {
+        let (from, to) = (parent.join(old), parent.join(new));
+        if old != new && disk.same_entry(&from, &to) {
+            disk.rename(&from, &to)?;
+        }
+        parent = to;
+    }
+    Ok(())
+}
+
 fn write_copy(ctx: &PullContext<'_>, file: &Path, data: &[u8], stamp: &str) -> std::io::Result<String> {
     let dir = file.parent().unwrap_or(ctx.tree);
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -330,6 +355,9 @@ fn apply_changes(ctx: &PullContext<'_>, changes: &[TreeChange], stamp: &str) -> 
         }
     }
     let mut applied = Applied { changed: Vec::new(), copies: Vec::new() };
+    for (old, new) in folder_respellings(&groups) {
+        respell_folder(ctx.disk, ctx.tree, &old, &new).map_err(|e| applied.failure(io_text(&e)))?;
+    }
     for (_, group) in &groups {
         let gone = group.iter().find(|c| c.new_oid.is_none());
         let arriving = group.iter().find(|c| c.new_oid.is_some());

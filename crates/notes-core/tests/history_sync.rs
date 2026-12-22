@@ -277,6 +277,51 @@ fn renames_on_one_computer_reach_the_other_including_a_case_only_rename() {
 }
 
 #[test]
+fn a_case_only_folder_rename_reaches_the_other_computer_and_is_not_undone_by_later_syncs() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    a.put("outer/inner/One.md", "one\n");
+    a.put("outer/inner/Two.md", "two\n");
+    a.sync(T0);
+    b.sync(T0);
+    fs::rename(a.at("outer/inner"), a.at("outer/Inner")).expect("rename");
+    fs::rename(a.at("outer"), a.at("Outer")).expect("rename");
+    assert_eq!(a.sync(T0 + 1000), SyncResult::Done);
+    assert_eq!(b.sync(T0 + 2000), SyncResult::Done);
+    let renamed = git(remote.path(), &["rev-parse", "main"]);
+    for round in 0..2 {
+        assert_eq!(b.sync(T0 + 3000 + round), SyncResult::Done);
+        assert_eq!(a.sync(T0 + 4000 + round), SyncResult::Done);
+    }
+    assert_eq!(git(remote.path(), &["rev-parse", "main"]), renamed, "nothing renames it back");
+    for c in [&a, &b] {
+        assert_eq!(c.files(), ["Outer/Inner/One.md", "Outer/Inner/Two.md"]);
+        assert_eq!(c.text("Outer/Inner/One.md"), "one\n");
+    }
+}
+
+#[test]
+fn a_folder_that_cannot_be_renamed_yet_fails_the_sync_and_the_next_one_finishes() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let faults = Arc::new(Faults::default());
+    let mut b = Computer::with_disk(remote.path(), Some(Arc::new(FaultyDisk(Arc::clone(&faults)))), Vec::new());
+    a.put("folder/Note.md", "note\n");
+    a.sync(T0);
+    b.sync(T0);
+    fs::rename(a.at("folder"), a.at("Folder")).expect("rename");
+    a.sync(T0 + 1000);
+    *faults.refused_moves.lock().expect("faults") = Some("Folder");
+    let failed = b.sync(T0 + 2000);
+    assert!(matches!(&failed, SyncResult::Failed(e) if e.contains("locked")), "{failed:?}");
+    assert_eq!(b.text("folder/Note.md"), "note\n");
+    *faults.refused_moves.lock().expect("faults") = None;
+    assert_eq!(b.sync(T0 + 3000), SyncResult::Done);
+    assert_eq!(b.files(), ["Folder/Note.md"]);
+}
+
+#[test]
 fn a_note_kept_out_of_history_never_reaches_the_remote() {
     let remote = bare();
     let mut a = Computer::with_disk(remote.path(), None, vec!["Diary.md".to_owned()]);

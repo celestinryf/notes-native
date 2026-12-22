@@ -634,16 +634,27 @@ impl History {
 
     fn unstage(&self, tree: &Path, rels: &[String]) -> GitRun {
         let input: Vec<String> = rels.iter().map(|rel| format!(":(icase,literal){rel}")).collect();
-        self.in_tree(tree, &["rm", "--cached", "-f", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"], Some(LONG_TIMEOUT), Some(&input.join("\0")))
+        self.in_tree(tree, &["rm", "--cached", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"], Some(LONG_TIMEOUT), Some(&input.join("\0")))
     }
 
     fn unstage_old_spellings(&self, tree: &Path) -> GitRun {
-        let listed = self.in_tree(tree, &["-c", "core.ignorecase=false", "ls-files", "--others", "--exclude-standard", "-z"], Some(LONG_TIMEOUT), None);
-        if !listed.ok() {
-            return listed;
+        let exclude_linked = format!(":(exclude){LINKED_DIR}");
+        let list = |args: &[&str]| self.in_tree(tree, &[args, &["-z", "--", ".", &exclude_linked]].concat(), Some(LONG_TIMEOUT), None);
+        let untracked = list(&["-c", "core.ignorecase=false", "ls-files", "--others", "--exclude-standard"]);
+        if !untracked.ok() {
+            return untracked;
         }
-        let new_names: Vec<String> = listed.stdout.split('\0').filter(|rel| !rel.is_empty() && !rel.ends_with('/')).map(str::to_owned).collect();
-        if new_names.is_empty() { listed } else { self.unstage(tree, &new_names) }
+        let on_disk: HashMap<String, &str> = untracked.stdout.split('\0').filter(|rel| !rel.is_empty()).map(|rel| (rel.to_lowercase(), rel)).collect();
+        if on_disk.is_empty() {
+            return untracked;
+        }
+        let tracked = list(&["ls-files"]);
+        if !tracked.ok() {
+            return tracked;
+        }
+        let same_file = |old: &str| on_disk.get(&old.to_lowercase()).is_some_and(|new| self.disk.same_entry(&tree.join(old), &tree.join(new)));
+        let old_spellings: String = tracked.stdout.split('\0').filter(|rel| same_file(rel)).map(|rel| format!("{rel}\0")).collect();
+        if old_spellings.is_empty() { tracked } else { self.in_tree(tree, &["update-index", "--force-remove", "-z", "--stdin"], Some(LONG_TIMEOUT), Some(&old_spellings)) }
     }
 
     fn add_tree(&self, tree: &Path) -> GitRun {

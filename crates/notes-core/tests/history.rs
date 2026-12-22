@@ -237,6 +237,48 @@ fn a_case_only_rename_is_committed_when_the_old_name_was_staged_but_never_commit
     assert_eq!(git(h.dir(), &["show", "HEAD:Note.md"]), "one\ntwo\nthree");
 }
 
+#[test]
+fn a_case_only_rename_outside_ascii_leaves_one_name() {
+    let dir = tmp();
+    let tree = tmp();
+    let mut h = history_with(dir.path(), uniform_timing(10), tree_hooks(tree.path()));
+    h.configure(true, "");
+    write(&tree.path().join("école.md"), "school\n");
+    assert_eq!(h.commit(T0, None), CommitResult::Committed);
+    fs::rename(tree.path().join("école.md"), tree.path().join("École.md")).expect("rename");
+    assert_eq!(h.commit(T0, None), CommitResult::Committed);
+    assert_eq!(tracked(&h), ["École.md"]);
+}
+
+#[test]
+fn a_note_that_replaces_a_folder_of_the_same_name_is_committed() {
+    let dir = tmp();
+    let tree = tmp();
+    let mut h = history_with(dir.path(), uniform_timing(10), tree_hooks(tree.path()));
+    h.configure(true, "");
+    fs::create_dir(tree.path().join("Plan.md")).expect("mkdir");
+    write(&tree.path().join("Plan.md").join("a.md"), "inside\n");
+    assert_eq!(h.commit(T0, None), CommitResult::Committed);
+    fs::remove_dir_all(tree.path().join("Plan.md")).expect("remove the folder");
+    write(&tree.path().join("Plan.md"), "a note now\n");
+    assert_eq!(h.commit(T0, None), CommitResult::Committed);
+    assert_eq!(tracked(&h), ["Plan.md"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn two_notes_whose_names_differ_only_in_case_both_stay_where_the_disk_keeps_both() {
+    let dir = tmp();
+    let tree = tmp();
+    let mut h = history_with(dir.path(), uniform_timing(10), tree_hooks(tree.path()));
+    h.configure(true, "");
+    write(&tree.path().join("Note.md"), "upper\n");
+    assert_eq!(h.commit(T0, None), CommitResult::Committed);
+    write(&tree.path().join("note.md"), "lower\n");
+    assert_eq!(h.commit(T0, None), CommitResult::Committed);
+    assert_eq!(tracked(&h), ["Note.md", "note.md"]);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_commit_fails_and_the_next_one_works_when_git_cannot_list_the_new_files() {
