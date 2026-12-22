@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use notes_core::git::Git;
-use notes_core::history::{BlobBefore, CommitResult, FileCommit, History, HistoryOptions, Hooks, KeptOut, LinkedFile, parse_version};
+use notes_core::history::{BlobBefore, CommitResult, FileCommit, History, HistoryOptions, Hooks, KeptOut, parse_version};
 use notes_core::version_timing::{DEFAULT_TIMING, VersionTiming, uniform_timing};
 
 const T0: i64 = 1_700_000_000_000;
@@ -353,18 +353,24 @@ fn a_commit_fails_and_the_next_one_works_when_git_cannot_list_the_new_files() {
     assert_eq!(tracked(&h), ["note.md"]);
 }
 
+#[cfg(unix)]
 const A: &str = "a1111111-aaaa-4aaa-8aaa-111111111111";
+#[cfg(unix)]
 const B: &str = "b2222222-bbbb-4bbb-8bbb-222222222222";
+#[cfg(unix)]
 const G: &str = "c3333333-cccc-4ccc-8ccc-333333333333";
 
+#[cfg(unix)]
 fn at(id: &str, leaf: &str) -> String {
     format!(".linked/{}/{id}/{leaf}", &id[..2])
 }
 
-fn linked(id: &str, path: &Path) -> LinkedFile {
-    LinkedFile { id: id.to_owned(), file_path: path.to_path_buf() }
+#[cfg(unix)]
+fn linked(id: &str, path: &Path) -> notes_core::history::LinkedFile {
+    notes_core::history::LinkedFile { id: id.to_owned(), file_path: path.to_path_buf() }
 }
 
+#[cfg(unix)]
 fn linked_versions(h: &History, id: &str) -> Vec<String> {
     let commits = h.linked_history(id, Some(10));
     texts_of(h, &commits).1.into_iter().map(|t| t.expect("a version's text")).collect()
