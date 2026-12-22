@@ -11,6 +11,7 @@ use gpui_kit::{
 use notes_core::panes::Pane;
 use notes_core::text::derive_title;
 
+use crate::background::{Background, CloseAction};
 use crate::band::{
     CAPTION_CELL_W, CAPTION_H, Caption, LINE_H, LUCIDE_ICON_SIZE, Os, SEGOE_GLYPH_SIZE, TRAFFIC_LIGHTS, WINDOWS_CLOSE_HOVER, WINDOWS_CLOSE_HOVER_GLYPH, WindowCall,
     segoe_caption_font,
@@ -184,9 +185,15 @@ impl NotesWindow {
             cx.notify();
         });
         let closing = note_view.downgrade();
-        window.on_window_should_close(cx, move |_, cx| {
+        window.on_window_should_close(cx, move |window, cx| {
             let _ = closing.update(cx, |view, cx| view.flush(cx));
-            true
+            match Background::close_action(cx) {
+                CloseAction::Close => true,
+                CloseAction::Hide => {
+                    Background::hide(window, cx);
+                    false
+                }
+            }
         });
         let quitting = cx.on_app_quit(|this: &mut Self, cx| {
             this.note_view.update(cx, |view, cx| view.flush(cx));
