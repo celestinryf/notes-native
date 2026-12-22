@@ -39,3 +39,20 @@ test('the seeded generator repeats the same sequence for the same seed and stays
   assert.ok(draws.every((x) => x >= 0 && x < 1));
   assert.notDeepEqual(draws.slice(0, 10), Array.from({ length: 10 }, seeded(20261215).rand));
 });
+
+test('the Markdown generator refuses to run when its copy of wikiLinkRule no longer matches notes-app', () => {
+  const { WIKI_RULE_COPY, checkWikiRuleCopy, wikiRuleText } = require('./make-markdown-fixtures.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parity-wiki-'));
+  try {
+    const lines = Array.from({ length: 202 }, (_, i) => 'line ' + (i + 1)).concat(WIKI_RULE_COPY.split('\n'), ['after']);
+    fs.mkdirSync(path.join(dir, 'src', 'editor'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'editor', 'index.ts'), lines.join('\n'));
+    assert.equal(wikiRuleText(dir), WIKI_RULE_COPY);
+    assert.doesNotThrow(() => checkWikiRuleCopy(wikiRuleText(dir)));
+    assert.throws(() => checkWikiRuleCopy(WIKI_RULE_COPY.replace('0x28', '0x29')), /no longer matches/);
+    fs.writeFileSync(path.join(dir, 'src', 'editor', 'index.ts'), ['moved'].concat(lines).join('\n'));
+    assert.throws(() => checkWikiRuleCopy(wikiRuleText(dir)), /no longer matches/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

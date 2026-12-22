@@ -11,6 +11,7 @@ pub mod journal;
 pub mod js;
 pub mod links;
 pub mod locale;
+pub mod markdown;
 pub mod math;
 pub mod menu_commands;
 pub mod model;
