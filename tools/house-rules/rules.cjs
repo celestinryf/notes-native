@@ -24,21 +24,33 @@ function lineViolations(file, text) {
   return found;
 }
 
+function headerPath(text) {
+  const unquoted = text.startsWith('"') && text.endsWith('"') ? text.slice(1, -1) : text;
+  return unquoted.replace(/^b\//, '');
+}
+
 function addedLines(diff) {
   const lines = [];
   let file = null;
   let next = 0;
+  let inHeader = false;
   for (const raw of diff.split('\n')) {
-    if (raw.startsWith('+++ ')) {
-      file = raw === '+++ /dev/null' ? null : raw.replace(/^\+\+\+ b\//, '');
+    if (raw.startsWith('diff --git ')) {
+      inHeader = true;
+      file = null;
       continue;
+    }
+    if (inHeader) {
+      if (raw.startsWith('+++ ')) file = raw === '+++ /dev/null' ? null : headerPath(raw.slice(4));
+      if (!raw.startsWith('@@')) continue;
+      inHeader = false;
     }
     const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
     if (hunk) {
       next = Number(hunk[1]);
       continue;
     }
-    if (file === null || raw.startsWith('--- ')) continue;
+    if (file === null) continue;
     if (raw.startsWith('+')) {
       lines.push({ file, line: next, text: raw.slice(1) });
       next += 1;
@@ -62,8 +74,8 @@ function fileViolations(file, content) {
 }
 
 function commitViolations(commits) {
-  return commits.flatMap(({ sha, message }) =>
-    ATTRIBUTION.some((pattern) => pattern.test(message)) ? [{ where: `commit ${sha.slice(0, 12)}`, rule: 'AI attribution', text: message.split('\n')[0] }] : [],
+  return commits.flatMap(({ sha, message, author = '' }) =>
+    ATTRIBUTION.some((pattern) => pattern.test(message)) || /claude|anthropic/i.test(author) ? [{ where: `commit ${sha.slice(0, 12)}`, rule: 'AI attribution', text: message.split('\n')[0] }] : [],
   );
 }
 

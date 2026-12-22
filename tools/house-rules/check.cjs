@@ -19,14 +19,14 @@ function resolveBase(cwd, requested) {
 }
 
 function commitsSince(cwd, base) {
-  const log = git(['log', '--format=%H%x00%B%x01', `${base}..HEAD`], cwd);
+  const log = git(['log', '--format=%H%x00%an <%ae>%x00%B%x01', `${base}..HEAD`], cwd);
   return log
     .split('\x01')
     .map((entry) => entry.replace(/^\n/, ''))
     .filter((entry) => entry.includes('\x00'))
     .map((entry) => {
-      const [sha, message] = entry.split('\x00');
-      return { sha, message };
+      const [sha, author, message] = entry.split('\x00');
+      return { sha, author, message };
     });
 }
 
@@ -35,7 +35,7 @@ function check(cwd, requested) {
   if (base === null) {
     return { base: null, violations: [] };
   }
-  const diff = git(['diff', '--unified=0', '--no-color', '--no-ext-diff', base], cwd);
+  const diff = git(['-c', 'core.quotePath=false', 'diff', '--unified=0', '--no-color', '--no-ext-diff', base], cwd);
   const untracked = git(['ls-files', '--others', '--exclude-standard', '-z'], cwd).split('\0').filter(Boolean);
   const violations = [
     ...diffViolations(diff),

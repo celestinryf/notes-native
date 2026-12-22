@@ -72,6 +72,20 @@ test('added lines carry their new line numbers and skip removed ones', () => {
   ]);
 });
 
+test('an added line that starts with ++ is not read as a file header', () => {
+  const diff = diffOf('a.rs', ['++ y', '// hidden']);
+  assert.deepEqual(addedLines(diff), [
+    { file: 'a.rs', line: 1, text: '++ y' },
+    { file: 'a.rs', line: 2, text: '// hidden' },
+  ]);
+  assert.equal(diffViolations(diff).length, 1);
+});
+
+test('a quoted path from git keeps its code rules', () => {
+  const diff = ['diff --git "a/caf\u00e9.rs" "b/caf\u00e9.rs"', '--- "a/caf\u00e9.rs"', '+++ "b/caf\u00e9.rs"', '@@ -0,0 +1 @@', '+// note'].join('\n');
+  assert.deepEqual(diffViolations(diff), [{ where: 'caf\u00e9.rs:1', rule: 'code comment', text: '// note' }]);
+});
+
 test('diff violations point at file and line', () => {
   const found = diffViolations(diffOf('crates/a/src/lib.rs', ['fn a() {}', '// why'], 10));
   assert.deepEqual(found, [{ where: 'crates/a/src/lib.rs:11', rule: 'code comment', text: '// why' }]);
@@ -90,6 +104,8 @@ test('commit attribution fails and plain commits pass', () => {
   assert.equal(commitViolations([{ sha, message: 'feat: x\n\nCo-Authored-By: Claude <noreply@anthropic.com>' }]).length, 1);
   assert.equal(commitViolations([{ sha, message: 'feat: x\n\nGenerated with [Claude Code](https://claude.com)' }]).length, 1);
   assert.deepEqual(commitViolations([{ sha, message: 'feat: x\n\nCo-Authored-By: Pat <pat@example.com>' }]), []);
+  assert.equal(commitViolations([{ sha, author: 'Claude <noreply@anthropic.com>', message: 'feat: x\n' }]).length, 1);
+  assert.deepEqual(commitViolations([{ sha, author: 'Pat <pat@example.com>', message: 'feat: x\n' }]), []);
 });
 
 function repo() {
@@ -100,6 +116,7 @@ function repo() {
   run('config', 'user.name', 'Test');
   run('config', 'commit.gpgsign', 'false');
   fs.writeFileSync(path.join(dir, 'lib.rs'), 'fn a() {}\n');
+  fs.writeFileSync(path.join(dir, 'caf\u00e9.rs'), 'fn b() {}\n');
   run('add', '.');
   run('commit', '-q', '-m', 'chore: start');
   return { dir, run };
@@ -113,9 +130,11 @@ test('a real repo: committed, uncommitted and untracked changes are all checked'
     fs.writeFileSync(path.join(dir, 'lib.rs'), 'fn a() {}\n// committed\n');
     run('commit', '-qam', 'feat: x\n\nCo-Authored-By: Claude <noreply@anthropic.com>');
     fs.appendFileSync(path.join(dir, 'lib.rs'), '#[allow(dead_code)]\n');
+    fs.appendFileSync(path.join(dir, 'caf\u00e9.rs'), '// accented path\n');
     fs.writeFileSync(path.join(dir, 'new.cjs'), '// untracked\n');
     const rules = check(dir, base).violations.map((v) => `${v.where} ${v.rule}`).sort();
-    assert.equal(rules.length, 4);
+    assert.equal(rules.length, 5);
+    assert.ok(rules.includes('caf\u00e9.rs:2 code comment'));
     assert.ok(rules.includes('lib.rs:2 code comment'));
     assert.ok(rules.includes('lib.rs:3 suppressed check'));
     assert.ok(rules.includes('new.cjs:1 code comment'));

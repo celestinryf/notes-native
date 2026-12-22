@@ -31,7 +31,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
       - name: scripts/check.sh (house rules, fmt, clippy, tests with scenes, parity)
         env:
-          HOUSE_RULES_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before || 'origin/main' }}
+          HOUSE_RULES_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before || 'origin/main' }}
         run: scripts/check.sh
       - run: sudo "$(cargo test -p notes-core --test recycle_bin --locked --no-run --message-format=json | jq -r 'select(.executable != null) | .executable')"
       - uses: actions/upload-artifact@v6
