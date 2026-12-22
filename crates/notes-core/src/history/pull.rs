@@ -329,7 +329,8 @@ fn settle_spellings(ctx: &PullContext<'_>, merged_tree: &str, ours: &str, theirs
         let at = kept[&key];
         let (keep, keep_path) = (&files[at], &settled[at]);
         let texts = sides.one_note(&key);
-        let is_double = i != at && !sides.side_by_side(&keep.path, &file.path) && (texts.is_some() || ctx.disk.same_entry(&ctx.abs(&keep.path), &ctx.abs(&file.path)));
+        let is_double = i != at
+            && (settled[i] == *keep_path || !sides.side_by_side(&keep.path, &file.path) && (texts.is_some() || ctx.disk.same_entry(&ctx.abs(&keep.path), &ctx.abs(&file.path))));
         if !is_double && settled[i] == file.path {
             continue;
         }

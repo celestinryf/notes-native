@@ -378,6 +378,26 @@ fn a_note_renamed_two_ways_with_the_same_line_edited_keeps_both_texts_and_no_con
 }
 
 #[test]
+fn two_new_notes_of_one_name_in_a_folder_renamed_two_ways_are_both_kept() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    a.put("folder/one.md", "one\n");
+    a.sync(T0);
+    b.sync(T0);
+    for (c, name) in [(&a, "FOLDER"), (&b, "Folder")] {
+        fs::rename(c.at("folder"), c.at(name)).expect("rename");
+        c.put(&format!("{name}/new.md"), &format!("from {name}\n"));
+    }
+    settle(remote.path(), &mut a, &mut b);
+    let files = b.files();
+    assert_eq!(files.len(), 3, "{files:?}");
+    let copy = files.iter().find(|f| f.contains("(conflict ")).expect("the conflict copy");
+    assert_eq!(b.text("Folder/new.md"), "from Folder\n");
+    assert_eq!(b.text(copy), "from FOLDER\n");
+}
+
+#[test]
 fn deleting_one_of_two_spellings_of_a_note_elsewhere_keeps_the_other_one_here() {
     let remote = bare();
     let mut a = Computer::new(remote.path());
