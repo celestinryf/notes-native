@@ -6,9 +6,10 @@ use gpui_kit::App;
 use notes_app::app_menu;
 use notes_app::args::{self, Launch};
 use notes_app::assets::{Assets, load_fonts};
-use notes_app::background::{Background, HIDES_ON_CLOSE, Quit, Wake, system_shower};
+use notes_app::background::{Background, HIDES_ON_CLOSE, Quit, Wake, starts_hidden, system_shower};
 use notes_app::hotkey::SystemHotkeys;
 use notes_app::library::{open, write_sample_library};
+use notes_app::system_settings::{HAS_LOGIN_ITEM, LoginItem, NO_LOGIN_ITEM_ENV, System, manages_login, system_calls};
 use notes_app::window;
 use tempfile::TempDir;
 
@@ -30,9 +31,13 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let login = (HAS_LOGIN_ITEM && manages_login(std::env::var(NO_LOGIN_ITEM_ENV).ok().as_deref()))
+        .then(|| std::env::current_exe().ok().map(|exe| LoginItem { exe, args: launch.login_args() }))
+        .flatten();
+    let hidden = starts_hidden(launch.hidden, HIDES_ON_CLOSE);
     let (dir, mut sample) = match launch {
-        Launch { dir: Some(dir) } => (dir, None),
-        Launch { dir: None } => match sample_folder() {
+        Launch { dir: Some(dir), .. } => (dir, None),
+        Launch { dir: None, .. } => match sample_folder() {
             Ok(sample) => (sample.path().to_path_buf(), Some(sample)),
             Err(err) => {
                 eprintln!("notes: could not write the sample library: {err}");
@@ -61,6 +66,7 @@ fn main() -> ExitCode {
         let preferred = library.store.settings().hotkey.clone();
         let data_dir = library.store.dir.clone();
         Background::install(Box::new(SystemHotkeys::new()), system_shower(), HIDES_ON_CLOSE, cx);
+        System::install(system_calls(), login, cx);
         cx.on_action(|_: &Quit, cx| Background::quit(cx));
         app_menu::install("Notes", cx);
         let (send, wakes) = async_channel::unbounded();
@@ -85,6 +91,14 @@ fn main() -> ExitCode {
                     },
                     cx,
                 );
+                Background::on_settings_change(
+                    |settings, cx| {
+                        if let Some(tray) = cx.try_global::<Tray>() {
+                            tray.refresh_settings(settings.open_at_login, settings.always_on_top);
+                        }
+                    },
+                    cx,
+                );
             }
         }
         Background::register(&preferred, cx);
@@ -94,10 +108,15 @@ fn main() -> ExitCode {
             }
         })
         .detach();
-        let options = window::window_options(cx);
+        let options = window::launch_options(hidden, cx);
         let opening = window::open(library, options, cx);
         cx.spawn(async move |cx| match opening.await {
-            Ok((handle, _)) => cx.update(|cx| Background::set_window(handle, data_dir, cx)),
+            Ok((handle, _)) => cx.update(|cx| {
+                Background::set_window(handle, data_dir, cx);
+                if hidden {
+                    Background::start_hidden(cx);
+                }
+            }),
             Err(err) => eprintln!("notes: could not open the window: {err}"),
         })
         .detach();

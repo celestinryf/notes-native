@@ -3,9 +3,16 @@ use std::rc::Rc;
 
 use gpui_kit::{AnyWindowHandle, App, Global, Window, actions};
 
+use notes_core::model::Settings;
+
 use crate::hotkey::{HotkeyState, Registrar, register_hotkey};
+use crate::window::NotesWindow;
 
 pub const HIDES_ON_CLOSE: bool = cfg!(any(windows, target_os = "macos"));
+
+pub fn starts_hidden(asked: bool, hides_on_close: bool) -> bool {
+    asked && hides_on_close
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shown {
@@ -27,6 +34,13 @@ pub enum TrayAction {
     Show,
     OpenDataFolder,
     Quit,
+    Setting(SystemToggle),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemToggle {
+    OpenAtLogin,
+    AlwaysOnTop,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,12 +52,16 @@ pub enum TrayClick {
 pub const MENU_TOGGLE: &str = "toggle";
 pub const MENU_OPEN_DATA_FOLDER: &str = "open-data-folder";
 pub const MENU_QUIT: &str = "quit";
+pub const MENU_OPEN_AT_LOGIN: &str = "open-at-login";
+pub const MENU_ALWAYS_ON_TOP: &str = "always-on-top";
 
 pub fn menu_action(id: &str) -> Option<TrayAction> {
     match id {
         MENU_TOGGLE => Some(TrayAction::Toggle),
         MENU_OPEN_DATA_FOLDER => Some(TrayAction::OpenDataFolder),
         MENU_QUIT => Some(TrayAction::Quit),
+        MENU_OPEN_AT_LOGIN => Some(TrayAction::Setting(SystemToggle::OpenAtLogin)),
+        MENU_ALWAYS_ON_TOP => Some(TrayAction::Setting(SystemToggle::AlwaysOnTop)),
         _ => None,
     }
 }
@@ -74,6 +92,8 @@ pub type Shower = Rc<dyn Fn(Shown, &mut Window, &mut App)>;
 
 type HotkeyCallback = Rc<dyn Fn(&HotkeyState, &mut App)>;
 
+type SettingsCallback = Rc<dyn Fn(&Settings, &mut App)>;
+
 pub struct Background {
     hides_on_close: bool,
     quitting: bool,
@@ -84,6 +104,7 @@ pub struct Background {
     registrar: Box<dyn Registrar>,
     shower: Shower,
     on_hotkey: Option<HotkeyCallback>,
+    on_settings: Option<SettingsCallback>,
 }
 
 impl Global for Background {}
@@ -94,7 +115,18 @@ impl Background {
     }
 
     pub fn install(registrar: Box<dyn Registrar>, shower: Shower, hides_on_close: bool, cx: &mut App) {
-        cx.set_global(Self { hides_on_close, quitting: false, hidden: false, window: None, data_dir: None, hotkey: HotkeyState::none(""), registrar, shower, on_hotkey: None });
+        cx.set_global(Self {
+            hides_on_close,
+            quitting: false,
+            hidden: false,
+            window: None,
+            data_dir: None,
+            hotkey: HotkeyState::none(""),
+            registrar,
+            shower,
+            on_hotkey: None,
+            on_settings: None,
+        });
     }
 
     pub fn hotkey(cx: &App) -> Option<HotkeyState> {
@@ -112,6 +144,24 @@ impl Background {
     pub fn on_hotkey_change(callback: impl Fn(&HotkeyState, &mut App) + 'static, cx: &mut App) {
         if let Some(this) = Self::state(cx) {
             this.on_hotkey = Some(Rc::new(callback));
+        }
+    }
+
+    pub fn on_settings_change(callback: impl Fn(&Settings, &mut App) + 'static, cx: &mut App) {
+        if let Some(this) = Self::state(cx) {
+            this.on_settings = Some(Rc::new(callback));
+        }
+    }
+
+    pub fn settings_changed(settings: &Settings, cx: &mut App) {
+        if let Some(callback) = Self::state(cx).and_then(|this| this.on_settings.clone()) {
+            callback(settings, cx);
+        }
+    }
+
+    pub fn start_hidden(cx: &mut App) {
+        if let Some(this) = Self::state(cx) {
+            this.hidden = true;
         }
     }
 
@@ -142,6 +192,10 @@ impl Background {
                 }
             }
             Wake::Tray(TrayAction::Quit) => Self::quit(cx),
+            Wake::Tray(TrayAction::Setting(toggle)) => {
+                let Some(handle) = cx.try_global::<Self>().and_then(|this| this.window).and_then(|h| h.downcast::<NotesWindow>()) else { return };
+                let _ = handle.update(cx, |view, window, cx| view.toggle_system_setting(toggle, window, cx));
+            }
         }
     }
 

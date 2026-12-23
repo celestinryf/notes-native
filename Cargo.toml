@@ -35,8 +35,8 @@ base64 = "0.22.1"
 tree-sitter = "0.27.2"
 objc2 = "0.6.5"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSObjCRuntime", "NSRange", "NSString"] }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSSpellChecker"] }
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Com", "Win32_UI_WindowsAndMessaging"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSResponder", "NSSpellChecker", "NSView", "NSWindow"] }
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Com", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }
 global-hotkey = "0.11.0"
 tray-icon = { version = "0.28.0", default-features = false }
 async-channel = "2.5.0"
