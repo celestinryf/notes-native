@@ -146,3 +146,46 @@ async fn the_window_gets_a_read_only_library_while_notes_app_runs(cx: &mut TestA
     let refused = view.read_with(cx, |v, _| v.library().disk.as_ref().map(|d| d.refused()));
     assert_eq!(refused.map(|r| r.first().map(|(write, _)| *write)), Some(Some(Write::CreateDirAll)), "the store's writes go to the read-only disk");
 }
+
+fn lock_text(dir: &Path) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(dir.join(LOCK_FILE)).expect("another program can read the lock file while it is held")).expect("the lock file holds JSON")
+}
+
+#[test]
+fn the_lock_file_holds_this_process_s_pid_while_open_and_after() {
+    let dir = library();
+    let opened = open_with(dir.path(), false, &dead);
+    assert!(opened.holds_lock());
+    assert_eq!(lock_text(dir.path()), json!({ "pid": std::process::id() }));
+    drop(opened);
+    assert_eq!(lock_text(dir.path()), json!({ "pid": std::process::id() }), "the file stays after the library closes");
+}
+
+#[test]
+fn an_old_pid_in_the_lock_file_is_replaced_whole() {
+    let dir = library();
+    fs::write(dir.path().join(LOCK_FILE), json!({ "pid": 4_000_000_000_u32, "note": "x".repeat(200) }).to_string()).expect("an old lock file");
+    let opened = open_with(dir.path(), false, &dead);
+    assert_eq!(lock_text(dir.path()), json!({ "pid": std::process::id() }));
+    drop(opened);
+}
+
+#[test]
+fn a_second_copy_leaves_the_first_copy_s_pid_alone() {
+    let dir = library();
+    let first = open_with(dir.path(), false, &dead);
+    fs::write(dir.path().join(LOCK_FILE), b"{\"pid\": 7}").expect("the holder's pid is readable and writable by it");
+    let second = open_with(dir.path(), false, &dead);
+    assert_eq!(second.mode, Mode::ReadOnly { reason: ReadOnlyReason::OtherCopyRunning });
+    assert_eq!(lock_text(dir.path()), json!({ "pid": 7 }));
+    drop(second);
+    drop(first);
+}
+
+#[test]
+fn the_sample_library_writes_no_lock_file() {
+    let dir = library();
+    let sample = open_with(dir.path(), true, &dead);
+    assert!(!dir.path().join(LOCK_FILE).exists());
+    drop(sample);
+}

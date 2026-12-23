@@ -9,6 +9,7 @@ use notes_app::app_menu;
 use notes_app::args::{self, Launch};
 use notes_app::assets::{Assets, load_fonts};
 use notes_app::background::{Background, HIDES_ON_CLOSE, Quit, Wake, starts_hidden, system_shower};
+use notes_app::data_folder::{Os, default_folder, system_env};
 use notes_app::hotkey::SystemHotkeys;
 use notes_app::library::{Mode, open, write_sample_library};
 use notes_app::system_settings::{HAS_LOGIN_ITEM, NO_LOGIN_ITEM_ENV, System, login_item, system_calls};
@@ -38,11 +39,18 @@ fn main() -> ExitCode {
     let login_args = launch.dir.is_some().then(|| launch.login_args());
     let hidden = starts_hidden(launch.hidden, HIDES_ON_CLOSE);
     let (dir, mut sample) = match launch {
-        Launch { dir: Some(dir), .. } => (dir, None),
-        Launch { dir: None, .. } => match sample_folder() {
+        Launch { sample: true, .. } => match sample_folder() {
             Ok(sample) => (sample.path().to_path_buf(), Some(sample)),
             Err(err) => {
                 eprintln!("notes: could not write the sample library: {err}");
+                return ExitCode::FAILURE;
+            }
+        },
+        Launch { dir: Some(dir), .. } => (dir, None),
+        Launch { dir: None, .. } => match default_folder(Os::CURRENT, &system_env, std::env::home_dir().as_deref()) {
+            Ok(dir) => (dir, None),
+            Err(err) => {
+                eprintln!("notes: could not open notes-app's data folder: {err}\n{}", args::USAGE);
                 return ExitCode::FAILURE;
             }
         },

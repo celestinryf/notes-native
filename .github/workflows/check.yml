@@ -64,7 +64,7 @@ jobs:
         env:
           GPUI_KIT_DRIVER: stdin
           GPUI_KIT_DRIVER_SIZE: 1280x800
-        run: printf 'screenshot target/scenes/main-light.png\n' | cargo run -p notes-app --features gpui-kit/driver --locked
+        run: printf 'screenshot target/scenes/main-light.png\n' | cargo run -p notes-app --features gpui-kit/driver --locked -- --sample
       - uses: actions/upload-artifact@v6
         with:
           name: scenes-${{ matrix.os }}

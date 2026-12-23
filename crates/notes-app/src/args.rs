@@ -1,12 +1,14 @@
 use std::path::PathBuf;
 
-pub const USAGE: &str = "usage: notes [--dir <path>] [--hidden]";
+pub const USAGE: &str = "usage: notes [--dir <path> | --sample] [--hidden]";
 pub const HIDDEN: &str = "--hidden";
+pub const SAMPLE: &str = "--sample";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Launch {
     pub dir: Option<PathBuf>,
     pub hidden: bool,
+    pub sample: bool,
 }
 
 impl Launch {
@@ -32,8 +34,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Launch, String> {
                 None => return Err("--dir needs a folder".to_owned()),
             },
             HIDDEN => launch.hidden = true,
+            SAMPLE => launch.sample = true,
             other => return Err(format!("unknown argument {other:?}")),
         }
+    }
+    if launch.sample && launch.dir.is_some() {
+        return Err("--dir and --sample can't be used together".to_owned());
     }
     Ok(launch)
 }
