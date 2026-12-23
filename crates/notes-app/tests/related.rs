@@ -26,6 +26,7 @@ const ALONE: &str = "aaaa0005-0000-4000-8000-000000000005";
 const OLD: &str = "aaaa0006-0000-4000-8000-000000000006";
 const SECRET: &str = "aaaa0007-0000-4000-8000-000000000007";
 const GONE: &str = "aaaa0008-0000-4000-8000-000000000008";
+const LOOSE: &str = "aaaa0009-0000-4000-8000-000000000009";
 
 fn note(id: &str, title: &str, body: &str, tags: &[&str], updated: i64) -> Value {
     json!({ "id": id, "title": title, "body": body, "tags": tags, "folderId": null, "pinned": false, "createdAt": NOW - 60 * MINUTE, "updatedAt": updated })
@@ -52,6 +53,7 @@ fn garden() -> Vec<Value> {
         note(SHED, "Shed", "Tools for the [plan](note://aaaa0001-0000-4000-8000-000000000001)", &[], NOW - 5 * MINUTE),
         note(BEDS, "Raised beds", "Cedar", &["garden", "spring"], NOW - 6 * MINUTE),
         note(ALONE, "Alone", "Nothing here", &[], NOW - 7 * MINUTE),
+        note(LOOSE, "Loose notes", "See [old](note://aaaa0006-0000-4000-8000-000000000006)", &[], NOW - 8 * MINUTE),
         trashed,
         secret,
     ]
@@ -194,4 +196,30 @@ fn a_read_only_library_shows_the_panel_under_the_rendered_note(cx: &mut TestAppC
     assert!(view.read_with(cx, |v, _| v.live_note().is_none()));
     let found = related(cx, &view).expect("rows");
     assert_eq!(titles(&found.outgoing), ["Seeds", "Deleted note"]);
+}
+
+#[gpui_kit::test]
+fn a_link_to_a_trashed_note_is_marked_in_the_trash_and_still_opens(cx: &mut TestAppContext) {
+    let (cx, window, _dir) = start(cx);
+    let view = show(cx, &window, LOOSE);
+    let found = related(cx, &view).expect("rows");
+    assert_eq!(titles(&found.outgoing), ["Old plan"]);
+    assert_eq!(found.outgoing[0].trashed, Some(true));
+    click(cx, "related-out-0");
+    assert_eq!(open_id(cx, &window).as_deref(), Some(OLD));
+}
+
+#[gpui_kit::test]
+fn a_plain_text_note_gets_the_panel_too(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("a scratch folder");
+    let mut notes = garden();
+    let path = dir.path().join("list.txt");
+    std::fs::write(&path, "see note://aaaa0002-0000-4000-8000-000000000002").expect("the text file");
+    notes.push(json!({ "id": "aaaa000a-0000-4000-8000-00000000000a", "title": "List", "body": "see note://aaaa0002-0000-4000-8000-000000000002", "tags": [], "folderId": null, "pinned": false, "filePath": path.to_string_lossy(), "fileKind": "text", "createdAt": NOW, "updatedAt": NOW }));
+    write(dir.path(), &library(notes));
+    let (cx, window) = window_on(cx, writable(dir.path()));
+    let view = show(cx, &window, "aaaa000a-0000-4000-8000-00000000000a");
+    let found = related(cx, &view).expect("rows");
+    assert_eq!(titles(&found.outgoing), ["Seeds"]);
+    assert!(cx.debug_bounds("related-panel").is_some());
 }

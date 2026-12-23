@@ -19,13 +19,12 @@ use icu_locale_core::Locale;
 use notes_core::dates::Dates;
 use notes_core::files::{FileKind, FileRef, ext_of, is_plain_text_file, is_table_file, is_viewer_only_file};
 use notes_core::js;
+use notes_core::link_dialog::NOTE_SCHEME;
 use notes_core::locale::system_locale;
 use notes_core::model::Note;
 use notes_core::source_edit::{self, Edit, front_matter_lines, position};
 use notes_core::store::NotePatch;
 use notes_core::text::{count_lines, count_words};
-
-use notes_core::link_dialog::NOTE_SCHEME;
 
 use crate::highlight::{Syntax, grammar_for, highlighter_factory};
 use crate::library::{OpenLibrary, SharedLibrary};
@@ -781,7 +780,7 @@ impl NoteView {
             });
         }
         self.spell_check(note.as_deref(), cx);
-        let panel = (live || renders || self.shows_source).then(|| note.as_ref().map(|n| n.id.clone())).flatten();
+        let panel = note.as_ref().map(|n| n.id.clone());
         self.related.update(cx, |related, cx| related.show(panel, cx));
         self.note = note;
         self.refresh_spelling(cx);

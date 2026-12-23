@@ -63,10 +63,6 @@ impl RelatedPanel {
         self.related.as_ref().is_some_and(has_any)
     }
 
-    pub fn is_refreshing(&self) -> bool {
-        self.asking.is_some() || self.timer.is_some()
-    }
-
     pub fn show(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         if id != self.note_id {
             self.related = None;
