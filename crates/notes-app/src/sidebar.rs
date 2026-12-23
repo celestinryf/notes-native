@@ -12,7 +12,7 @@ use crate::folder_tree::{FolderTree, TreeKey};
 use crate::inline_menu::icon_path;
 use crate::library_dialog::HistoryLook;
 use crate::note_list::key_text;
-use crate::theme::{CONTROL_H, Color, Mode, R_MD, R_SM, ROW_H, S1, S2, T_MD, T_SM, T_XS, Theme};
+use crate::theme::{CONTROL_H, Color, DARK, Mode, R_MD, R_SM, ROW_H, S1, S2, T_MD, T_SM, T_XS, Theme};
 
 pub const INDENT: Pixels = px(24.0);
 pub const CHEVRON_BOX: Pixels = px(24.0);
@@ -113,7 +113,7 @@ pub fn guide_color(theme: &Theme, here: bool) -> Color {
     } else {
         match theme.mode {
             Mode::Light => theme.line_2,
-            Mode::Dark => Color { a: DARK_GUIDE_ALPHA, ..theme.cream },
+            Mode::Dark => Color { a: DARK_GUIDE_ALPHA, ..DARK.cream },
         }
     }
 }

@@ -33,6 +33,7 @@ pub mod spelling;
 pub mod store;
 pub mod text;
 pub mod text_diff;
+pub mod themes;
 pub mod tree_items;
 mod unique;
 pub mod value;

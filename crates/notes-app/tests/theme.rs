@@ -119,3 +119,73 @@ fn every_appearance_picks_its_theme() {
     assert_eq!(LIGHT.mode, Mode::Light);
     assert_eq!(DARK.mode, Mode::Dark);
 }
+
+#[test]
+fn css_colours_read_as_themes_mts_writes_them() {
+    assert_eq!(theme::css_color("#f47b3e"), Some(Color::hex(0xf47b3e)));
+    assert_eq!(theme::css_color("#F47B3E"), Some(Color::hex(0xf47b3e)));
+    assert_eq!(theme::css_color("rgba(42, 26, 18, 0.06)"), Some(Color::alpha(0x2a1a12, 0.06)));
+    assert_eq!(theme::css_color("transparent"), Some(Color::alpha(0x000000, 0.0)));
+    for bad in ["", "#fff", "rgb(1, 2, 3)", "rgba(1, 2, 3)", "rgba(300, 2, 3, 1)", "red"] {
+        assert_eq!(theme::css_color(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn a_derived_theme_takes_every_token_and_keeps_the_built_in_shadow_and_backdrop_rules() {
+    use notes_core::model::ColorSeed;
+    use notes_core::themes::{TOKENS, derive};
+    for (mode, seed) in [
+        (Mode::Light, ColorSeed { background: "#f2f5f7".into(), text: "#1b2530".into(), accent: "#2b6cb0".into() }),
+        (Mode::Dark, ColorSeed { background: "#141a21".into(), text: "#e3e9ef".into(), accent: "#5b9bd5".into() }),
+    ] {
+        let tokens = derive(&seed);
+        let theme = Theme::derived(&tokens, mode);
+        let ours = theme.colors();
+        for name in TOKENS.iter().filter(|n| **n != "float-shadow") {
+            let want = tokens.get(name).and_then(theme::css_color).unwrap_or_else(|| panic!("{name} reads"));
+            let got = ours.iter().find(|(n, _)| n == name).map(|(_, c)| *c).unwrap_or_else(|| panic!("{name} is in the theme"));
+            assert_eq!(got, want, "{mode:?} --{name}");
+        }
+        assert_eq!(theme.diff_add, Color { a: 0.24, ..theme.ok }, "diff-add is ok at 24%, as styles.css mixes it");
+        assert_eq!(theme.diff_del, Color { a: 0.22, ..theme.danger });
+        let built_in = Theme::of(mode);
+        assert_eq!(theme.backdrop, built_in.backdrop);
+        assert_eq!(theme.float_shadow, built_in.float_shadow, "{mode:?}: the lift in light, none in dark");
+    }
+}
+
+#[test]
+fn every_token_themes_mts_derives_reads_as_a_colour() {
+    let f: Value = serde_json::from_str(include_str!("../../notes-core/tests/fixtures/themes.json")).expect("the themes fixture parses");
+    for case in f["derived"].as_array().expect("derived") {
+        for (name, value) in case["tokens"].as_object().expect("tokens") {
+            if name != "float-shadow" {
+                let text = value.as_str().expect("a string");
+                assert!(theme::css_color(text).is_some(), "--{name}: {text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn equal_settings_share_one_derived_theme_and_the_dark_tree_guide_stays_the_stylesheet_one() {
+    use notes_core::model::Settings;
+    let slate = Settings { color_scheme: "slate".into(), ..Settings::default() };
+    let first = theme::for_settings(&slate, WindowAppearance::Dark);
+    let again = theme::for_settings(&slate.clone(), WindowAppearance::Dark);
+    assert!(std::ptr::eq(first, again), "one theme per set of colours");
+    assert_eq!(theme::for_settings(&Settings::default(), WindowAppearance::Dark), &DARK);
+    use notes_app::sidebar::guide_color;
+    assert_eq!(guide_color(first, false), guide_color(&DARK, false), "the dark guide is a fixed colour in styles.css");
+    let light = theme::for_settings(&slate, WindowAppearance::Light);
+    assert_eq!(guide_color(light, false), light.line_2, "the light guide follows the scheme's line-2");
+}
+
+#[test]
+fn the_theme_setting_picks_the_native_appearance_and_system_follows_the_os() {
+    assert_eq!(theme::forced_appearance("light"), Some(WindowAppearance::Light));
+    assert_eq!(theme::forced_appearance("dark"), Some(WindowAppearance::Dark));
+    assert_eq!(theme::forced_appearance("system"), None);
+    assert_eq!(theme::forced_appearance("sideways"), None);
+}
