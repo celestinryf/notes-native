@@ -1,6 +1,6 @@
 use notes_core::link_dialog::{
-    AS_TYPED_KEYS, CURRENT_LINK_KEYS, LINK_ROWS, LinkChoice, LinkNote, WEB_ADDRESS_KEYS, WebAddress, destination, escape_label, link_around, link_choices, matching_notes,
-    note_id_of, remove_link, set_link, web_address,
+    AS_TYPED_KEYS, CURRENT_LINK_KEYS, LINK_ROWS, LinkChoice, LinkNote, WEB_ADDRESS_KEYS, WebAddress, destination, escape_label, link_around, link_choices, link_range,
+    matching_notes, note_id_of, remove_link, set_link, web_address,
 };
 use notes_core::markdown::parse;
 use notes_core::source_edit::Edit;
@@ -232,4 +232,54 @@ fn removing_a_link_keeps_its_text_and_nothing_happens_without_a_link_or_a_select
     assert_eq!(&out[edit.selection], "garlic in October");
     assert_eq!(remove_link("no link here", &parse("no link here"), &(3..3)), None);
     assert_eq!(set_link("no link here", &parse("no link here"), &(3..3), "x"), None);
+}
+
+#[test]
+fn a_selection_that_overlaps_a_link_changes_that_links_address() {
+    let text = "Move the herbs [before spring](x) now";
+    let at = text.find("herbs").expect("the words");
+    let (out, _) = edit_with(text, at..at + "herbs [bef".len(), "https://y.example");
+    assert_eq!(out, "Move the herbs [before spring](https://y.example) now");
+    let (wider, _) = edit_with(text, 0..text.len(), "z");
+    assert_eq!(wider, "Move the herbs [before spring](z) now");
+    let removed = remove_link(text, &parse(text), &(0..8)).map(|e| e.range);
+    assert_eq!(removed, None, "a selection away from the link removes nothing");
+}
+
+#[test]
+fn a_selection_across_blocks_or_over_a_heading_marker_cannot_be_linked() {
+    let text = "First para\n\nSecond para";
+    assert_eq!(link_range(&parse(text), &(6..18)), None);
+    assert_eq!(set_link(text, &parse(text), &(6..18), "x"), None);
+    let heading = "## Plans";
+    assert_eq!(link_range(&parse(heading), &(0..8)), None, "the heading marker is not link text");
+    assert_eq!(link_range(&parse(heading), &(3..8)), Some(3..8));
+    let list = "- one\n- two";
+    assert_eq!(link_range(&parse(list), &(2..11)), None);
+    let code = "```\nlet a = 1;\n```";
+    assert_eq!(link_range(&parse(code), &(4..7)), None, "code blocks take no links");
+}
+
+#[test]
+fn a_selection_that_cuts_a_code_span_or_bold_grows_to_cover_it() {
+    let text = "run `npm test` and **then go** home";
+    let inside = text.find("npm").expect("the code");
+    assert_eq!(link_range(&parse(text), &(inside..inside + 3)), Some(inside - 1..inside + "npm test`".len()));
+    let (code, _) = edit_with(text, inside..inside + 3, "x");
+    assert_eq!(code, "run [`npm test`](x) and **then go** home");
+    let then = text.find("then").expect("the bold");
+    let (inside_bold, _) = edit_with(text, then..then + 4, "x");
+    assert_eq!(inside_bold, "run `npm test` and **[then](x) go** home", "a selection inside bold stays inside it");
+    let and = text.find("and").expect("the words");
+    let (across, _) = edit_with(text, and..then + 4, "x");
+    assert_eq!(across, "run `npm test` [and **then go**](x) home");
+}
+
+#[test]
+fn text_right_after_an_exclamation_mark_becomes_a_link_not_a_picture() {
+    let text = "Hi!there";
+    let (out, edit) = edit_with(text, 3..8, "x");
+    assert_eq!(out, r"Hi\![there](x)");
+    assert_eq!(&out[edit.selection], "there");
+    assert!(parse(&out)[0].inlines.iter().any(|i| matches!(i.kind, notes_core::markdown::InlineKind::Link { .. })));
 }

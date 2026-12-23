@@ -7,7 +7,7 @@ use std::time::Duration;
 use gpui_kit::{Entity, Focusable, Modifiers, TestAppContext, VisualTestContext, px, size};
 use notes_app::editor::{NoteView, SAVE_PAUSE, SaveState};
 use notes_app::library::{OpenLibrary, open};
-use notes_app::link_dialog::{LinkDialog, NO_MATCH, SELECT_FIRST};
+use notes_app::link_dialog::{LinkDialog, NO_MATCH, ONE_BLOCK, SELECT_FIRST};
 use notes_app::live::LiveNote;
 use notes_app::window::NotesWindow;
 use notes_core::link_dialog::CURRENT_LINK_KEYS;
@@ -299,4 +299,42 @@ fn ctrl_k_right_after_typing_a_link_finds_it_before_the_parse_lands(cx: &mut Tes
     assert_eq!(field(cx, &open), "https://example.com/trails");
     assert!(open.read_with(cx, |d, _| d.has_remove()));
     assert_ne!(toast(cx, &window).as_deref(), Some(SELECT_FIRST));
+}
+
+#[gpui_kit::test]
+fn note_shortcuts_and_a_backdrop_click_do_nothing_while_the_dialog_is_open(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("a scratch folder");
+    write(dir.path(), &library(garden()));
+    let (cx, window) = window_on(cx, writable(dir.path()));
+    let (_, live) = live_on(cx, &window, "n-ideas");
+    select(cx, &live, 0..0);
+    type_text(cx, "So. ");
+    let typed = text(cx, &live);
+    select(cx, &live, words("herbs").start + 4..words("herbs").end + 4);
+    link_key(cx);
+    assert!(dialog(cx, &live).is_some());
+    let primary = cx.update(|_, cx| if cx.platform_info().is_mac() { "cmd" } else { "ctrl" });
+    keys(cx, &format!("{primary}-z {primary}-b {primary}-i alt-enter"));
+    assert_eq!(text(cx, &live), typed, "undo, bold, italic and open-link stay with the dialog");
+    assert!(dialog(cx, &live).is_some());
+    let corner = cx.debug_bounds("link-backdrop").expect("the backdrop is drawn").origin;
+    cx.simulate_click(corner + gpui_kit::point(px(4.0), px(4.0)), Modifiers::none());
+    cx.run_until_parked();
+    assert!(dialog(cx, &live).is_some(), "a click outside does not close it, as in notes-app");
+    type_text(cx, "gro");
+    keys(cx, "enter");
+    assert_eq!(text(cx, &live), "So. Move the [herbs](note://n-groceries) before spring.");
+}
+
+#[gpui_kit::test]
+fn a_selection_across_paragraphs_says_to_select_inside_one(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("a scratch folder");
+    write(dir.path(), &library(vec![note("n-two", "Two", "First para\n\nSecond para", NOW), note("n-other", "Other", "x", NOW)]));
+    let (cx, window) = window_on(cx, writable(dir.path()));
+    let (_, live) = live_on(cx, &window, "n-two");
+    select(cx, &live, 6..18);
+    link_key(cx);
+    assert!(dialog(cx, &live).is_none());
+    assert_eq!(toast(cx, &window).as_deref(), Some(ONE_BLOCK));
+    assert_eq!(text(cx, &live), "First para\n\nSecond para");
 }

@@ -16,14 +16,13 @@ use notes_core::store::{ListOpts, Store};
 
 use crate::inline_menu::icon_path;
 use crate::library::SharedLibrary;
-use crate::palette::{ICON, SIDE_ROOM};
+use crate::palette::{HAIRLINE, ICON, SIDE_ROOM};
 use crate::theme::{CONTROL_H, Color, FONT_DISPLAY, R_MD, R_SM, ROW_H, S1, S2, S3, S4, S5, T_LG, T_SM, T_XS, Theme};
 use crate::window::FLOAT_LINE;
 
 pub const WIDTH: Pixels = px(420.0);
 pub const FIELD_GAP: Pixels = px(6.0);
 pub const FIELD_PAD: Pixels = px(10.0);
-pub const FIELD_LINE: Pixels = px(1.0);
 pub const BUTTON_PAD: Pixels = px(10.0);
 pub const WHERE_SHARE: f32 = 0.4;
 pub const DISABLED: f32 = 0.5;
@@ -32,6 +31,7 @@ pub const LABEL: &str = "Link to";
 pub const PLACEHOLDER: &str = "Paste a web address or search your notes";
 pub const NO_MATCH: &str = "No notes match. Paste a web address to link to a page.";
 pub const SELECT_FIRST: &str = "Select the text to link first";
+pub const ONE_BLOCK: &str = "Select text inside one paragraph to link it.";
 pub const REMOVE: &str = "Remove link";
 pub const CANCEL: &str = "Cancel";
 pub const APPLY: &str = "Apply";
@@ -370,7 +370,7 @@ impl LinkDialog {
                 .h(ROW_H)
                 .px(FIELD_PAD)
                 .rounded(R_MD)
-                .border(FIELD_LINE)
+                .border(HAIRLINE)
                 .border_color(if focused { t.focus } else { Color { a: 0.0, ..t.focus } })
                 .bg(if focused { t.field_bg } else { t.well })
                 .text_size(T_SM)
@@ -460,6 +460,7 @@ impl Render for LinkDialog {
             Dialog::new(cx)
                 .accessibility_label(TITLE)
                 .close_on_escape(false)
+                .close_on_backdrop_press(false)
                 .backdrop(div().debug_selector(|| "link-backdrop".into()).absolute().size_full().bg(t.backdrop))
                 .on_open_change(move |open, _, window, cx| {
                     if !open {

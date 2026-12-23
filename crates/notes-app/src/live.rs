@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use notes_core::dates::{DateStyle, Dates};
 use notes_core::inline_menu::{PickerNote, TriggerKind, apply_item, detect_trigger, link_edit, note_link};
-use notes_core::link_dialog::{link_around, remove_link, set_link};
+use notes_core::link_dialog::{link_around, link_range, remove_link, set_link};
 use notes_core::live_edit::{self, History, shift, shift_range};
 use notes_core::live_marks::{line_around, ordered, shown};
 use notes_core::markdown::{Block, BlockKind, parse};
@@ -23,7 +23,7 @@ use notes_core::text::truncate;
 use crate::editor::{BODY_LINE_HEIGHT, EDITOR_FONT};
 use crate::inline_menu::{Choice, INLINE_MENU_GAP, INLINE_MENU_MAX_W, INLINE_MENU_MIN_W, INLINE_ROW_H, InlineMenu, picker_menu, picker_rows, slash_menu};
 use crate::library::SharedLibrary;
-use crate::link_dialog::{LinkDialog, LinkDialogEvent, SELECT_FIRST};
+use crate::link_dialog::{LinkDialog, LinkDialogEvent, ONE_BLOCK, SELECT_FIRST};
 use crate::note_list::{MENU_LINE, MENU_MAX_H, key_text};
 use crate::palette::ICON;
 use crate::pictures::Pictures;
@@ -228,11 +228,17 @@ impl LiveNote {
             return;
         }
         let selection = ordered(&self.selection);
-        let existing = link_around(&self.current_blocks(), &selection).map(|link| link.href);
+        let blocks = self.current_blocks();
+        let existing = link_around(&blocks, &selection).map(|link| link.href);
         if existing.is_none() && selection.is_empty() {
             cx.emit(LiveRequest::Notice(SELECT_FIRST));
             return;
         }
+        if existing.is_none() && link_range(&blocks, &selection).is_none() {
+            cx.emit(LiveRequest::Notice(ONE_BLOCK));
+            return;
+        }
+        drop(blocks);
         self.menu = None;
         let dialog = match &self.link_dialog {
             Some(dialog) => dialog.clone(),
@@ -897,6 +903,9 @@ impl LiveNote {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.link_dialog.as_ref().is_some_and(|d| d.read(cx).is_open()) {
+            return;
+        }
         let mods = &event.keystroke.modifiers;
         let primary = mods.secondary(cx);
         let other = if primary { mods.control && mods.platform } else { mods.control || mods.platform };
