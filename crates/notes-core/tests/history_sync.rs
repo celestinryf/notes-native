@@ -1046,3 +1046,18 @@ proptest! {
         prop_assert!(name.starts_with(dir));
     }
 }
+
+#[test]
+fn recording_a_version_saves_it_here_and_leaves_the_push_to_the_next_sync() {
+    let port = closed_port();
+    let dir = tmp();
+    write(&dir.path().join("notes.json"), r#"{"v":1}"#);
+    let hooks = Hooks { remote_env: point_github_at(port), ..Hooks::default() };
+    let mut h = History::new(dir.path(), HistoryOptions { timing: uniform_timing(10), hooks, ..HistoryOptions::default() });
+    h.configure(true, "https://github.com/me/notes.git");
+    assert_eq!(h.record(T0), CommitResult::Committed);
+    assert_eq!(h.status().last_error, None, "nothing was pushed");
+    assert_eq!(h.record(T0), CommitResult::NothingToCommit);
+    h.configure(false, "https://github.com/me/notes.git");
+    assert_eq!(h.record(T0), CommitResult::Disabled);
+}

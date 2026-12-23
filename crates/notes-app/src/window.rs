@@ -1,5 +1,6 @@
 use std::cell::{Ref, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::prelude::*;
@@ -10,6 +11,7 @@ use gpui_kit::{
 };
 use notes_core::dates::Dates;
 use notes_core::links::{is_openable_link, new_note_name, wiki_link_label, wiki_link_name};
+use notes_core::model::Note;
 use notes_core::panes::Pane;
 use notes_core::sorting::SortKey;
 use notes_core::store::NoteInput;
@@ -29,6 +31,7 @@ use crate::library_dialog::{
     LibraryDialog, LibraryEvent, SIGN_IN_STOPPED, SYNC_EVERY_MS, SYNC_ON_SHOW_MS, SharedHistory, Then, github_session, kept_typing_notice, removed_while_typing_notice,
 };
 use crate::live::LiveRequest;
+use crate::note_history::{CANNOT_RESTORE, IN_TRASH, KEPT_OUT_TOAST, NOT_SAVED_YET, NoteHistory, NoteHistoryEvent, RECORDED_TOAST, UNDO};
 use crate::note_list::{NoteList, OpenNote, ScopeToNote, key_text};
 use crate::palette::{NoteItem, Palette, PaletteEvent};
 use crate::panes::{
@@ -160,6 +163,7 @@ pub struct NotesWindow {
     palette: Entity<Palette>,
     toast: Entity<Toast>,
     library_dialog: Entity<LibraryDialog>,
+    note_history: Entity<NoteHistory>,
     dates: Dates,
     tabs: Tabs,
     tab_scroll: ScrollHandle,
@@ -186,6 +190,7 @@ pub struct NotesWindow {
     _library: Subscription,
     _history: Subscription,
     _activation: Subscription,
+    _note_history: Subscription,
 }
 
 impl NotesWindow {
@@ -238,6 +243,12 @@ impl NotesWindow {
                 }
             }
             LibraryEvent::SyncDue => this.sync_in_background(SYNC_EVERY_MS, cx),
+        });
+        let note_history = cx.new(|cx| NoteHistory::new(library.clone(), theme, cx));
+        let history_events = cx.subscribe_in(&note_history, window, |this: &mut Self, _, event: &NoteHistoryEvent, window, cx| match event {
+            NoteHistoryEvent::Restore { id, body, at } => this.restore_version(id, body, *at, window, cx),
+            NoteHistoryEvent::KeepOut { id, on } => this.set_keep_out(id, *on, true, cx),
+            NoteHistoryEvent::Closed => this.note_view.update(cx, |view, cx| view.focus_body(window, cx)),
         });
         let activation = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             if !window.is_window_active() {
@@ -301,6 +312,7 @@ impl NotesWindow {
             palette,
             toast,
             library_dialog,
+            note_history,
             dates: Dates::system(),
             tabs,
             tab_scroll: ScrollHandle::new(),
@@ -327,6 +339,7 @@ impl NotesWindow {
             _library: library_events,
             _history: history_click,
             _activation: activation,
+            _note_history: history_events,
         };
         this.tabs_changed(window, cx);
         this.library_dialog.update(cx, |dialog, cx| {
@@ -354,6 +367,7 @@ impl NotesWindow {
             self.palette.update(cx, |palette, cx| palette.set_theme(theme, cx));
             self.toast.update(cx, |toast, cx| toast.set_theme(theme, cx));
             self.library_dialog.update(cx, |dialog, cx| dialog.set_theme(theme, cx));
+            self.note_history.update(cx, |dialog, cx| dialog.set_theme(theme, cx));
             cx.notify();
         }
     }
@@ -445,10 +459,15 @@ impl NotesWindow {
             }
             return;
         }
+        if self.note_history.read(cx).is_open() || self.library_dialog.read(cx).is_open() {
+            return;
+        }
         if key == "tab" && chord.secondary && !chord.alt {
             self.cycle_tab(if chord.shift { -1 } else { 1 }, window, cx);
         } else if id == Some("sourceBtn") {
             self.switch_view(window, cx);
+        } else if id == Some("historyBtn") {
+            self.open_note_history(window, cx);
         } else if let Some(id) = id {
             self.run_command(id, window, cx);
         } else {
@@ -477,6 +496,11 @@ impl NotesWindow {
             folders,
             tags: sidebar.tags().iter().map(|tag| tag.tag.clone()).collect(),
             history_on: self.library.borrow().is_writable() && self.library_dialog.read(cx).status().is_some_and(|s| s.enabled && s.available != Some(false)),
+            note_history: self.current_note().is_some_and(|n| !n.is_trashed() && !matches!(n.file_kind.as_deref(), Some("pdf" | "docx"))),
+            keep_out: self
+                .current_note()
+                .filter(|n| self.library.borrow().is_writable() && !n.is_trashed() && (n.file_path.is_none() || n.file_kind.as_deref() == Some("text")))
+                .map(|n| n.keep_out_of_history),
             syncs: self.library.borrow().is_writable() && self.library_dialog.read(cx).status().is_some_and(|s| s.enabled && s.available != Some(false) && !s.remote.is_empty()),
         }
     }
@@ -506,11 +530,105 @@ impl NotesWindow {
             Act::SwitchView => self.switch_view(window, cx),
             Act::Library => self.open_library(window, cx),
             Act::Sync => self.sync_now(cx),
+            Act::NoteHistory => self.open_note_history(window, cx),
+            Act::KeepOut => {
+                if let Some(note) = self.current_note() {
+                    self.set_keep_out(&note.id, !note.keep_out_of_history, true, cx);
+                }
+            }
             Act::SaveVersion => {
                 self.note_view.update(cx, |view, cx| view.flush(cx));
                 self.library_dialog.update(cx, |dialog, cx| dialog.save_now(cx));
             }
         }
+    }
+
+    fn current_note(&self) -> Option<Arc<Note>> {
+        let id = self.tabs.current()?;
+        self.library.borrow().store.get(id).cloned()
+    }
+
+    pub fn note_history(&self) -> &Entity<NoteHistory> {
+        &self.note_history
+    }
+
+    pub fn open_note_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(note) = self.current_note() else { return };
+        if note.is_trashed() {
+            self.show_toast(IN_TRASH, None, cx);
+            return;
+        }
+        if matches!(note.file_kind.as_deref(), Some("pdf" | "docx")) {
+            return;
+        }
+        self.note_view.update(cx, |view, cx| view.flush(cx));
+        let history = self.library_dialog.read(cx).history();
+        self.note_history.update(cx, |dialog, cx| dialog.open(&note.id, history, window, cx));
+    }
+
+    pub fn set_keep_out(&mut self, id: &str, on: bool, undoable: bool, cx: &mut Context<Self>) {
+        let saved = self.library.borrow_mut().store.set_keep_out_of_history(id, on);
+        let note = match saved {
+            Ok(Some(note)) => note,
+            Ok(None) => return,
+            Err(err) => {
+                self.show_toast(format!("Could not change that: {}", err.message), None, cx);
+                return;
+            }
+        };
+        self.library_dialog.read(cx).history().feed(&self.library.borrow().store);
+        self.note_history.update(cx, |dialog, cx| dialog.set_kept_out(id, note.keep_out_of_history, cx));
+        let undo = undoable.then(|| {
+            let this = cx.entity().downgrade();
+            let id = id.to_owned();
+            Action::new(UNDO, move |_, cx| {
+                let _ = this.update(cx, |this, cx| this.set_keep_out(&id, !on, false, cx));
+            })
+        });
+        self.show_toast(if on { KEPT_OUT_TOAST } else { RECORDED_TOAST }, undo, cx);
+        cx.notify();
+    }
+
+    fn restorable(&self, id: &str) -> Option<Arc<Note>> {
+        self.current_note().filter(|n| n.id == id && !n.is_trashed() && n.lock.is_none())
+    }
+
+    pub fn restore_version(&mut self, id: &str, body: &str, at: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(note) = self.restorable(id) else {
+            self.show_toast(CANNOT_RESTORE, None, cx);
+            return;
+        };
+        self.note_view.update(cx, |view, cx| view.flush(cx));
+        let keeps = self.library.borrow().store.settings().git_enabled && !note.keep_out_of_history;
+        let recording = if keeps { self.library_dialog.update(cx, |dialog, cx| dialog.record_now(cx)) } else { None };
+        let Some(recording) = recording else {
+            self.finish_restore(id, body, at, false, window, cx);
+            return;
+        };
+        let had = self.note_view.read(cx).text_now(cx);
+        let (id, body) = (id.to_owned(), body.to_owned());
+        cx.spawn_in(window, async move |this, cx| {
+            let recorded = recording.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let unchanged = this.note_view.read(cx).text_now(cx) == had;
+                this.finish_restore(&id, &body, at, recorded && unchanged, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn finish_restore(&mut self, id: &str, body: &str, at: i64, kept: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let restored = if self.restorable(id).is_some() { self.note_view.update(cx, |view, cx| view.restore_text(body, window, cx)) } else { None };
+        let when = self.note_history.read(cx).when(at);
+        let message = match restored {
+            None => CANNOT_RESTORE.to_owned(),
+            Some(true) if kept => format!("Restored the version from {when}. The text you had is still in history."),
+            Some(true) => format!("Restored the version from {when}. Undo brings back the text you had."),
+            Some(false) => NOT_SAVED_YET.to_owned(),
+        };
+        self.note_list.update(cx, |list, cx| list.refresh(cx));
+        self.note_view.update(cx, |view, cx| view.focus_body(window, cx));
+        self.show_toast(message, None, cx);
     }
 
     pub fn library_dialog(&self) -> &Entity<LibraryDialog> {
@@ -1493,6 +1611,7 @@ impl Render for NotesWindow {
             .child(self.toast.clone())
             .child(self.palette.clone())
             .child(self.library_dialog.clone())
+            .child(self.note_history.clone())
     }
 }
 

@@ -1364,6 +1364,15 @@ impl Store {
         self.update(id, NotePatch { pinned: Some(pinned), ..NotePatch::default() })
     }
 
+    pub fn set_keep_out_of_history(&mut self, id: &str, on: bool) -> StoreResult<Option<Arc<Note>>> {
+        let Some(index) = self.index_of(id) else { return Ok(None) };
+        let note = &self.library.notes[index];
+        if note.keep_out_of_history == on {
+            return Ok(Some(Arc::clone(note)));
+        }
+        self.replace_note(index, |n, _| n.keep_out_of_history = on).map(Some)
+    }
+
     pub fn set_tex_options(&mut self, id: &str, patch: &Value) -> StoreResult<Option<Arc<Note>>> {
         let Some(index) = self.index_of(id) else { return Ok(None) };
         let note = &self.library.notes[index];

@@ -16,6 +16,8 @@ pub enum Act {
     Library,
     Sync,
     SaveVersion,
+    NoteHistory,
+    KeepOut,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +60,8 @@ pub struct Facts {
     pub tags: Vec<String>,
     pub history_on: bool,
     pub syncs: bool,
+    pub note_history: bool,
+    pub keep_out: Option<bool>,
 }
 
 pub struct Spec {
@@ -85,7 +89,7 @@ fn menu_label(id: &str) -> String {
     menu_command(id).map(|c| c.label.to_owned()).unwrap_or_default()
 }
 
-pub const REGISTRY: [Entry; 16] = [
+pub const REGISTRY: [Entry; 18] = [
     Entry::One(Spec {
         id: "filter-list",
         group: "Go to",
@@ -135,6 +139,26 @@ pub const REGISTRY: [Entry; 16] = [
         title: |f| if f.shows_source { "Show the rendered view" } else { "Show Markdown source" }.to_owned(),
         ok: |f| f.switches_view,
         act: || Act::SwitchView,
+    }),
+    Entry::One(Spec {
+        id: "historyBtn",
+        group: "This note",
+        icon: "icons/history.svg",
+        keys: "Ctrl+Shift+H",
+        keywords: "",
+        title: |_| "Earlier versions…".to_owned(),
+        ok: |f| f.note_history,
+        act: || Act::NoteHistory,
+    }),
+    Entry::One(Spec {
+        id: "historyKeepBtn",
+        group: "This note",
+        icon: "icons/eye-off.svg",
+        keys: "",
+        keywords: "",
+        title: |f| if f.keep_out == Some(true) { "Record in history again" } else { "Keep out of history" }.to_owned(),
+        ok: |f| f.keep_out.is_some(),
+        act: || Act::KeepOut,
     }),
     Entry::One(Spec {
         id: "sidebar",

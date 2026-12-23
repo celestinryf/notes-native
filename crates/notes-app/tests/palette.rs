@@ -309,6 +309,8 @@ fn sample_facts() -> Facts {
         tags: vec!["work".into(), "planning".into()],
         history_on: false,
         syncs: false,
+        note_history: true,
+        keep_out: Some(false),
     }
 }
 
@@ -321,6 +323,8 @@ fn the_registry_holds_each_command_once_in_notes_app_order() {
             "filter-list",
             "library",
             "sourceBtn",
+            "historyBtn",
+            "historyKeepBtn",
             "sidebar",
             "list",
             "new-tab",
@@ -364,6 +368,13 @@ fn the_registry_holds_each_command_once_in_notes_app_order() {
     assert_eq!(order[2], ("sync".to_owned(), "Sync now".to_owned()));
     assert_eq!(order[3].0, "save-version");
     assert_eq!(lookup("sync", &syncing).map(|(c, ok)| (c.act, ok)), Some((Act::Sync, true)));
+    assert!(commands(&sample_facts()).iter().any(|c| c.id == "historyBtn" && c.title == "Earlier versions…" && c.keys == "Ctrl+Shift+H"));
+    assert!(commands(&sample_facts()).iter().any(|c| c.id == "historyKeepBtn" && c.title == "Keep out of history"));
+    let kept = Facts { keep_out: Some(true), ..sample_facts() };
+    assert!(commands(&kept).iter().any(|c| c.id == "historyKeepBtn" && c.title == "Record in history again"));
+    let binary = Facts { note_history: false, keep_out: None, ..sample_facts() };
+    assert!(!commands(&binary).iter().any(|c| c.id.starts_with("history")), "a trashed or binary note has neither");
+    assert_eq!(keyed("h", Chord { secondary: true, shift: true, alt: false }), Some("historyBtn"));
 }
 
 #[gpui_kit::test]
