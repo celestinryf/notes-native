@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use notes_core::disk::{Disk, RealDisk};
+use notes_core::model::Settings;
 use notes_core::process;
 use notes_core::search_index::{Answer, SearchIndex};
 use notes_core::store::Store;
@@ -54,11 +55,16 @@ pub struct OpenLibrary {
     pub mode: Mode,
     lock: Option<File>,
     search: Option<Search>,
+    pub preview: Option<Settings>,
 }
 
 pub type SharedLibrary = Rc<RefCell<OpenLibrary>>;
 
 impl OpenLibrary {
+    pub fn settings(&self) -> &Settings {
+        self.preview.as_ref().unwrap_or_else(|| self.store.settings())
+    }
+
     pub fn holds_lock(&self) -> bool {
         self.lock.is_some()
     }
@@ -97,12 +103,12 @@ pub fn open_read_only(dir: impl Into<PathBuf>) -> OpenLibrary {
 fn read_only(dir: PathBuf, reason: ReadOnlyReason) -> OpenLibrary {
     let disk = Arc::new(ReadOnlyDisk::default());
     let store = Store::new(dir).with_disk(disk.clone()).load();
-    OpenLibrary { store, disk: Some(disk), mode: Mode::ReadOnly { reason }, lock: None, search: None }
+    OpenLibrary { store, disk: Some(disk), mode: Mode::ReadOnly { reason }, lock: None, search: None, preview: None }
 }
 
 fn writable(dir: PathBuf, lock: Option<File>) -> OpenLibrary {
     let store = Store::new(dir).with_disk(Arc::new(RealDisk)).load();
-    OpenLibrary { store, disk: None, mode: Mode::Writable, lock, search: None }
+    OpenLibrary { store, disk: None, mode: Mode::Writable, lock, search: None, preview: None }
 }
 
 pub fn notes_app_running(dir: &Path, is_alive: &dyn Fn(u32) -> io::Result<bool>) -> bool {

@@ -1244,7 +1244,7 @@ impl NoteView {
     fn open_note(&self, note: &Note, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let (editor_width, align) = {
             let library = self.library.borrow();
-            let settings = library.store.settings();
+            let settings = library.settings();
             (settings.editor_width, settings.editor_align.clone())
         };
         let narrow = width < NARROW_EDITOR;

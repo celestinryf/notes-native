@@ -40,6 +40,8 @@ pub const TRIGGER_LABEL: &str = "Find anything";
 pub const TRIGGER_KEYS: &str = "Ctrl P";
 pub const TRIGGER_TITLE: &str = "Find a note or run any command (Ctrl+P)";
 pub const HISTORY_TITLE: &str = "History and sync (Ctrl+Shift+B)";
+pub const SETTINGS_TITLE: &str = "Settings (Ctrl+,)";
+pub const FOOT_ICON: Pixels = px(16.0);
 pub const STATUS_GAP: Pixels = px(6.0);
 pub const STATUS_ICON: Pixels = px(14.0);
 
@@ -48,6 +50,9 @@ pub struct OpenPalette;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenLibrary;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenSettings;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum View {
@@ -132,6 +137,7 @@ pub struct Sidebar {
 
 impl EventEmitter<OpenPalette> for Sidebar {}
 impl EventEmitter<OpenLibrary> for Sidebar {}
+impl EventEmitter<OpenSettings> for Sidebar {}
 
 impl Sidebar {
     pub fn new(store: &Store, theme: &'static Theme, cx: &mut Context<Self>) -> Self {
@@ -202,6 +208,44 @@ impl Sidebar {
                 )
                 .into_any_element(),
         )
+    }
+
+    fn foot(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let after_status = self.history.is_some();
+        div()
+            .debug_selector(|| "sidebar-foot".into())
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(NAV_GAP * 2.0)
+            .when(!after_status, |foot| foot.mt_auto().pt(S2).border_t_1().border_color(t.line))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("settings-button")
+                    .debug_selector(|| "settings-button".into())
+                    .role(Role::Button)
+                    .aria_label("Settings")
+                    .tooltip(crate::window::tip(SETTINGS_TITLE, t))
+                    .flex_none()
+                    .size(CONTROL_H)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(R_SM)
+                    .cursor_pointer()
+                    .text_color(t.fg_2)
+                    .hover(move |style| style.bg(t.hover).text_color(t.fg))
+                    .child(svg().path("icons/settings.svg").size(FOOT_ICON).flex_none().text_color(t.fg_2).group_hover("settings-button", move |style| style.text_color(t.fg)))
+                    .group("settings-button")
+                    .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
+                        window.blur(cx);
+                        cx.emit(OpenSettings);
+                    }))
+                    .test_support(),
+            )
+            .into_any_element()
     }
 
     pub fn set_theme(&mut self, theme: &'static Theme, cx: &mut Context<Self>) {
@@ -604,5 +648,6 @@ impl Render for Sidebar {
             .child(self.tags_fold(cx))
             .when(!self.tags_folded, |sidebar| sidebar.child(self.tag_list(cx)))
             .children(self.history_row(cx))
+            .child(self.foot(cx))
     }
 }

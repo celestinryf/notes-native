@@ -132,6 +132,12 @@ mod scenes {
         Shot { name: "history-kept-out", library: Library::History, size: FULL, scene: history_kept_out, pointer: None, switch_view: false },
         Shot { name: "keep-out-toast", library: Library::History, size: FULL, scene: keep_out_toast, pointer: None, switch_view: false },
         Shot { name: "scheme-custom", library: Library::SchemeCustom, size: FULL, scene: open_q4_planning, pointer: None, switch_view: false },
+        Shot { name: "settings", library: Library::Writable, size: FULL, scene: settings, pointer: None, switch_view: false },
+        Shot { name: "settings-search", library: Library::Writable, size: FULL, scene: settings_search, pointer: None, switch_view: false },
+        Shot { name: "settings-search-none", library: Library::Writable, size: FULL, scene: settings_search_none, pointer: None, switch_view: false },
+        Shot { name: "settings-appearance", library: Library::Writable, size: FULL, scene: settings_appearance, pointer: None, switch_view: false },
+        Shot { name: "settings-unsaved", library: Library::Writable, size: FULL, scene: settings_unsaved, pointer: None, switch_view: false },
+        Shot { name: "settings-save-prompt", library: Library::Writable, size: FULL, scene: settings_save_prompt, pointer: None, switch_view: false },
     ];
 
     fn session_for(shot: &str) -> Arc<GitHubSession> {
@@ -580,6 +586,36 @@ mod scenes {
     }
 
     fn empty(_: &mut NotesWindow, _: &mut Window, _: &mut Context<NotesWindow>) {}
+
+    fn settings(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-plan", false, window, cx);
+        view.open_settings(window, cx);
+    }
+
+    fn settings_search(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        settings(view, window, cx);
+        view.settings_dialog().update(cx, |dialog, cx| dialog.set_query("width", window, cx));
+    }
+
+    fn settings_search_none(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        settings(view, window, cx);
+        view.settings_dialog().update(cx, |dialog, cx| dialog.set_query("qqqq", window, cx));
+    }
+
+    fn settings_appearance(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        settings(view, window, cx);
+        view.settings_dialog().update(cx, |dialog, cx| dialog.jump_to(1, window, cx));
+    }
+
+    fn settings_unsaved(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        settings_appearance(view, window, cx);
+        view.settings_dialog().update(cx, |dialog, cx| dialog.choose_scheme("forest", window, cx));
+    }
+
+    fn settings_save_prompt(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        settings_unsaved(view, window, cx);
+        view.settings_dialog().update(cx, |dialog, cx| dialog.request_close(window, cx));
+    }
 
     fn long_note(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         view.open_note("n-long", false, window, cx);

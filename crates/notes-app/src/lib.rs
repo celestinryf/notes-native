@@ -24,6 +24,7 @@ pub mod pictures;
 pub mod read_only;
 pub mod related;
 pub mod rendered;
+pub mod settings_dialog;
 pub mod sidebar;
 pub mod spelling;
 pub mod system_settings;
