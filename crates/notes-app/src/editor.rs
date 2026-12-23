@@ -19,6 +19,7 @@ use icu_locale_core::Locale;
 use notes_core::dates::Dates;
 use notes_core::files::{FileKind, FileRef, ext_of, is_plain_text_file, is_table_file, is_viewer_only_file};
 use notes_core::js;
+use notes_core::link_dialog::NOTE_SCHEME;
 use notes_core::locale::system_locale;
 use notes_core::model::Note;
 use notes_core::source_edit::{self, Edit, front_matter_lines, position};
@@ -31,7 +32,8 @@ use crate::live::{LiveEdited, LiveNote, LiveRequest};
 use crate::note_list::SCROLL_GUTTER;
 use crate::note_rows::away_mark;
 use crate::pictures::{PictureContext, Pictures};
-use crate::rendered::{FollowFn, RenderedNote, rendered_list, rendered_view};
+use crate::related::{RelatedEvent, RelatedPanel};
+use crate::rendered::{FollowFn, LinkTarget, RenderedNote, rendered_list, rendered_view};
 use crate::spelling::{CHECK_BUDGET, Prose, Spelling, words_for};
 use crate::theme::{CONTROL_H, Color, FONT_DISPLAY, FONT_MONO, FONT_SANS, Mode, S1, S2, S3, S4, S5, S7, T_LG, T_SM, T_XL, T_XS, Theme};
 
@@ -388,6 +390,8 @@ pub struct NoteView {
     learned: usize,
     _edits: Subscription,
     _source: Subscription,
+    related: Entity<RelatedPanel>,
+    _related: Subscription,
 }
 
 impl EventEmitter<NoteSaved> for NoteView {}
@@ -413,6 +417,10 @@ impl NoteView {
             state
         });
         let front = source.update(cx, |state, cx| state.create_decorations_collection(Vec::new(), cx));
+        let related = cx.new(|_| RelatedPanel::new(library.clone(), theme));
+        let related_events = cx.subscribe(&related, |_: &mut Self, _, event: &RelatedEvent, cx| match event {
+            RelatedEvent::Open(id) => cx.emit(LiveRequest::Follow(LinkTarget::Href(format!("{NOTE_SCHEME}{id}")))),
+        });
         let edits = cx.subscribe(&source, |this: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.edited(cx);
@@ -479,6 +487,8 @@ impl NoteView {
             learned: 0,
             _edits: edits,
             _source: observed,
+            related,
+            _related: related_events,
         };
         view.style_editors(cx);
         view
@@ -508,6 +518,10 @@ impl NoteView {
         self.width = width;
     }
 
+    pub fn related(&self) -> &Entity<RelatedPanel> {
+        &self.related
+    }
+
     pub fn set_theme(&mut self, theme: &'static Theme, cx: &mut Context<Self>) {
         if self.theme != theme {
             self.theme = theme;
@@ -518,6 +532,7 @@ impl NoteView {
             if let Some(live) = &self.live_note {
                 live.update(cx, |live, cx| live.set_theme(theme, cx));
             }
+            self.related.update(cx, |related, cx| related.set_theme(theme, cx));
             cx.notify();
         }
     }
@@ -765,6 +780,8 @@ impl NoteView {
             });
         }
         self.spell_check(note.as_deref(), cx);
+        let panel = note.as_ref().map(|n| n.id.clone());
+        self.related.update(cx, |related, cx| related.show(panel, cx));
         self.note = note;
         self.refresh_spelling(cx);
         if pending.is_some() && self.editable {
@@ -896,6 +913,7 @@ impl NoteView {
                 if let Some(updated) = updated {
                     self.note = Some(updated);
                 }
+                self.related.update(cx, |related, cx| related.soon(cx));
                 cx.emit(NoteSaved { id });
                 cx.notify();
                 true
@@ -1196,7 +1214,8 @@ impl NoteView {
                             .flex()
                             .flex_col()
                             .child(self.header(note, narrow))
-                            .child(div().debug_selector(|| "note-body".into()).flex_1().min_h_0().w_full().child(self.body_element(cx))),
+                            .child(div().debug_selector(|| "note-body".into()).flex_1().min_h_0().w_full().child(self.body_element(cx)))
+                            .child(self.related.clone()),
                     )
                     .when(align != "right", |row| row.child(div().flex_1())),
             )

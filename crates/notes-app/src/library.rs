@@ -76,6 +76,15 @@ impl OpenLibrary {
         Some(search.index.candidates(query))
     }
 
+    pub fn incoming(&mut self, id: &str, names: &[String]) -> Option<Answer> {
+        if self.search.is_none() {
+            self.search = Search::start(&self.store.dir, self.is_writable());
+        }
+        let search = self.search.as_mut()?;
+        search.index.sync(&self.store.library.notes);
+        Some(search.index.incoming(id, names))
+    }
+
     pub fn search_index(&self) -> Option<&SearchIndex> {
         self.search.as_ref().map(|s| &s.index)
     }
