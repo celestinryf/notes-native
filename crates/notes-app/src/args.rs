@@ -1,10 +1,24 @@
 use std::path::PathBuf;
 
-pub const USAGE: &str = "usage: notes [--dir <path>]";
+pub const USAGE: &str = "usage: notes [--dir <path>] [--hidden]";
+pub const HIDDEN: &str = "--hidden";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Launch {
     pub dir: Option<PathBuf>,
+    pub hidden: bool,
+}
+
+impl Launch {
+    pub fn login_args(&self) -> Vec<String> {
+        let mut out = vec![HIDDEN.to_owned()];
+        if let Some(dir) = &self.dir {
+            out.push("--dir".to_owned());
+            let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.clone());
+            out.push(dir.to_string_lossy().into_owned());
+        }
+        out
+    }
 }
 
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Launch, String> {
@@ -17,6 +31,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Launch, String> {
                 Some(_) => return Err("--dir is given more than once".to_owned()),
                 None => return Err("--dir needs a folder".to_owned()),
             },
+            HIDDEN => launch.hidden = true,
             other => return Err(format!("unknown argument {other:?}")),
         }
     }

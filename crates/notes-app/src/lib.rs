@@ -25,6 +25,7 @@ pub mod related;
 pub mod rendered;
 pub mod sidebar;
 pub mod spelling;
+pub mod system_settings;
 pub mod tabs;
 pub mod theme;
 pub mod toast;

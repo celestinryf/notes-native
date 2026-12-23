@@ -1,4 +1,5 @@
 use std::cell::{Ref, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,7 +20,7 @@ use notes_core::store::{FolderNode, ListOpts};
 use notes_core::text::derive_title;
 
 use crate::app_menu::RunCommand;
-use crate::background::{Background, CloseAction};
+use crate::background::{Background, CloseAction, SystemToggle};
 use crate::band::{
     CAPTION_CELL_W, CAPTION_H, Caption, LINE_H, LUCIDE_ICON_SIZE, Os, SEGOE_GLYPH_SIZE, TRAFFIC_LIGHTS, WINDOWS_CLOSE_HOVER, WINDOWS_CLOSE_HOVER_GLYPH, WindowCall,
     segoe_caption_font,
@@ -40,6 +41,7 @@ use crate::panes::{
 };
 use crate::rendered::LinkTarget;
 use crate::sidebar::{self, OpenPalette, Sidebar, View};
+use crate::system_settings::System;
 use crate::tabs::{Show, Tabs};
 use crate::theme::{self, BAND_H, CONTROL_H, Color, FONT_SANS, R_MD, R_SM, S1, S2, S3, S6, T_MD, T_SM, T_XS, TAB_MIN, Theme};
 use crate::toast::{Action, Toast};
@@ -64,6 +66,10 @@ pub const RESIZER_W: Pixels = px(8.0);
 pub const RESIZER_MARK: Pixels = px(2.0);
 pub const PEEK_EDGE_STRIP: Pixels = S2;
 pub const FLOAT_MARGIN: Pixels = S2;
+
+pub fn launch_options(hidden: bool, cx: &App) -> WindowOptions {
+    WindowOptions { show: !hidden, focus: !hidden, ..window_options(cx) }
+}
 
 pub fn window_options(cx: &App) -> WindowOptions {
     WindowOptions {
@@ -229,6 +235,7 @@ impl NotesWindow {
             LibraryEvent::Status(look) => this.sidebar.update(cx, |sidebar, cx| sidebar.set_history_look(look.clone(), cx)),
             LibraryEvent::Pulled => {
                 this.refresh_theme(cx);
+                this.apply_system(window, cx);
                 this.note_list.update(cx, |list, cx| list.refresh(cx));
                 let warning = match this.note_view.update(cx, |view, cx| view.reload(window, cx)) {
                     Reloaded::Kept(title) => Some(kept_typing_notice(&title)),
@@ -248,7 +255,10 @@ impl NotesWindow {
                 }
             }
             LibraryEvent::SyncDue => this.sync_in_background(SYNC_EVERY_MS, cx),
-            LibraryEvent::SettingsChanged => this.refresh_theme(cx),
+            LibraryEvent::SettingsChanged => {
+                this.refresh_theme(cx);
+                this.apply_system(window, cx);
+            }
         });
         let note_history = cx.new(|cx| NoteHistory::new(library.clone(), theme, cx));
         let history_events = cx.subscribe_in(&note_history, window, |this: &mut Self, _, event: &NoteHistoryEvent, window, cx| match event {
@@ -260,6 +270,7 @@ impl NotesWindow {
             if !window.is_window_active() {
                 return;
             }
+            System::reassert_on_top(window, cx);
             if this.sign_in_notice_waits {
                 this.notice_sign_in_stopped(cx);
             }
@@ -354,7 +365,30 @@ impl NotesWindow {
             dialog.start(cx);
             dialog.keep_fresh(cx);
         });
+        this.apply_system(window, cx);
         this
+    }
+
+    pub fn apply_system(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = self.library.borrow().store.settings().clone();
+        System::apply(&settings, window, cx);
+        Background::settings_changed(&settings, cx);
+    }
+
+    pub fn toggle_system_setting(&mut self, toggle: SystemToggle, window: &mut Window, cx: &mut Context<Self>) {
+        let patch = {
+            let library = self.library.borrow();
+            let settings = library.store.settings();
+            match toggle {
+                SystemToggle::OpenAtLogin => serde_json::json!({ "openAtLogin": !settings.open_at_login }),
+                SystemToggle::AlwaysOnTop => serde_json::json!({ "alwaysOnTop": !settings.always_on_top }),
+            }
+        };
+        let saved = self.library.borrow_mut().store.set_settings(&patch);
+        if let Err(err) = saved {
+            self.show_toast(format!("Could not change that: {}", err.message), None, cx);
+        }
+        self.apply_system(window, cx);
     }
 
     pub fn for_os(self, os: Os) -> Self {
@@ -1631,6 +1665,21 @@ impl Render for NotesWindow {
             .child(self.library_dialog.clone())
             .child(self.note_history.clone())
     }
+}
+
+pub fn open_main(library: OpenLibrary, hidden: bool, data_dir: PathBuf, cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<NotesWindow>)>> {
+    let opening = open(library, launch_options(hidden, cx), cx);
+    cx.spawn(async move |cx| {
+        let (handle, view) = opening.await?;
+        cx.update(|cx| {
+            Background::set_window(handle, data_dir, cx);
+            Background::set_view(view.downgrade(), cx);
+            if hidden {
+                Background::start_hidden(cx);
+            }
+        });
+        Ok((handle, view))
+    })
 }
 
 pub fn open(library: OpenLibrary, options: WindowOptions, cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<NotesWindow>)>> {
