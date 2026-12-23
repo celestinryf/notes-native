@@ -303,5 +303,5 @@ fn note_versions_read_library_snapshots_and_skip_one_that_shows_the_note_locked(
 #[cfg(windows)]
 #[test]
 fn a_folder_on_a_network_share_is_not_inside_the_notes_folder() {
-    assert!(!is_inside(Path::new("\\\\?\\UNC\\server\\share\\a.md"), Path::new("\\\\?\\UNC\\server\\share")), "a folder on a network share is refused");
+    assert!(!is_inside(Path::new("\\\\?\\UNC\\server\\share\\Notes\\a.md"), Path::new("\\\\?\\UNC\\server\\share\\Notes")), "a folder on a network share is refused");
 }
