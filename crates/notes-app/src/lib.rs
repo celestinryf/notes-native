@@ -7,6 +7,7 @@ pub mod commands;
 pub mod data_folder;
 pub mod editor;
 pub mod folder_tree;
+pub mod github_dialog;
 pub mod highlight;
 pub mod hotkey;
 pub mod icon;

@@ -112,6 +112,10 @@ impl GitHubSession {
         GithubStatus { signed_in: sign_in.is_some(), login: sign_in.map(|s| s.login), can_keep: self.dry != DryMode::Off || self.store.can_keep(), rejected_login }
     }
 
+    pub fn now(&self) -> i64 {
+        self.github.now()
+    }
+
     pub fn token(&self) -> Option<String> {
         self.current().0.map(|s| s.token)
     }

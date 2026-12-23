@@ -19,6 +19,8 @@ pub enum Act {
     NoteHistory,
     KeepOut,
     Settings,
+    Github,
+    GithubSignOut,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +65,8 @@ pub struct Facts {
     pub syncs: bool,
     pub note_history: bool,
     pub keep_out: Option<bool>,
+    pub github_signed_in: bool,
+    pub writable: bool,
 }
 
 pub struct Spec {
@@ -90,7 +94,7 @@ fn menu_label(id: &str) -> String {
     menu_command(id).map(|c| c.label.to_owned()).unwrap_or_default()
 }
 
-pub const REGISTRY: [Entry; 19] = [
+pub const REGISTRY: [Entry; 21] = [
     Entry::One(Spec {
         id: "filter-list",
         group: "Go to",
@@ -120,6 +124,26 @@ pub const REGISTRY: [Entry; 19] = [
         title: |_| "Sync now".to_owned(),
         ok: |f| f.syncs,
         act: || Act::Sync,
+    }),
+    Entry::One(Spec {
+        id: "github",
+        group: "Go to",
+        icon: "icons/globe.svg",
+        keys: "",
+        keywords: "sign in github repository private sync another computer",
+        title: |_| "Sync with GitHub…".to_owned(),
+        ok: |f| f.writable,
+        act: || Act::Github,
+    }),
+    Entry::One(Spec {
+        id: "githubSignOut",
+        group: "Go to",
+        icon: "icons/log-out.svg",
+        keys: "",
+        keywords: "github account token",
+        title: |_| "Sign out of GitHub".to_owned(),
+        ok: |f| f.github_signed_in,
+        act: || Act::GithubSignOut,
     }),
     Entry::One(Spec {
         id: "save-version",
