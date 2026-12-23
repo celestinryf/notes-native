@@ -151,6 +151,10 @@ pub fn file_name_of(file_path: &str) -> &str {
     file_path.rsplit(['/', '\\']).next().unwrap_or("")
 }
 
+pub fn is_text_ext(ext: &str) -> bool {
+    TEXT_EXT.contains(&ext)
+}
+
 pub fn ext_of(file_path: &str) -> String {
     let base = file_name_of(file_path).to_lowercase();
     match base.rfind('.') {

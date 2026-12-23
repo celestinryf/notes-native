@@ -305,13 +305,7 @@ impl Disk for RealDisk {
     }
 
     fn create_new(&self, file: &Path, bytes: &[u8]) -> io::Result<()> {
-        let mut out = OpenOptions::new().write(true).create_new(true).open(file)?;
-        if let Err(err) = out.write_all(bytes).and_then(|()| out.sync_all()) {
-            drop(out);
-            let _ = fs::remove_file(file);
-            return Err(err);
-        }
-        Ok(())
+        create_new_with(file, |out| out.write_all(bytes).and_then(|()| out.sync_all()))
     }
 
     fn set_mtime(&self, file: &Path, mtime_ms: i64) -> io::Result<()> {
@@ -328,12 +322,48 @@ impl Disk for RealDisk {
     }
 }
 
+fn create_new_with(file: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    let mut out = OpenOptions::new().write(true).create_new(true).open(file)?;
+    if let Err(err) = write(&mut out) {
+        drop(out);
+        let _ = fs::remove_file(file);
+        return Err(err);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
     use std::io::{self, ErrorKind};
 
-    use super::{overwrite_in_place, replace_with};
+    use std::fs;
+    use std::io::Write;
+
+    use super::{create_new_with, overwrite_in_place, replace_with};
+
+    #[test]
+    fn a_new_file_whose_write_fails_halfway_is_removed() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join("Seeds.md");
+        let failed = create_new_with(&file, |out| {
+            out.write_all(b"tom")?;
+            out.flush()?;
+            Err(io::Error::other("the disk is full"))
+        });
+        assert_eq!(failed.expect_err("the write fails").to_string(), "the disk is full");
+        assert!(!file.exists(), "no half-written file is left behind");
+    }
+
+    #[test]
+    fn a_new_file_never_replaces_one_that_is_already_there() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join("Seeds.md");
+        fs::write(&file, "tomato\n").expect("write");
+        let refused = create_new_with(&file, |_| Ok(()));
+        assert_eq!(refused.expect_err("the name is taken").kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&file).expect("the file"), "tomato\n");
+    }
 
     fn busy() -> io::Result<()> {
         Err(io::Error::new(ErrorKind::PermissionDenied, "locked"))
