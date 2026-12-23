@@ -54,7 +54,7 @@ impl InlineMenu {
     }
 }
 
-fn icon_path(name: &str) -> SharedString {
+pub fn icon_path(name: &str) -> SharedString {
     format!("icons/{name}.svg").into()
 }
 

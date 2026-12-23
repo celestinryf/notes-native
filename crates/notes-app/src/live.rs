@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -5,12 +6,13 @@ use std::rc::Rc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ListOffset, ListState,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Role, Task, UTF16Selection, Window, anchored, canvas, deferred, div, list, point, px,
-    relative, svg,
+    Anchor, AnyElement, App, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ListOffset,
+    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Role, Subscription, Task, UTF16Selection, Window, anchored, canvas, deferred, div,
+    list, point, px, relative, svg,
 };
 use notes_core::dates::{DateStyle, Dates};
 use notes_core::inline_menu::{PickerNote, TriggerKind, apply_item, detect_trigger, link_edit, note_link};
+use notes_core::link_dialog::{link_around, link_range, remove_link, set_link};
 use notes_core::live_edit::{self, History, shift, shift_range};
 use notes_core::live_marks::{line_around, ordered, shown};
 use notes_core::markdown::{Block, BlockKind, parse};
@@ -21,6 +23,7 @@ use notes_core::text::truncate;
 use crate::editor::{BODY_LINE_HEIGHT, EDITOR_FONT};
 use crate::inline_menu::{Choice, INLINE_MENU_GAP, INLINE_MENU_MAX_W, INLINE_MENU_MIN_W, INLINE_ROW_H, InlineMenu, picker_menu, picker_rows, slash_menu};
 use crate::library::SharedLibrary;
+use crate::link_dialog::{LinkDialog, LinkDialogEvent, ONE_BLOCK, SELECT_FIRST};
 use crate::note_list::{MENU_LINE, MENU_MAX_H, key_text};
 use crate::palette::ICON;
 use crate::pictures::Pictures;
@@ -122,6 +125,9 @@ pub struct LiveNote {
     dismissed: Option<(TriggerKind, usize)>,
     dates: Option<Rc<Dates>>,
     picker: Option<(usize, Rc<Vec<PickerNote>>)>,
+    link_dialog: Option<Entity<LinkDialog>>,
+    link_version: u64,
+    _link_events: Option<Subscription>,
 }
 
 impl EventEmitter<LiveEdited> for LiveNote {}
@@ -167,6 +173,9 @@ impl LiveNote {
             dismissed: None,
             dates: None,
             picker: None,
+            link_dialog: None,
+            link_version: 0,
+            _link_events: None,
             on_task: {
                 let this = cx.weak_entity();
                 Rc::new(move |at, _: &mut Window, cx: &mut App| {
@@ -204,6 +213,63 @@ impl LiveNote {
             Some(target) => cx.emit(LiveRequest::Follow(target)),
             None => cx.emit(LiveRequest::Notice(NO_LINK_AT_CARET)),
         }
+    }
+
+    fn current_blocks(&self) -> Cow<'_, [Block]> {
+        if self.parsing.is_some() { Cow::Owned(parse(&self.text)) } else { Cow::Borrowed(&self.blocks) }
+    }
+
+    pub fn link_dialog(&self) -> Option<&Entity<LinkDialog>> {
+        self.link_dialog.as_ref()
+    }
+
+    pub fn open_link_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked.is_some() {
+            return;
+        }
+        let selection = ordered(&self.selection);
+        let blocks = self.current_blocks();
+        let existing = link_around(&blocks, &selection).map(|link| link.href);
+        if existing.is_none() && selection.is_empty() {
+            cx.emit(LiveRequest::Notice(SELECT_FIRST));
+            return;
+        }
+        if existing.is_none() && link_range(&blocks, &selection).is_none() {
+            cx.emit(LiveRequest::Notice(ONE_BLOCK));
+            return;
+        }
+        drop(blocks);
+        self.menu = None;
+        let dialog = match &self.link_dialog {
+            Some(dialog) => dialog.clone(),
+            None => {
+                let library = self.library.clone();
+                let theme = self.theme;
+                let dialog = cx.new(|cx| LinkDialog::new(library, theme, window, cx));
+                self._link_events = Some(cx.subscribe_in(&dialog, window, Self::link_event));
+                self.link_dialog = Some(dialog.clone());
+                dialog
+            }
+        };
+        self.link_version = self.version;
+        let id = self.id.clone();
+        dialog.update(cx, |dialog, cx| dialog.open(&id, selection, existing, window, cx));
+        cx.notify();
+    }
+
+    fn link_event(&mut self, _: &Entity<LinkDialog>, event: &LinkDialogEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let unchanged = self.version == self.link_version;
+        let blocks = self.current_blocks();
+        let edit = match event {
+            LinkDialogEvent::Apply { href, selection } if unchanged => set_link(&self.text, &blocks, selection, href),
+            LinkDialogEvent::Remove { selection } if unchanged => remove_link(&self.text, &blocks, selection),
+            _ => None,
+        };
+        if let Some(edit) = edit {
+            self.apply(edit, true, cx);
+        }
+        self.focus.focus(window, cx);
+        cx.notify();
     }
 
     pub fn refresh_links(&mut self, cx: &mut Context<Self>) {
@@ -452,6 +518,9 @@ impl LiveNote {
         if self.theme != theme {
             self.theme = theme;
             self.list.reset(self.rows.len());
+            if let Some(dialog) = &self.link_dialog {
+                dialog.update(cx, |dialog, cx| dialog.set_theme(theme, cx));
+            }
             cx.notify();
         }
     }
@@ -834,6 +903,9 @@ impl LiveNote {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.link_dialog.as_ref().is_some_and(|d| d.read(cx).is_open()) {
+            return;
+        }
         let mods = &event.keystroke.modifiers;
         let primary = mods.secondary(cx);
         let other = if primary { mods.control && mods.platform } else { mods.control || mods.platform };
@@ -864,6 +936,7 @@ impl LiveNote {
                 }
             }
             ("b", true, false, false) => self.wrap("**", "**", cx),
+            ("k", true, false, false) => self.open_link_dialog(window, cx),
             ("i", true, false, false) => self.wrap("_", "_", cx),
             ("z", true, false, false) => self.undo(cx),
             ("z", true, true, false) | ("y", true, false, false) => self.redo(cx),
@@ -1092,5 +1165,6 @@ impl Render for LiveNote {
                 .size_full(),
             )
             .children(menu)
+            .children(self.link_dialog.clone())
     }
 }

@@ -103,6 +103,11 @@ mod scenes {
         Shot { name: "slash", library: Library::Writable, size: FULL, scene: slash_menu, pointer: None, switch_view: false },
         Shot { name: "slash-query", library: Library::Writable, size: FULL, scene: slash_query, pointer: None, switch_view: false },
         Shot { name: "wikilink", library: Library::Writable, size: FULL, scene: wikilink_picker, pointer: None, switch_view: false },
+        Shot { name: "link-dialog", library: Library::Writable, size: FULL, scene: link_dialog_empty, pointer: None, switch_view: false },
+        Shot { name: "link-dialog-query", library: Library::Writable, size: FULL, scene: link_dialog_query, pointer: None, switch_view: false },
+        Shot { name: "link-dialog-web", library: Library::Writable, size: FULL, scene: link_dialog_web, pointer: None, switch_view: false },
+        Shot { name: "link-dialog-existing", library: Library::Writable, size: FULL, scene: link_dialog_existing, pointer: None, switch_view: false },
+        Shot { name: "link-dialog-none", library: Library::Writable, size: FULL, scene: link_dialog_none, pointer: None, switch_view: false },
     ];
 
     const MISSPELLED: [&str; 4] = ["teh", "seperate", "wrod", "lsit"];
@@ -303,6 +308,51 @@ mod scenes {
 
     fn wikilink_picker(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         type_at_end_of_ideas(view, " [[gro", window, cx);
+    }
+
+    fn link_dialog_on_ideas(view: &mut NotesWindow, query: Option<&str>, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.sidebar().update(cx, |sidebar, cx| sidebar.choose_folder("f-home", cx));
+        view.open_note("n-ideas", false, window, cx);
+        let Some(live) = view.note_view().read(cx).live_note().cloned() else { return };
+        live.update(cx, |live, cx| {
+            let at = live.text().find("before spring").unwrap_or_default();
+            live.set_selection(at..at + "before spring".len(), cx);
+            live.focus(window, cx);
+            live.open_link_dialog(window, cx);
+            if let (Some(dialog), Some(query)) = (live.link_dialog().cloned(), query) {
+                dialog.update(cx, |dialog, cx| dialog.set_query(query, window, cx));
+            }
+        });
+    }
+
+    fn link_dialog_empty(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        link_dialog_on_ideas(view, None, window, cx);
+    }
+
+    fn link_dialog_query(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        link_dialog_on_ideas(view, Some("gro"), window, cx);
+    }
+
+    fn link_dialog_web(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        link_dialog_on_ideas(view, Some("https://example.com/trails"), window, cx);
+    }
+
+    fn link_dialog_none(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        link_dialog_on_ideas(view, Some("qqqq"), window, cx);
+    }
+
+    fn link_dialog_existing(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.sidebar().update(cx, |sidebar, cx| sidebar.choose_folder("f-home", cx));
+        view.open_note("n-ideas", false, window, cx);
+        let Some(live) = view.note_view().read(cx).live_note().cloned() else { return };
+        live.update(cx, |live, cx| {
+            let at = live.text().find("before spring").unwrap_or_default();
+            live.set_selection(at..at + "before spring".len(), cx);
+            live.focus(window, cx);
+            live.type_text("[before spring](https://example.com/trails)", cx);
+            live.set_selection(at + "[before".len()..at + "[before".len(), cx);
+            live.open_link_dialog(window, cx);
+        });
     }
 
     fn caret_in_bold(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
