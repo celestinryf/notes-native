@@ -7,20 +7,22 @@ use std::time::Duration;
 use gpui_kit::base::{Dialog, DialogPopup};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Render, Role, SharedString, Stateful,
-    TestSupportExt as _, Window, div, px, relative,
+    AnyElement, App, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight, Global, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Render, Role, SharedString,
+    Stateful, TestSupportExt as _, Window, div, px, relative, svg,
 };
 use notes_core::dates::{DateStyle, Dates};
 use notes_core::git::Git;
-use notes_core::github::{git_error_text, is_auth_failure, is_linked_notice};
+use notes_core::github::{
+    GitHub, GitHubOptions, GitHubSession, GithubStatus, account_sentence, dry_mode, git_error_text, is_auth_failure, is_github_https, is_linked_notice, system_token_store,
+};
 use notes_core::history::views::{LibraryVersion, VersionChange, bring_back, library_versions};
-use notes_core::history::{CommitResult, History, HistoryOptions, HistoryState, Hooks, KeptOut, LinkedFile};
-use notes_core::store::Store;
+use notes_core::history::{CommitResult, History, HistoryOptions, HistoryState, Hooks, KeptOut, LinkedFile, Pulled, SyncResult};
+use notes_core::store::{ScanOpts, Store};
 use serde_json::json;
 
 use crate::library::SharedLibrary;
 use crate::palette::SIDE_ROOM;
-use crate::theme::{CONTROL_H, FONT_DISPLAY, R_MD, R_SM, S1, S2, S3, S4, S5, S7, T_LG, T_SM, T_XS, Theme};
+use crate::theme::{CONTROL_H, FONT_DISPLAY, FONT_MONO, R_MD, R_SM, S1, S2, S3, S4, S5, S7, T_LG, T_SM, T_XS, Theme};
 use crate::window::FLOAT_LINE;
 
 pub const WIDTH: Pixels = px(860.0);
@@ -54,6 +56,20 @@ pub const SAVED: &str = "Saved a version";
 pub const NOTHING_NEW: &str = "Nothing new to save. The last version has every change.";
 pub const NO_GIT_SENTENCE: &str = "Notes keeps history with git, but could not start it. Install Git, then restart Notes.";
 pub const OFF_SENTENCE: &str = "History is off. Turn it on to keep every change to your notes, so any note can go back to an earlier version.";
+pub const SYNC_NOW: &str = "Sync now";
+pub const TRY_AGAIN: &str = "Try again";
+pub const SHOW_DETAILS: &str = "Show details";
+pub const DETAILS: &str = "Details";
+pub const SHOW: &str = "Show";
+pub const SIGN_IN_STOPPED: &str = "The GitHub sign-in on this PC stopped working. Sign in again to keep syncing.";
+pub const ONE_COPY: &str = "A note was changed on both computers. The other version is saved beside it as a conflict copy.";
+pub const DRY_GITHUB: &str = "NOTES_APP_DRY_GITHUB";
+const NO_PROMPTS: [(&str, &str); 4] = [("GIT_TERMINAL_PROMPT", "0"), ("GCM_INTERACTIVE", "never"), ("GIT_ASKPASS", ""), ("SSH_ASKPASS_REQUIRE", "never")];
+pub const SYNC_EVERY_MS: i64 = 5 * 60 * 1000;
+pub const SYNC_ON_SHOW_MS: i64 = 60 * 1000;
+pub const DETAILS_ROW_H: Pixels = px(24.0);
+pub const DETAILS_ICON: Pixels = px(16.0);
+pub const DETAILS_MAX_H: Pixels = px(120.0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryLook {
@@ -157,6 +173,56 @@ pub fn changed_at(at: i64, now: i64, dates: &Dates) -> String {
     format!("Changed {when} at {}", dates.format_date(DateStyle::ShortClock, at))
 }
 
+fn names(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [a, b, rest @ ..] => format!("{a}, {b} and {} more", rest.len()),
+    }
+}
+
+pub fn kept_typing_notice(title: &str) -> String {
+    format!("{title} changed on another computer while you typed. Your text is kept, and the other version is in History.")
+}
+
+pub fn removed_while_typing_notice(title: &str) -> String {
+    format!("{title} was deleted on another computer while you typed. Copy your text now if you want to keep it.")
+}
+
+pub fn pulled_notice(copies: usize, titles: &[String]) -> Option<String> {
+    if copies == 1 {
+        return Some(ONE_COPY.to_owned());
+    }
+    if copies > 1 {
+        return Some(format!("{copies} notes were changed on both computers. The other versions are saved beside them as conflict copies."));
+    }
+    (!titles.is_empty()).then(|| format!("Brought in the changes to {} from another computer.", names(titles)))
+}
+
+pub fn remote_env(auth: Option<Vec<(String, String)>>) -> Vec<(String, String)> {
+    let mut env = auth.unwrap_or_default();
+    for (key, value) in NO_PROMPTS {
+        if !env.iter().any(|(k, _)| k == key) {
+            env.push((key.to_owned(), value.to_owned()));
+        }
+    }
+    env
+}
+
+pub struct GithubSource(pub Rc<dyn Fn() -> Arc<GitHubSession>>);
+
+impl Global for GithubSource {}
+
+pub fn system_github() -> Arc<GitHubSession> {
+    let dry = dry_mode(std::env::var(DRY_GITHUB).ok().as_deref());
+    Arc::new(GitHubSession::new(Box::new(system_token_store()), GitHub::new(GitHubOptions::default()), dry, Box::new(|_| {})))
+}
+
+pub fn github_session(cx: &App) -> Arc<GitHubSession> {
+    cx.try_global::<GithubSource>().map_or_else(system_github, |source| (source.0)())
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HistoryInputs {
     pub work_tree: Option<PathBuf>,
@@ -184,6 +250,9 @@ impl HistoryInputs {
 pub struct SharedHistory {
     history: Arc<Mutex<History>>,
     inputs: Arc<Mutex<HistoryInputs>>,
+    pulled: Arc<Mutex<Vec<Pulled>>>,
+    github: Arc<GitHubSession>,
+    git: Git,
 }
 
 fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -191,17 +260,37 @@ fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl SharedHistory {
-    pub fn new(store: &Store, git: Git) -> Self {
+    pub fn new(store: &Store, git: Git, github: Arc<GitHubSession>) -> Self {
         let inputs = Arc::new(Mutex::new(HistoryInputs::of(store)));
-        let (tree, linked, kept) = (Arc::clone(&inputs), Arc::clone(&inputs), Arc::clone(&inputs));
+        let pulled = Arc::new(Mutex::new(Vec::new()));
+        let (tree, linked, kept, record) = (Arc::clone(&inputs), Arc::clone(&inputs), Arc::clone(&inputs), Arc::clone(&pulled));
+        let (env_of, checker) = (Arc::clone(&github), Arc::clone(&github));
         let hooks = Hooks {
             work_tree: Box::new(move || held(&tree).work_tree.clone()),
             linked_files: Box::new(move || held(&linked).linked.clone()),
             kept_out: Box::new(move || held(&kept).kept_out.clone()),
+            remote_env: Box::new(move |url| remote_env(env_of.auth_env_for(url))),
+            on_auth_failed: Box::new(move |url| Ok(checker.recheck(url))),
+            on_pulled: Box::new(move |p| {
+                held(&record).push(p.clone());
+                Ok(())
+            }),
             ..Hooks::default()
         };
-        let history = History::new(store.dir.clone(), HistoryOptions { git, hooks, ..HistoryOptions::default() });
-        Self { history: Arc::new(Mutex::new(history)), inputs }
+        let history = History::new(store.dir.clone(), HistoryOptions { git: git.clone(), hooks, ..HistoryOptions::default() });
+        Self { history: Arc::new(Mutex::new(history)), inputs, pulled, github, git }
+    }
+
+    pub fn github(&self) -> &Arc<GitHubSession> {
+        &self.github
+    }
+
+    pub fn git(&self) -> &Git {
+        &self.git
+    }
+
+    pub fn take_pulled(&self) -> Vec<Pulled> {
+        std::mem::take(&mut *held(&self.pulled))
     }
 
     pub fn lock(&self) -> MutexGuard<'_, History> {
@@ -225,11 +314,36 @@ impl SharedHistory {
     }
 }
 
+struct Settled {
+    notice: Option<(String, Option<Then>)>,
+    rejected: bool,
+    pulled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Then {
+    Details,
+    Show,
+}
+
+impl Then {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Details => DETAILS,
+            Self::Show => SHOW,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LibraryEvent {
     OpenNote(String),
     Toast(String),
+    Notice(String, Then),
     Status(HistoryLook),
+    Pulled,
+    SignInRejected,
+    SyncDue,
 }
 
 impl EventEmitter<LibraryEvent> for LibraryDialog {}
@@ -247,6 +361,9 @@ pub struct LibraryDialog {
     limit: usize,
     more: bool,
     saving: bool,
+    syncing: bool,
+    details_open: bool,
+    account_status: Option<GithubStatus>,
     hint: String,
 }
 
@@ -265,6 +382,9 @@ impl LibraryDialog {
             limit: PAGE,
             more: false,
             saving: false,
+            syncing: false,
+            details_open: false,
+            account_status: None,
             hint: String::new(),
         }
     }
@@ -303,6 +423,14 @@ impl LibraryDialog {
         self.saving
     }
 
+    pub fn is_syncing(&self) -> bool {
+        self.syncing
+    }
+
+    pub fn details_open(&self) -> bool {
+        self.details_open
+    }
+
     pub fn hint(&self) -> &str {
         &self.hint
     }
@@ -319,11 +447,77 @@ impl LibraryDialog {
         self.status.as_ref().is_some_and(|s| s.enabled && s.available != Some(false))
     }
 
+    pub fn needs_sign_in(&self, s: &HistoryState) -> bool {
+        s.enabled && s.available != Some(false) && is_github_https(&s.remote) && self.account_status.as_ref().is_some_and(|a| !a.signed_in)
+    }
+
+    pub fn account(&self, s: &HistoryState) -> Option<GithubStatus> {
+        if !s.enabled || s.available == Some(false) || s.remote.is_empty() {
+            return None;
+        }
+        let account = self.account_status.clone()?;
+        (is_github_https(&s.remote) || account.signed_in).then_some(account)
+    }
+
+    pub fn refresh_account(&mut self, cx: &mut Context<Self>) {
+        let github = Arc::clone(self.history.github());
+        let task = cx.background_executor().spawn(async move { github.status() });
+        cx.spawn(async move |this, cx| {
+            let account = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.account_status = Some(account);
+                this.refresh_status(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn rejected_now(&self) -> bool {
+        self.account_status.as_ref().is_some_and(|a| a.rejected_login.is_some())
+    }
+
     pub fn look(&self) -> Option<HistoryLook> {
-        self.status.as_ref().map(|s| history_look(s, self.now(), false, &self.dates))
+        self.status.as_ref().map(|s| history_look(s, self.now(), self.needs_sign_in(s), &self.dates))
+    }
+
+    fn sync_label(s: &HistoryState) -> &'static str {
+        if s.last_error.as_deref().and_then(git_error_text).is_some() { TRY_AGAIN } else { SYNC_NOW }
+    }
+
+    pub fn primary_label(&self) -> Option<&'static str> {
+        let s = self.status.as_ref()?;
+        Some(if !s.enabled {
+            TURN_ON
+        } else if s.available == Some(false) {
+            GET_GIT
+        } else if s.remote.is_empty() || self.needs_sign_in(s) {
+            return None;
+        } else {
+            Self::sync_label(s)
+        })
+    }
+
+    pub fn github_label(&self) -> Option<&'static str> {
+        let s = self.status.as_ref()?;
+        self.account(s)?;
+        self.needs_sign_in(s).then(|| Self::sync_label(s))
+    }
+
+    fn remote_set(&self) -> bool {
+        self.status.as_ref().is_some_and(|s| !s.remote.is_empty())
+    }
+
+    fn can_sync(&self) -> bool {
+        self.writable() && !self.syncing && !self.saving && self.working() && self.remote_set()
+    }
+
+    pub fn sync_wanted(&self, min_gap_ms: i64) -> bool {
+        let now = self.now();
+        self.can_sync() && self.history.try_lock().is_some_and(|history| history.sync_due(now, min_gap_ms))
     }
 
     pub fn start(&mut self, cx: &mut Context<Self>) {
+        self.refresh_account(cx);
         self.history.feed(&self.library.borrow().store);
         if !self.writable() {
             {
@@ -357,6 +551,9 @@ impl LibraryDialog {
             let _ = this.update(cx, |this, cx| {
                 if let Some(look) = this.look() {
                     cx.emit(LibraryEvent::Status(look));
+                }
+                if this.sync_wanted(SYNC_EVERY_MS) {
+                    cx.emit(LibraryEvent::SyncDue);
                 }
                 cx.notify();
                 this.keep_fresh(cx);
@@ -456,7 +653,137 @@ impl LibraryDialog {
             self.turn_on(cx);
         } else if status.available == Some(false) {
             cx.open_url(GIT_DOWNLOAD);
+        } else if !status.remote.is_empty() && !self.needs_sign_in(&status) {
+            self.sync_now(cx);
         }
+    }
+
+    pub fn github_action(&mut self, cx: &mut Context<Self>) {
+        if self.status.as_ref().is_some_and(|s| self.needs_sign_in(s)) {
+            self.sync_now(cx);
+        }
+    }
+
+    pub fn toggle_details(&mut self, cx: &mut Context<Self>) {
+        self.details_open = !self.details_open;
+        cx.notify();
+    }
+
+    pub fn sync_now(&mut self, cx: &mut Context<Self>) {
+        self.sync(false, cx);
+    }
+
+    pub fn sync_in_background(&mut self, min_gap_ms: i64, cx: &mut Context<Self>) {
+        if self.sync_wanted(min_gap_ms) {
+            self.sync(true, cx);
+        }
+    }
+
+    fn sync(&mut self, quiet: bool, cx: &mut Context<Self>) {
+        if !self.can_sync() {
+            return;
+        }
+        let flushed = {
+            let mut library = self.library.borrow_mut();
+            let flushed = library.store.flush().map(|_| ());
+            self.history.feed(&library.store);
+            flushed
+        };
+        if let Err(err) = flushed {
+            if !quiet {
+                cx.emit(LibraryEvent::Toast(format!("Could not save the notes first: {}", err.message)));
+            }
+            return;
+        }
+        self.syncing = true;
+        cx.notify();
+        let rejected_before = self.rejected_now();
+        let history = self.history.clone();
+        let now = self.now();
+        let task = cx.background_executor().spawn(async move {
+            let result = history.lock().sync(now);
+            (result, history.github().status())
+        });
+        cx.spawn(async move |this, cx| {
+            let (result, account) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.syncing = false;
+                let settled = this.settle(account, rejected_before, cx);
+                this.synced(&result, settled.notice, settled.rejected, quiet, cx);
+                if settled.pulled {
+                    cx.emit(LibraryEvent::Pulled);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn settle(&mut self, account: GithubStatus, rejected_before: bool, cx: &mut Context<Self>) -> Settled {
+        let rejected = !rejected_before && account.rejected_login.is_some();
+        self.account_status = Some(account);
+        let pulled = self.history.take_pulled();
+        let brought = self.bring_in(&pulled);
+        self.refresh_status(cx);
+        if self.open {
+            self.load_versions(cx);
+        }
+        Settled { notice: brought.clone().flatten(), rejected, pulled: brought.is_some() }
+    }
+
+    fn synced(&mut self, result: &SyncResult, notice: Option<(String, Option<Then>)>, rejected: bool, quiet: bool, cx: &mut Context<Self>) {
+        let Some(s) = self.status.clone() else { return };
+        let after = s.last_error.clone().filter(|e| !is_linked_notice(e));
+        let problem = after.as_deref().and_then(git_error_text).or_else(|| match result {
+            SyncResult::Done => None,
+            SyncResult::NoRemote => git_error_text("sync failed"),
+            SyncResult::Failed(error) => git_error_text(if error.is_empty() { "sync failed" } else { error }),
+        });
+        if quiet {
+            if let Some((text, then)) = notice {
+                self.say(text, then, cx);
+            }
+            if rejected {
+                cx.emit(LibraryEvent::SignInRejected);
+            }
+            return;
+        }
+        match (problem, notice) {
+            (Some(problem), _) => cx.emit(LibraryEvent::Notice(problem.text.to_owned(), Then::Details)),
+            (None, Some((text, then))) => self.say(text, then, cx),
+            (None, None) => cx.emit(LibraryEvent::Toast(format!("Synced with {}", remote_name(&s.remote)))),
+        }
+    }
+
+    fn say(&self, text: String, then: Option<Then>, cx: &mut Context<Self>) {
+        cx.emit(match then {
+            Some(then) => LibraryEvent::Notice(text, then),
+            None => LibraryEvent::Toast(text),
+        });
+    }
+
+    fn bring_in(&mut self, pulled: &[Pulled]) -> Option<Option<(String, Option<Then>)>> {
+        if pulled.iter().all(|p| p.changed.is_empty() && p.copies.is_empty() && !p.merged) {
+            return None;
+        }
+        let titles = {
+            let mut library = self.library.borrow_mut();
+            let home = library.store.home_vault().map(|v| (v.id.clone(), PathBuf::from(&v.path)));
+            let (id, root) = home?;
+            let _ = library.store.scan_vault(&id, &ScanOpts::default());
+            self.history.feed(&library.store);
+            let mut seen = HashSet::new();
+            pulled
+                .iter()
+                .flat_map(|p| p.changed.iter())
+                .filter(|rel| seen.insert(rel.as_str()))
+                .filter_map(|rel| {
+                    let path = rel.split('/').fold(root.clone(), |path, part| path.join(part));
+                    library.store.find_by_path(&path.to_string_lossy()).map(|n| n.title.clone())
+                })
+                .collect::<Vec<_>>()
+        };
+        let copies: usize = pulled.iter().map(|p| p.copies.len()).sum();
+        Some(pulled_notice(copies, &titles).map(|text| (text, (copies > 0).then_some(Then::Show))))
     }
 
     pub fn turn_on(&mut self, cx: &mut Context<Self>) {
@@ -476,7 +803,7 @@ impl LibraryDialog {
     }
 
     pub fn save_now(&mut self, cx: &mut Context<Self>) {
-        if self.saving || !self.writable() || !self.working() {
+        if self.saving || self.syncing || !self.writable() || !self.working() {
             return;
         }
         let flushed = {
@@ -493,32 +820,38 @@ impl LibraryDialog {
         self.refresh_status(cx);
         let history = self.history.clone();
         let now = self.now();
-        let task = cx.background_executor().spawn(async move { history.lock().commit(now, None) });
+        let rejected_before = self.rejected_now();
+        let task = cx.background_executor().spawn(async move {
+            let result = history.lock().commit(now, None);
+            (result, history.github().status())
+        });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| this.saved(&result, cx));
+            let (result, account) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.saving = false;
+                let settled = this.settle(account, rejected_before, cx);
+                this.saved(&result, settled.notice, cx);
+                if settled.pulled {
+                    cx.emit(LibraryEvent::Pulled);
+                }
+            });
         })
         .detach();
     }
 
-    fn saved(&mut self, result: &CommitResult, cx: &mut Context<Self>) {
-        self.saving = false;
-        self.refresh_status(cx);
-        if self.open {
-            self.load_versions(cx);
-        }
+    fn saved(&mut self, result: &CommitResult, notice: Option<(String, Option<Then>)>, cx: &mut Context<Self>) {
         let after = self.status.as_ref().and_then(|s| s.last_error.clone()).filter(|e| !is_linked_notice(e));
         let problem = after.as_deref().and_then(git_error_text).or_else(|| match result {
             CommitResult::Failed(error) => git_error_text(if error.is_empty() { "commit failed" } else { error }),
             _ => None,
         });
-        let message = match (result, problem) {
-            (CommitResult::Disabled, _) => HISTORY_IS_OFF.to_owned(),
-            (_, Some(problem)) => problem.text.to_owned(),
-            (CommitResult::NothingToCommit, None) => NOTHING_NEW.to_owned(),
-            (_, None) => SAVED.to_owned(),
-        };
-        cx.emit(LibraryEvent::Toast(message));
+        match (result, problem, notice) {
+            (CommitResult::Disabled, _, _) => cx.emit(LibraryEvent::Toast(HISTORY_IS_OFF.to_owned())),
+            (_, Some(problem), _) => cx.emit(LibraryEvent::Notice(problem.text.to_owned(), Then::Details)),
+            (_, None, Some((text, then))) => self.say(text, then, cx),
+            (CommitResult::NothingToCommit, None, None) => cx.emit(LibraryEvent::Toast(NOTHING_NEW.to_owned())),
+            (_, None, None) => cx.emit(LibraryEvent::Toast(SAVED.to_owned())),
+        }
     }
 
     pub fn open_change(&mut self, version: usize, change: usize, cx: &mut Context<Self>) {
@@ -536,7 +869,7 @@ impl LibraryDialog {
     }
 
     pub fn bring_back(&mut self, version: usize, change: usize, cx: &mut Context<Self>) {
-        if !self.writable() || self.saving {
+        if !self.writable() || self.saving || self.syncing {
             return;
         }
         let (Some(v), Some(c)) = (self.versions.get(version).cloned(), self.change(version, change)) else { return };
@@ -640,8 +973,73 @@ impl LibraryDialog {
             .into_any_element()
     }
 
-    fn status_block(&self, cx: &mut Context<Self>) -> Div {
+    fn status_line(&self, id: &'static str, text: String, error: bool) -> Stateful<Div> {
         let t = self.theme;
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .role(Role::Status)
+            .text_size(T_SM)
+            .line_height(relative(STATUS_LINE_HEIGHT))
+            .max_w(STATUS_MAX_W)
+            .text_color(if error { t.danger } else { t.fg_2 })
+            .child(text)
+    }
+
+    fn details(&self, text: String, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let open = self.details_open;
+        let icon = if open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" };
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("library-details")
+                    .debug_selector(|| "library-details".into())
+                    .role(Role::Button)
+                    .aria_label(SHOW_DETAILS)
+                    .aria_expanded(open)
+                    .flex()
+                    .flex_none()
+                    .self_start()
+                    .items_center()
+                    .gap(S1)
+                    .min_h(DETAILS_ROW_H)
+                    .cursor_pointer()
+                    .text_size(T_XS)
+                    .text_color(t.fg_3)
+                    .child(svg().path(icon).size(DETAILS_ICON).flex_none().text_color(t.fg_3))
+                    .child(SHOW_DETAILS)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_details(cx);
+                        }),
+                    )
+                    .test_support(),
+            )
+            .when(open, |d| {
+                d.child(
+                    div()
+                        .id("library-details-text")
+                        .debug_selector(|| "library-details-text".into())
+                        .mt(S1)
+                        .max_h(DETAILS_MAX_H)
+                        .overflow_y_scroll()
+                        .px(S3)
+                        .py(S2)
+                        .rounded(R_MD)
+                        .bg(t.well)
+                        .font_family(FONT_MONO)
+                        .text_size(T_XS)
+                        .child(text),
+                )
+            })
+    }
+
+    fn status_block(&self, cx: &mut Context<Self>) -> Div {
         let now = self.now();
         let writable = self.writable();
         let block = div().flex().flex_col().gap(S2);
@@ -650,41 +1048,25 @@ impl LibraryDialog {
         let problem = if working { s.last_error.as_deref().and_then(git_error_text) } else { None };
         let error = problem.is_some() || s.available == Some(false);
         let sentence = problem.as_ref().map_or_else(|| status_sentence(&s, now, &self.dates), |p| p.text.to_owned());
+        let account = self.account(&s);
+        let can_act = writable && !self.syncing && !self.saving;
         let mut actions: Vec<AnyElement> = Vec::new();
-        if !s.enabled {
-            actions.push(self.button("library-primary".into(), TURN_ON, true, writable, cx, Self::primary));
-        } else if s.available == Some(false) {
-            actions.push(self.button("library-primary".into(), GET_GIT, true, true, cx, Self::primary));
+        if let Some(label) = self.primary_label() {
+            let enabled = if !s.enabled { writable } else { s.available == Some(false) || can_act };
+            actions.push(self.button("library-primary".into(), label, true, enabled, cx, Self::primary));
         }
         if working {
             let label = if self.saving { SAVING } else { SAVE_NOW };
-            actions.push(self.button("library-save".into(), label, false, writable && !self.saving, cx, Self::save_now));
+            actions.push(self.button("library-save".into(), label, false, can_act, cx, Self::save_now));
+        }
+        if let Some(label) = self.github_label() {
+            actions.push(self.button("library-github".into(), label, false, can_act, cx, Self::github_action));
         }
         block
-            .child(
-                div()
-                    .id("library-status-text")
-                    .debug_selector(|| "library-status-text".into())
-                    .role(Role::Status)
-                    .text_size(T_SM)
-                    .line_height(relative(STATUS_LINE_HEIGHT))
-                    .max_w(STATUS_MAX_W)
-                    .text_color(if error { t.danger } else { t.fg_2 })
-                    .child(sentence),
-            )
-            .when(!writable, |b| {
-                b.child(
-                    div()
-                        .id("library-read-only")
-                        .debug_selector(|| "library-read-only".into())
-                        .role(Role::Status)
-                        .text_size(T_SM)
-                        .line_height(relative(STATUS_LINE_HEIGHT))
-                        .max_w(STATUS_MAX_W)
-                        .text_color(t.fg_2)
-                        .child(READ_ONLY_NOTE),
-                )
-            })
+            .child(self.status_line("library-status-text", sentence, error))
+            .children(account.map(|a| self.status_line("library-account", account_sentence(Some(&a)), false)))
+            .children(problem.map(|p| self.details(p.details, cx)))
+            .when(!writable, |b| b.child(self.status_line("library-read-only", READ_ONLY_NOTE.to_owned(), false)))
             .when(!actions.is_empty(), |b| b.child(div().flex().gap(S2).children(actions)))
     }
 

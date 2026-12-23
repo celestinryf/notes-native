@@ -14,6 +14,7 @@ pub enum Act {
     Palette,
     SwitchView,
     Library,
+    Sync,
     SaveVersion,
 }
 
@@ -56,6 +57,7 @@ pub struct Facts {
     pub folders: Vec<FolderFact>,
     pub tags: Vec<String>,
     pub history_on: bool,
+    pub syncs: bool,
 }
 
 pub struct Spec {
@@ -83,7 +85,7 @@ fn menu_label(id: &str) -> String {
     menu_command(id).map(|c| c.label.to_owned()).unwrap_or_default()
 }
 
-pub const REGISTRY: [Entry; 15] = [
+pub const REGISTRY: [Entry; 16] = [
     Entry::One(Spec {
         id: "filter-list",
         group: "Go to",
@@ -103,6 +105,16 @@ pub const REGISTRY: [Entry; 15] = [
         title: |_| "History and sync".to_owned(),
         ok: always,
         act: || Act::Library,
+    }),
+    Entry::One(Spec {
+        id: "sync",
+        group: "Go to",
+        icon: "icons/refresh-cw.svg",
+        keys: "",
+        keywords: "git push pull github backup another computer",
+        title: |_| "Sync now".to_owned(),
+        ok: |f| f.syncs,
+        act: || Act::Sync,
     }),
     Entry::One(Spec {
         id: "save-version",

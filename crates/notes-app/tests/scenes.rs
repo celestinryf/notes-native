@@ -18,6 +18,10 @@ mod long_folder;
 mod sample_png;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "support/github.rs"]
+mod github;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod scenes {
     use std::ops::Range;
     use std::path::{Path, PathBuf};
@@ -31,16 +35,19 @@ mod scenes {
     };
     use notes_app::assets::{Assets, load_fonts};
     use notes_app::library::{OpenLibrary, open, sample_library, write_sample_library};
+    use notes_app::library_dialog::GithubSource;
     use notes_app::note_list::ListMode;
     use notes_app::panes::Peek;
     use notes_app::sidebar::View;
     use notes_app::spelling::{WordSource, Words};
     use notes_app::window::{self, NotesWindow};
 
+    use super::github;
     use super::libraries::{open_at, write};
     use super::long_folder::with_long_folder;
     use super::sample_png::write_sample_png;
     use notes_core::git::Git;
+    use notes_core::github::{DryMode, GitHubSession};
     use notes_core::store::Store;
     use serde_json::{Value, json};
 
@@ -116,7 +123,20 @@ mod scenes {
         Shot { name: "library-off", library: Library::Writable, size: FULL, scene: library_open, pointer: None, switch_view: false },
         Shot { name: "library-nogit", library: Library::History, size: FULL, scene: library_nogit, pointer: None, switch_view: false },
         Shot { name: "library-saving", library: Library::History, size: FULL, scene: library_saving, pointer: None, switch_view: false },
+        Shot { name: "library-synced", library: Library::History, size: FULL, scene: library_synced, pointer: None, switch_view: false },
+        Shot { name: "library-error", library: Library::History, size: FULL, scene: library_error, pointer: None, switch_view: false },
+        Shot { name: "library-signed-in", library: Library::History, size: FULL, scene: library_signed_in, pointer: None, switch_view: false },
+        Shot { name: "library-sign-in-rejected", library: Library::History, size: FULL, scene: library_sign_in_rejected, pointer: None, switch_view: false },
     ];
+
+    fn session_for(shot: &str) -> Arc<GitHubSession> {
+        let dry = match shot {
+            "library-signed-in" => DryMode::SignedIn,
+            "library-sign-in-rejected" => DryMode::Rejected,
+            _ => return github::signed_out(),
+        };
+        github::session(None, Arc::new(github::RefusingApi::default()), dry)
+    }
 
     const MISSPELLED: [&str; 4] = ["teh", "seperate", "wrod", "lsit"];
     const TRIP_NOTES: &str = "# Trip notes\n\nPack the tent, the stove and teh maps in seperate bags.\nThe code word `wrod` and the [[Gear lsit]] note are left alone, and so is https://exmaple.com/lsit.\n";
@@ -354,6 +374,45 @@ mod scenes {
         view.library_dialog().update(cx, |dialog, cx| dialog.refresh_status(cx));
     }
 
+    fn library_on_remote(view: &mut NotesWindow, remote: &str, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        let history = view.library_dialog().read(cx).history();
+        history.lock().configure(true, remote);
+        view.library_dialog().update(cx, |dialog, cx| dialog.refresh_status(cx));
+        view.sync_in_background(0, cx);
+        view.open_library(window, cx);
+    }
+
+    fn data_dir(view: &NotesWindow) -> PathBuf {
+        view.library().store.dir.clone()
+    }
+
+    fn library_synced(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        let remote = data_dir(view).join("remote.git");
+        history_git(&data_dir(view), &["init", "-q", "--bare", "-b", "main", &remote.to_string_lossy()], None);
+        library_on_remote(view, &remote.to_string_lossy(), window, cx);
+    }
+
+    fn library_signed_in(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        let github = "https://github.com/you/notes.git";
+        let remote = data_dir(view).join("remote.git");
+        history_git(&data_dir(view), &["init", "-q", "--bare", "-b", "main", &remote.to_string_lossy()], None);
+        let key = format!("url.file://{}.insteadOf", remote.display());
+        history_git(&data_dir(view).join("history"), &["config", &key, github], None);
+        library_on_remote(view, github, window, cx);
+    }
+
+    fn library_error(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("a port").local_addr().expect("the address").port();
+        let key = format!("url.http://127.0.0.1:{closed}/.insteadOf");
+        history_git(&data_dir(view).join("history"), &["config", &key, "https://github.invalid/"], None);
+        library_on_remote(view, "https://github.invalid/you/notes-backup.git", window, cx);
+    }
+
+    fn library_sign_in_rejected(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        github::point_github_at(&data_dir(view).join("history"), github::refusing_github());
+        library_on_remote(view, "https://github.com/you/notes.git", window, cx);
+    }
+
     const HISTORY_NOTES: [(&str, &str); 3] =
         [("Garden plan.md", "# Garden plan\n\nFour beds.\n"), ("Reading list.md", "# Reading list\n\nThe Overstory\n"), ("Compost.md", "# Compost\n\nBrown and green.\n")];
 
@@ -532,10 +591,12 @@ mod scenes {
     fn render(shot: &Shot, theme: &str, appearance: WindowAppearance, library: &Path, out: &Path) {
         let (width, height) = shot.size;
         let mut cx = HeadlessAppContext::with_platform(gpui_kit::platform::current_platform(true).text_system(), Arc::new(Assets), gpui_kit::platform::current_headless_renderer);
+        let session = session_for(shot.name);
         cx.update(|cx| {
             gpui_kit::init(cx);
             load_fonts(cx).expect("the bundled fonts load");
             cx.set_global(WordSource(Rc::new(|| Some(Rc::new(SceneWords) as Rc<dyn Words>))));
+            cx.set_global(GithubSource(Rc::new(move || Arc::clone(&session))));
         });
         let writable = matches!(shot.library, Library::Spelling | Library::Source | Library::Vault | Library::Writable | Library::History);
         let fresh = tempfile::tempdir().expect("a scratch folder");

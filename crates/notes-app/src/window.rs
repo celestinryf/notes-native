@@ -23,9 +23,11 @@ use crate::band::{
     segoe_caption_font,
 };
 use crate::commands::{self, Act, Chord, Facts, FolderFact};
-use crate::editor::{NoteSaved, NoteView, SHOW_RENDERED, SHOW_SOURCE, bind_source_keys};
+use crate::editor::{NoteSaved, NoteView, Reloaded, SHOW_RENDERED, SHOW_SOURCE, bind_source_keys};
 use crate::library::{OpenLibrary, SharedLibrary};
-use crate::library_dialog::{LibraryDialog, LibraryEvent, SharedHistory};
+use crate::library_dialog::{
+    LibraryDialog, LibraryEvent, SIGN_IN_STOPPED, SYNC_EVERY_MS, SYNC_ON_SHOW_MS, SharedHistory, Then, github_session, kept_typing_notice, removed_while_typing_notice,
+};
 use crate::live::LiveRequest;
 use crate::note_list::{NoteList, OpenNote, ScopeToNote, key_text};
 use crate::palette::{NoteItem, Palette, PaletteEvent};
@@ -171,6 +173,7 @@ pub struct NotesWindow {
     near_edge: bool,
     over_float: bool,
     peek_timer: Option<Task<()>>,
+    sign_in_notice_waits: bool,
     _appearance: Subscription,
     _view: Subscription,
     _open: Subscription,
@@ -182,6 +185,7 @@ pub struct NotesWindow {
     _quitting: Subscription,
     _library: Subscription,
     _history: Subscription,
+    _activation: Subscription,
 }
 
 impl NotesWindow {
@@ -196,7 +200,7 @@ impl NotesWindow {
         for i in gone.into_iter().rev() {
             tabs.remove_at(i);
         }
-        let history = SharedHistory::new(&library.store, notes_core::git::Git::find());
+        let history = SharedHistory::new(&library.store, notes_core::git::Git::find(), github_session(cx));
         let library: SharedLibrary = Rc::new(RefCell::new(library));
         let note_list = cx.new(|cx| NoteList::new(library.clone(), theme, window, cx));
         let note_view = cx.new(|cx| NoteView::new(library.clone(), theme, window, cx));
@@ -209,7 +213,40 @@ impl NotesWindow {
                 this.open_note(id, false, window, cx);
             }
             LibraryEvent::Toast(message) => this.show_toast(message.clone(), None, cx),
+            LibraryEvent::Notice(message, then) => {
+                let action = this.then_action(*then, cx);
+                this.show_toast(message.clone(), Some(action), cx);
+            }
             LibraryEvent::Status(look) => this.sidebar.update(cx, |sidebar, cx| sidebar.set_history_look(look.clone(), cx)),
+            LibraryEvent::Pulled => {
+                this.note_list.update(cx, |list, cx| list.refresh(cx));
+                let warning = match this.note_view.update(cx, |view, cx| view.reload(window, cx)) {
+                    Reloaded::Kept(title) => Some(kept_typing_notice(&title)),
+                    Reloaded::Removed(title) => Some(removed_while_typing_notice(&title)),
+                    Reloaded::Same | Reloaded::Shown | Reloaded::Gone => None,
+                };
+                if let Some(warning) = warning {
+                    let action = this.then_action(Then::Details, cx);
+                    this.show_toast(warning, Some(action), cx);
+                }
+            }
+            LibraryEvent::SignInRejected => {
+                if window.is_window_active() {
+                    this.notice_sign_in_stopped(cx);
+                } else {
+                    this.sign_in_notice_waits = true;
+                }
+            }
+            LibraryEvent::SyncDue => this.sync_in_background(SYNC_EVERY_MS, cx),
+        });
+        let activation = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+            if !window.is_window_active() {
+                return;
+            }
+            if this.sign_in_notice_waits {
+                this.notice_sign_in_stopped(cx);
+            }
+            this.sync_in_background(SYNC_ON_SHOW_MS, cx);
         });
         let history_click = cx.subscribe_in(&sidebar, window, |this: &mut Self, _, _: &sidebar::OpenLibrary, window, cx| this.open_library(window, cx));
         let requests = cx.subscribe_in(&note_view, window, |this: &mut Self, _, request: &LiveRequest, window, cx| match request {
@@ -277,6 +314,7 @@ impl NotesWindow {
             near_edge: false,
             over_float: false,
             peek_timer: None,
+            sign_in_notice_waits: false,
             _appearance: appearance,
             _view: view,
             _open: open,
@@ -288,6 +326,7 @@ impl NotesWindow {
             _quitting: quitting,
             _library: library_events,
             _history: history_click,
+            _activation: activation,
         };
         this.tabs_changed(window, cx);
         this.library_dialog.update(cx, |dialog, cx| {
@@ -438,6 +477,7 @@ impl NotesWindow {
             folders,
             tags: sidebar.tags().iter().map(|tag| tag.tag.clone()).collect(),
             history_on: self.library.borrow().is_writable() && self.library_dialog.read(cx).status().is_some_and(|s| s.enabled && s.available != Some(false)),
+            syncs: self.library.borrow().is_writable() && self.library_dialog.read(cx).status().is_some_and(|s| s.enabled && s.available != Some(false) && !s.remote.is_empty()),
         }
     }
 
@@ -465,6 +505,7 @@ impl NotesWindow {
             Act::Palette => self.open_palette(window, cx),
             Act::SwitchView => self.switch_view(window, cx),
             Act::Library => self.open_library(window, cx),
+            Act::Sync => self.sync_now(cx),
             Act::SaveVersion => {
                 self.note_view.update(cx, |view, cx| view.flush(cx));
                 self.library_dialog.update(cx, |dialog, cx| dialog.save_now(cx));
@@ -482,8 +523,39 @@ impl NotesWindow {
     }
 
     pub fn use_git(&mut self, git: notes_core::git::Git, cx: &mut Context<Self>) {
-        let history = SharedHistory::new(&self.library.borrow().store, git);
+        let github = self.library_dialog.read(cx).history().github().clone();
+        let history = SharedHistory::new(&self.library.borrow().store, git, github);
         self.library_dialog.update(cx, |dialog, cx| dialog.set_history(history, cx));
+    }
+
+    pub fn sync_in_background(&mut self, min_gap_ms: i64, cx: &mut Context<Self>) {
+        if self.note_view.read(cx).has_unsaved() || !self.library_dialog.read(cx).sync_wanted(min_gap_ms) {
+            return;
+        }
+        self.library_dialog.update(cx, |dialog, cx| dialog.sync_in_background(min_gap_ms, cx));
+    }
+
+    pub fn sync_now(&mut self, cx: &mut Context<Self>) {
+        self.note_view.update(cx, |view, cx| view.flush(cx));
+        self.library_dialog.update(cx, |dialog, cx| dialog.sync_now(cx));
+    }
+
+    fn notice_sign_in_stopped(&mut self, cx: &mut Context<Self>) {
+        self.sign_in_notice_waits = false;
+        if self.library_dialog.read(cx).history().github().status().rejected_login.is_none() {
+            return;
+        }
+        let action = self.then_action(Then::Details, cx);
+        self.show_toast(SIGN_IN_STOPPED, Some(action), cx);
+    }
+
+    fn then_action(&self, then: Then, cx: &mut Context<Self>) -> Action {
+        let this = cx.entity().downgrade();
+        Action::new(then.label(), move |window, cx| {
+            let _ = this.update(cx, |this, cx| match then {
+                Then::Details | Then::Show => this.open_library(window, cx),
+            });
+        })
     }
 
     pub fn switch_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {

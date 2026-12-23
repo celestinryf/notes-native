@@ -352,6 +352,15 @@ fn line_end(text: &str, lines: usize) -> usize {
     text.match_indices('\n').nth(lines.saturating_sub(1)).map_or(text.len(), |(at, _)| at)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reloaded {
+    Same,
+    Shown,
+    Gone,
+    Kept(String),
+    Removed(String),
+}
+
 pub struct NoteView {
     library: SharedLibrary,
     theme: &'static Theme,
@@ -894,6 +903,41 @@ impl NoteView {
             let _ = this.update(cx, |this, cx| this.flush(cx));
         }));
         cx.notify();
+    }
+
+    pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Reloaded {
+        let Some(shown) = self.note.clone() else { return Reloaded::Same };
+        let now = self.library.borrow().store.get(&shown.id).cloned();
+        let Some(now) = now else {
+            if self.has_unsaved() {
+                return Reloaded::Removed(shown.title.clone());
+            }
+            self.show(None, window, cx);
+            return Reloaded::Gone;
+        };
+        if shown.body == now.body {
+            return Reloaded::Same;
+        }
+        if self.has_unsaved() {
+            return Reloaded::Kept(now.title.clone());
+        }
+        let focused = self.live_note.as_ref().is_some_and(|live| gpui_kit::Focusable::focus_handle(live.read(cx), cx).contains_focused(window, cx));
+        let selection = self.selection(cx);
+        self.note = None;
+        self.show(Some(&now.id), window, cx);
+        if let Some(live) = &self.live_note {
+            live.update(cx, |live, cx| {
+                live.set_selection(selection.clone(), cx);
+                live.scroll_to_caret();
+            });
+        } else if self.shows_source {
+            self.source.update(cx, |source, cx| source.set_selected_range(selection.clone(), cx));
+        }
+        if focused {
+            self.focus_body(window, cx);
+        }
+        cx.notify();
+        Reloaded::Shown
     }
 
     pub fn flush(&mut self, cx: &mut Context<Self>) -> bool {

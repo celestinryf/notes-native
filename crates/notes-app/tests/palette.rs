@@ -308,6 +308,7 @@ fn sample_facts() -> Facts {
         ],
         tags: vec!["work".into(), "planning".into()],
         history_on: false,
+        syncs: false,
     }
 }
 
@@ -357,6 +358,12 @@ fn the_registry_holds_each_command_once_in_notes_app_order() {
     let saving = Facts { history_on: true, ..sample_facts() };
     let order: Vec<String> = commands(&saving).into_iter().map(|c| c.id).take(3).collect();
     assert_eq!(order, ["filter-list", "library", "save-version"]);
+    assert!(!commands(&saving).iter().any(|c| c.id == "sync"), "syncing needs a repository");
+    let syncing = Facts { history_on: true, syncs: true, ..sample_facts() };
+    let order: Vec<(String, String)> = commands(&syncing).into_iter().map(|c| (c.id, c.title)).take(4).collect();
+    assert_eq!(order[2], ("sync".to_owned(), "Sync now".to_owned()));
+    assert_eq!(order[3].0, "save-version");
+    assert_eq!(lookup("sync", &syncing).map(|(c, ok)| (c.act, ok)), Some((Act::Sync, true)));
 }
 
 #[gpui_kit::test]
