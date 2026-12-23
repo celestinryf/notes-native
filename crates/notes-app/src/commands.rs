@@ -13,6 +13,8 @@ pub enum Act {
     Go(View),
     Palette,
     SwitchView,
+    Library,
+    SaveVersion,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +55,7 @@ pub struct Facts {
     pub shows_source: bool,
     pub folders: Vec<FolderFact>,
     pub tags: Vec<String>,
+    pub history_on: bool,
 }
 
 pub struct Spec {
@@ -80,7 +83,7 @@ fn menu_label(id: &str) -> String {
     menu_command(id).map(|c| c.label.to_owned()).unwrap_or_default()
 }
 
-pub const REGISTRY: [Entry; 13] = [
+pub const REGISTRY: [Entry; 15] = [
     Entry::One(Spec {
         id: "filter-list",
         group: "Go to",
@@ -90,6 +93,26 @@ pub const REGISTRY: [Entry; 13] = [
         title: |_| "Filter the note list".to_owned(),
         ok: always,
         act: || Act::FilterList,
+    }),
+    Entry::One(Spec {
+        id: "library",
+        group: "Go to",
+        icon: "icons/history.svg",
+        keys: "Ctrl+Shift+B",
+        keywords: "versions git backup github restore earlier deleted bring back",
+        title: |_| "History and sync".to_owned(),
+        ok: always,
+        act: || Act::Library,
+    }),
+    Entry::One(Spec {
+        id: "save-version",
+        group: "Go to",
+        icon: "icons/save.svg",
+        keys: "",
+        keywords: "git commit history snapshot",
+        title: |_| "Save a version now".to_owned(),
+        ok: |f| f.history_on,
+        act: || Act::SaveVersion,
     }),
     Entry::One(Spec {
         id: "sourceBtn",

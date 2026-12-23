@@ -1,7 +1,7 @@
 use std::fmt;
 
 use icu_calendar::{AnyCalendarKind, Iso};
-use icu_datetime::fieldsets::{MD, MDE, T, YMD};
+use icu_datetime::fieldsets::{MD, MDE, T, YMD, YMDE};
 use icu_datetime::input::{Date, DateTime, Time};
 use icu_datetime::options::{Alignment, YearStyle};
 use icu_datetime::parts::ERA;
@@ -23,6 +23,9 @@ pub enum DateStyle {
     LongDate,
     WeekdayMonthDay,
     Clock,
+    WeekdayLong,
+    WeekdayLongYear,
+    ShortClock,
 }
 
 pub struct Dates {
@@ -32,6 +35,9 @@ pub struct Dates {
     long_date: DateTimeFormatter<YMD>,
     weekday_month_day: DateTimeFormatter<MDE>,
     clock: NoCalendarFormatter<T>,
+    weekday_long: DateTimeFormatter<MDE>,
+    weekday_long_year: DateTimeFormatter<YMDE>,
+    short_clock: NoCalendarFormatter<T>,
     gregorian_years: bool,
 }
 
@@ -106,6 +112,9 @@ impl Dates {
             long_date,
             weekday_month_day: formatter(locale, |l| DateTimeFormatter::try_new(l.into(), MDE::medium())),
             clock: formatter(locale, |l| NoCalendarFormatter::try_new(l.into(), T::hm().with_alignment(Alignment::Column))),
+            weekday_long: formatter(locale, |l| DateTimeFormatter::try_new(l.into(), MDE::long())),
+            weekday_long_year: formatter(locale, |l| DateTimeFormatter::try_new(l.into(), YMDE::long().with_year_style(YearStyle::Full))),
+            short_clock: formatter(locale, |l| NoCalendarFormatter::try_new(l.into(), T::hm())),
             gregorian_years,
         }
     }
@@ -131,6 +140,10 @@ impl Dates {
             DateStyle::LongDate => self.long_date.format(&dt).to_string(),
             DateStyle::WeekdayMonthDay => self.weekday_month_day.format(&dt).to_string(),
             DateStyle::Clock => self.clock.format(&dt.time).to_string(),
+            DateStyle::WeekdayLong => self.weekday_long.format(&dt).to_string(),
+            DateStyle::WeekdayLongYear if self.gregorian_years => WithoutEra::of(&self.weekday_long_year.format(&dt)),
+            DateStyle::WeekdayLongYear => self.weekday_long_year.format(&dt).to_string(),
+            DateStyle::ShortClock => self.short_clock.format(&dt.time).to_string(),
         };
         text.replace(NARROW_NO_BREAK_SPACE, " ")
     }
@@ -162,6 +175,18 @@ impl Dates {
         let Some(then) = self.zoned(ts) else { return String::new() };
         let same_year = self.zoned(now).is_some_and(|n| n.year() == then.year());
         self.styled(if same_year { DateStyle::MonthDay } else { DateStyle::FullDate }, &then)
+    }
+
+    pub fn same_day(&self, a: i64, b: i64) -> bool {
+        matches!((self.zoned(a), self.zoned(b)), (Some(x), Some(y)) if x.date() == y.date())
+    }
+
+    pub fn is_yesterday(&self, ts: i64, now: i64) -> bool {
+        matches!((self.zoned(ts), self.zoned(now)), (Some(then), Some(today)) if today.date().yesterday().is_ok_and(|d| d == then.date()))
+    }
+
+    pub fn same_year(&self, a: i64, b: i64) -> bool {
+        matches!((self.zoned(a), self.zoned(b)), (Some(x), Some(y)) if x.year() == y.year())
     }
 
     pub fn format_when(&self, ts: i64, now: i64) -> String {

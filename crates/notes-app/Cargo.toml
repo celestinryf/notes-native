@@ -63,6 +63,7 @@ raw-window-handle.workspace = true
 gpui-kit = { version = "=1.0.0", features = ["test-support"] }
 proptest.workspace = true
 base64.workspace = true
+jiff.workspace = true
 
 [[test]]
 name = "scenes"
