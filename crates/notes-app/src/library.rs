@@ -1,6 +1,6 @@
 use std::cell::RefCell;
-use std::fs::{File, OpenOptions};
-use std::io;
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -115,14 +115,45 @@ pub fn notes_app_running(dir: &Path, is_alive: &dyn Fn(u32) -> io::Result<bool>)
     is_alive(pid).unwrap_or(true)
 }
 
+#[cfg(not(windows))]
+fn try_lock(file: &File) -> Result<(), TryLockError> {
+    file.try_lock()
+}
+
+#[cfg(windows)]
+const LOCK_OFFSET_HIGH: u32 = 1 << 30;
+
+#[cfg(windows)]
+fn try_lock(file: &File) -> Result<(), TryLockError> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{ERROR_LOCK_VIOLATION, HANDLE};
+    use windows::Win32::Storage::FileSystem::{LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx};
+    use windows::Win32::System::IO::OVERLAPPED;
+    let mut overlapped = OVERLAPPED::default();
+    overlapped.Anonymous.Anonymous.OffsetHigh = LOCK_OFFSET_HIGH;
+    match unsafe { LockFileEx(HANDLE(file.as_raw_handle()), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, None, 1, 0, &raw mut overlapped) } {
+        Ok(()) => Ok(()),
+        Err(err) if err.code() == ERROR_LOCK_VIOLATION.to_hresult() => Err(TryLockError::WouldBlock),
+        Err(err) => Err(TryLockError::Error(io::Error::other(err.message()))),
+    }
+}
+
+fn write_pid(file: &mut File, pid: u32) -> io::Result<()> {
+    file.set_len(0)?;
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(json!({ "pid": pid }).to_string().as_bytes())
+}
+
 fn take_lock(dir: &Path) -> Result<File, ReadOnlyReason> {
     RealDisk.create_dir_all(dir).map_err(|_| ReadOnlyReason::CannotLock)?;
-    let file = OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCK_FILE)).map_err(|_| ReadOnlyReason::CannotLock)?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(std::fs::TryLockError::WouldBlock) => Err(ReadOnlyReason::OtherCopyRunning),
-        Err(std::fs::TryLockError::Error(_)) => Err(ReadOnlyReason::CannotLock),
+    let mut file = OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCK_FILE)).map_err(|_| ReadOnlyReason::CannotLock)?;
+    match try_lock(&file) {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Err(ReadOnlyReason::OtherCopyRunning),
+        Err(TryLockError::Error(_)) => return Err(ReadOnlyReason::CannotLock),
     }
+    write_pid(&mut file, std::process::id()).map_err(|_| ReadOnlyReason::CannotLock)?;
+    Ok(file)
 }
 
 pub fn open(dir: impl Into<PathBuf>, sample: bool) -> OpenLibrary {
