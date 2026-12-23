@@ -120,7 +120,7 @@ fn keystroke(text: &'static str) -> Keystroke {
 fn every_shown_row_is_found_by_its_own_label() {
     for section in &SECTIONS {
         for row in section.rows {
-            assert!(row_matches(row, &tokenize(row.label)), "{:?}", row.control);
+            assert!(row_matches(row, &tokenize(&localize(row.label, Os::CURRENT))), "{:?}", row.control);
         }
     }
     let all = filter("");
@@ -245,6 +245,7 @@ async fn a_taken_hotkey_shows_the_error_under_the_field_and_keeps_the_old_one(cx
     click(&mut o, "hotkey-field");
     o.cx.simulate_keystrokes("ctrl-alt-j");
     o.cx.run_until_parked();
+    click(&mut o, "nav-set-appearance");
     click(&mut o, "scheme-forest");
     click(&mut o, "settings-save");
     let d = dialog(&mut o);
@@ -400,6 +401,7 @@ async fn a_read_only_library_turns_save_off_and_says_why(cx: &mut TestAppContext
     assert!(o.cx.debug_bounds("settings-note").is_some());
     let note_shown = o.cx.debug_bounds("settings-note").is_some();
     assert!(note_shown);
+    click(&mut o, "nav-set-appearance");
     click(&mut o, "scheme-forest");
     let d = dialog(&mut o);
     assert!(d.read_with(o.cx, |d, _| d.draft().is_dirty()));
@@ -495,6 +497,7 @@ async fn custom_colours_preview_save_and_follow_the_appearance(cx: &mut TestAppC
     let before = d.read_with(o.cx, |d, _| d.draft().dirty_keys().join(","));
     d.update_in(o.cx, |d, window, cx| d.type_color(0, &light_background, window, cx));
     assert_eq!(d.read_with(o.cx, |d, _| d.draft().dirty_keys().join(",")), before, "the same colour again changes nothing");
+    click(&mut o, "nav-set-appearance");
     click(&mut o, "theme-trigger");
     click(&mut o, "theme-option-dark");
     let dark_background = d.read_with(o.cx, |d, cx| d.color_shown(0, cx));
