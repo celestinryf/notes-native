@@ -104,6 +104,10 @@ impl Store {
         FileSteps::new(Arc::clone(&self.disk), Arc::clone(&self.bin), self.dir.join(RECORD_FILE))
     }
 
+    pub fn vaults(&self) -> &[Vault] {
+        &self.library.vaults
+    }
+
     pub fn get_vault(&self, id: &str) -> Option<&Vault> {
         self.library.vaults.iter().find(|v| v.id == id)
     }
