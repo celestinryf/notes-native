@@ -25,6 +25,7 @@ use crate::band::{
 use crate::commands::{self, Act, Chord, Facts, FolderFact};
 use crate::editor::{NoteSaved, NoteView, SHOW_RENDERED, SHOW_SOURCE, bind_source_keys};
 use crate::library::{OpenLibrary, SharedLibrary};
+use crate::library_dialog::{LibraryDialog, LibraryEvent, history_for};
 use crate::live::LiveRequest;
 use crate::note_list::{NoteList, OpenNote, ScopeToNote, key_text};
 use crate::palette::{NoteItem, Palette, PaletteEvent};
@@ -33,7 +34,7 @@ use crate::panes::{
     TOGGLE_SIDEBAR_LABEL, near_edge,
 };
 use crate::rendered::LinkTarget;
-use crate::sidebar::{OpenPalette, Sidebar, View};
+use crate::sidebar::{self, OpenPalette, Sidebar, View};
 use crate::tabs::{Show, Tabs};
 use crate::theme::{BAND_H, CONTROL_H, Color, FONT_SANS, Mode, R_MD, R_SM, S1, S2, S3, S6, T_MD, T_SM, T_XS, TAB_MIN, Theme};
 use crate::toast::{Action, Toast};
@@ -156,6 +157,7 @@ pub struct NotesWindow {
     note_view: Entity<NoteView>,
     palette: Entity<Palette>,
     toast: Entity<Toast>,
+    library_dialog: Entity<LibraryDialog>,
     dates: Dates,
     tabs: Tabs,
     tab_scroll: ScrollHandle,
@@ -178,6 +180,8 @@ pub struct NotesWindow {
     _requests: Subscription,
     _trigger: Subscription,
     _quitting: Subscription,
+    _library: Subscription,
+    _history: Subscription,
 }
 
 impl NotesWindow {
@@ -192,11 +196,22 @@ impl NotesWindow {
         for i in gone.into_iter().rev() {
             tabs.remove_at(i);
         }
+        let history = std::sync::Arc::new(std::sync::Mutex::new(history_for(&library.store, notes_core::git::Git::find())));
         let library: SharedLibrary = Rc::new(RefCell::new(library));
         let note_list = cx.new(|cx| NoteList::new(library.clone(), theme, window, cx));
         let note_view = cx.new(|cx| NoteView::new(library.clone(), theme, window, cx));
         let palette = cx.new(|cx| Palette::new(library.clone(), theme, window, cx));
         let toast = cx.new(|_| Toast::new(theme));
+        let library_dialog = cx.new(|cx| LibraryDialog::new(library.clone(), history, theme, cx));
+        let library_events = cx.subscribe_in(&library_dialog, window, |this: &mut Self, _, event: &LibraryEvent, window, cx| match event {
+            LibraryEvent::OpenNote(id) => {
+                this.note_list.update(cx, |list, cx| list.refresh(cx));
+                this.open_note(id, false, window, cx);
+            }
+            LibraryEvent::Toast(message) => this.show_toast(message.clone(), None, cx),
+            LibraryEvent::Status(look) => this.sidebar.update(cx, |sidebar, cx| sidebar.set_history_look(look.clone(), cx)),
+        });
+        let history_click = cx.subscribe_in(&sidebar, window, |this: &mut Self, _, _: &sidebar::OpenLibrary, window, cx| this.open_library(window, cx));
         let requests = cx.subscribe_in(&note_view, window, |this: &mut Self, _, request: &LiveRequest, window, cx| match request {
             LiveRequest::Follow(target) => this.follow_link(target.clone(), window, cx),
             LiveRequest::Notice(message) => this.show_toast(*message, None, cx),
@@ -248,6 +263,7 @@ impl NotesWindow {
             note_view,
             palette,
             toast,
+            library_dialog,
             dates: Dates::system(),
             tabs,
             tab_scroll: ScrollHandle::new(),
@@ -270,8 +286,11 @@ impl NotesWindow {
             _trigger: trigger,
             _saved: saved,
             _quitting: quitting,
+            _library: library_events,
+            _history: history_click,
         };
         this.tabs_changed(window, cx);
+        this.library_dialog.update(cx, |dialog, cx| dialog.start(cx));
         this
     }
 
@@ -292,6 +311,7 @@ impl NotesWindow {
             self.note_view.update(cx, |view, cx| view.set_theme(theme, cx));
             self.palette.update(cx, |palette, cx| palette.set_theme(theme, cx));
             self.toast.update(cx, |toast, cx| toast.set_theme(theme, cx));
+            self.library_dialog.update(cx, |dialog, cx| dialog.set_theme(theme, cx));
             cx.notify();
         }
     }
@@ -414,6 +434,7 @@ impl NotesWindow {
             shows_source: self.note_view.read(cx).shows_markdown_source(),
             folders,
             tags: sidebar.tags().iter().map(|tag| tag.tag.clone()).collect(),
+            history_on: self.library.borrow().is_writable() && self.library_dialog.read(cx).status().is_some_and(|s| s.enabled && s.available != Some(false)),
         }
     }
 
@@ -440,7 +461,26 @@ impl NotesWindow {
             Act::Go(view) => self.sidebar.update(cx, |sidebar, cx| sidebar.set_view(view, cx)),
             Act::Palette => self.open_palette(window, cx),
             Act::SwitchView => self.switch_view(window, cx),
+            Act::Library => self.open_library(window, cx),
+            Act::SaveVersion => {
+                self.note_view.update(cx, |view, cx| view.flush(cx));
+                self.library_dialog.update(cx, |dialog, cx| dialog.save_now(cx));
+            }
         }
+    }
+
+    pub fn library_dialog(&self) -> &Entity<LibraryDialog> {
+        &self.library_dialog
+    }
+
+    pub fn open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_view.update(cx, |view, cx| view.flush(cx));
+        self.library_dialog.update(cx, |dialog, cx| dialog.open(window, cx));
+    }
+
+    pub fn use_git(&mut self, git: notes_core::git::Git, cx: &mut Context<Self>) {
+        let history = std::sync::Arc::new(std::sync::Mutex::new(history_for(&self.library.borrow().store, git)));
+        self.library_dialog.update(cx, |dialog, cx| dialog.set_history(history, cx));
     }
 
     pub fn switch_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1377,6 +1417,7 @@ impl Render for NotesWindow {
             .child(self.pointer_watch(cx))
             .child(self.toast.clone())
             .child(self.palette.clone())
+            .child(self.library_dialog.clone())
     }
 }
 

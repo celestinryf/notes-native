@@ -164,6 +164,18 @@ impl Dates {
         self.styled(if same_year { DateStyle::MonthDay } else { DateStyle::FullDate }, &then)
     }
 
+    pub fn same_day(&self, a: i64, b: i64) -> bool {
+        matches!((self.zoned(a), self.zoned(b)), (Some(x), Some(y)) if x.date() == y.date())
+    }
+
+    pub fn is_yesterday(&self, ts: i64, now: i64) -> bool {
+        matches!((self.zoned(ts), self.zoned(now)), (Some(then), Some(today)) if today.date().yesterday().is_ok_and(|d| d == then.date()))
+    }
+
+    pub fn same_year(&self, a: i64, b: i64) -> bool {
+        matches!((self.zoned(a), self.zoned(b)), (Some(x), Some(y)) if x.year() == y.year())
+    }
+
     pub fn format_when(&self, ts: i64, now: i64) -> String {
         let Some(then) = self.zoned(ts) else { return String::new() };
         let clock = self.styled(DateStyle::Clock, &then);

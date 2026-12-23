@@ -307,6 +307,7 @@ fn sample_facts() -> Facts {
             FolderFact { id: "f-book".into(), name: "Field guide".into(), book: true },
         ],
         tags: vec!["work".into(), "planning".into()],
+        history_on: false,
     }
 }
 
@@ -317,6 +318,7 @@ fn the_registry_holds_each_command_once_in_notes_app_order() {
         ids,
         [
             "filter-list",
+            "library",
             "sourceBtn",
             "sidebar",
             "list",
@@ -351,6 +353,10 @@ fn the_registry_holds_each_command_once_in_notes_app_order() {
     assert_eq!(lookup("close-tab", &closed).map(|(_, ok)| ok), Some(false));
     assert_eq!(lookup("folder-f-book", &closed).map(|(c, ok)| (c.act, ok)), Some((Act::Go(View::Folder("f-book".into())), true)));
     assert_eq!(lookup("zoom-in", &closed), None, "the port has no zoom");
+    assert!(!commands(&sample_facts()).iter().any(|c| c.id == "save-version"), "saving a version needs history on");
+    let saving = Facts { history_on: true, ..sample_facts() };
+    let order: Vec<String> = commands(&saving).into_iter().map(|c| c.id).take(3).collect();
+    assert_eq!(order, ["filter-list", "library", "save-version"]);
 }
 
 #[gpui_kit::test]

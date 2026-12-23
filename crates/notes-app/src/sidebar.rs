@@ -9,8 +9,10 @@ use notes_core::store::{Counts, FolderNode, Store, TagCount};
 
 use crate::band::Os;
 use crate::folder_tree::{FolderTree, TreeKey};
+use crate::inline_menu::icon_path;
+use crate::library_dialog::HistoryLook;
 use crate::note_list::key_text;
-use crate::theme::{Color, Mode, R_MD, R_SM, ROW_H, S1, S2, T_MD, T_SM, T_XS, Theme};
+use crate::theme::{CONTROL_H, Color, Mode, R_MD, R_SM, ROW_H, S1, S2, T_MD, T_SM, T_XS, Theme};
 
 pub const INDENT: Pixels = px(24.0);
 pub const CHEVRON_BOX: Pixels = px(24.0);
@@ -37,9 +39,15 @@ pub const TRIGGER_FILL_SHARE: f32 = 0.7;
 pub const TRIGGER_LABEL: &str = "Find anything";
 pub const TRIGGER_KEYS: &str = "Ctrl P";
 pub const TRIGGER_TITLE: &str = "Find a note or run any command (Ctrl+P)";
+pub const HISTORY_TITLE: &str = "History and sync (Ctrl+Shift+B)";
+pub const STATUS_GAP: Pixels = px(6.0);
+pub const STATUS_ICON: Pixels = px(14.0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenPalette;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenLibrary;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum View {
@@ -119,9 +127,11 @@ pub struct Sidebar {
     tags_folded: bool,
     cursor: Option<String>,
     focus: FocusHandle,
+    history: Option<HistoryLook>,
 }
 
 impl EventEmitter<OpenPalette> for Sidebar {}
+impl EventEmitter<OpenLibrary> for Sidebar {}
 
 impl Sidebar {
     pub fn new(store: &Store, theme: &'static Theme, cx: &mut Context<Self>) -> Self {
@@ -134,7 +144,64 @@ impl Sidebar {
             tags_folded: false,
             cursor: None,
             focus: cx.focus_handle(),
+            history: None,
         }
+    }
+
+    pub fn history_look(&self) -> Option<&HistoryLook> {
+        self.history.as_ref()
+    }
+
+    pub fn set_history_look(&mut self, look: HistoryLook, cx: &mut Context<Self>) {
+        if self.history.as_ref() != Some(&look) {
+            self.history = Some(look);
+            cx.notify();
+        }
+    }
+
+    fn history_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.theme;
+        let look = self.history.clone()?;
+        let color = if look.error { t.danger } else { t.fg_3 };
+        let hover = if look.error { t.danger } else { t.fg };
+        Some(
+            div()
+                .debug_selector(|| "sidebar-status".into())
+                .flex_none()
+                .mt_auto()
+                .pt(S2)
+                .border_t_1()
+                .border_color(t.line)
+                .child(
+                    div()
+                        .id("history-status")
+                        .debug_selector(|| "history-status".into())
+                        .role(Role::Button)
+                        .aria_label(SharedString::from(look.label.clone()))
+                        .tooltip(crate::window::tip(HISTORY_TITLE, t))
+                        .group("history-status")
+                        .flex()
+                        .items_center()
+                        .gap(STATUS_GAP)
+                        .w_full()
+                        .h(CONTROL_H)
+                        .px(S2)
+                        .rounded(R_SM)
+                        .cursor_pointer()
+                        .text_size(T_XS)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color)
+                        .hover(move |style| style.bg(t.hover).text_color(hover))
+                        .child(svg().path(icon_path(look.icon)).size(STATUS_ICON).flex_none().text_color(color).group_hover("history-status", move |style| style.text_color(hover)))
+                        .child(div().min_w_0().truncate().child(look.label))
+                        .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
+                            window.blur(cx);
+                            cx.emit(OpenLibrary);
+                        }))
+                        .test_support(),
+                )
+                .into_any_element(),
+        )
     }
 
     pub fn set_theme(&mut self, theme: &'static Theme, cx: &mut Context<Self>) {
@@ -536,5 +603,6 @@ impl Render for Sidebar {
             .child(self.folder_tree(window, cx))
             .child(self.tags_fold(cx))
             .when(!self.tags_folded, |sidebar| sidebar.child(self.tag_list(cx)))
+            .children(self.history_row(cx))
     }
 }

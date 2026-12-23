@@ -21,6 +21,7 @@ mod sample_png;
 mod scenes {
     use std::ops::Range;
     use std::path::{Path, PathBuf};
+    use std::process::Command;
     use std::rc::Rc;
     use std::sync::Arc;
 
@@ -39,6 +40,7 @@ mod scenes {
     use super::libraries::{open_at, write};
     use super::long_folder::with_long_folder;
     use super::sample_png::write_sample_png;
+    use notes_core::git::Git;
     use notes_core::store::Store;
     use serde_json::{Value, json};
 
@@ -61,6 +63,7 @@ mod scenes {
         Table,
         Vault,
         Writable,
+        History,
     }
 
     struct Shot {
@@ -109,6 +112,10 @@ mod scenes {
         Shot { name: "link-dialog-web", library: Library::Writable, size: FULL, scene: link_dialog_web, pointer: None, switch_view: false },
         Shot { name: "link-dialog-existing", library: Library::Writable, size: FULL, scene: link_dialog_existing, pointer: None, switch_view: false },
         Shot { name: "link-dialog-none", library: Library::Writable, size: FULL, scene: link_dialog_none, pointer: None, switch_view: false },
+        Shot { name: "library", library: Library::History, size: FULL, scene: library_open, pointer: None, switch_view: false },
+        Shot { name: "library-off", library: Library::Writable, size: FULL, scene: library_open, pointer: None, switch_view: false },
+        Shot { name: "library-nogit", library: Library::History, size: FULL, scene: library_nogit, pointer: None, switch_view: false },
+        Shot { name: "library-saving", library: Library::History, size: FULL, scene: library_saving, pointer: None, switch_view: false },
     ];
 
     const MISSPELLED: [&str; 4] = ["teh", "seperate", "wrod", "lsit"];
@@ -331,6 +338,68 @@ mod scenes {
         });
     }
 
+    fn library_open(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_library(window, cx);
+    }
+
+    fn library_nogit(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.use_git(Git::at("/no/such/git"), cx);
+        view.open_library(window, cx);
+    }
+
+    fn library_saving(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_library(window, cx);
+        let history = view.library_dialog().read(cx).history();
+        history.lock().expect("the history").note_changed(SCENE_NOW);
+        view.library_dialog().update(cx, |dialog, cx| dialog.refresh_status(cx));
+    }
+
+    const HISTORY_NOTES: [(&str, &str); 3] =
+        [("Garden plan.md", "# Garden plan\n\nFour beds.\n"), ("Reading list.md", "# Reading list\n\nThe Overstory\n"), ("Compost.md", "# Compost\n\nBrown and green.\n")];
+
+    fn history_git(dir: &Path, args: &[&str], at: Option<i64>) {
+        let mut command = Command::new("git");
+        command.args(args).current_dir(dir);
+        if let Some(ms) = at {
+            let stamp = format!("@{} +0000", ms / 1000);
+            command.env("GIT_AUTHOR_DATE", &stamp).env("GIT_COMMITTER_DATE", &stamp);
+        }
+        let out = command.output().expect("git runs");
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    fn with_history(root: &Path, now: i64) -> PathBuf {
+        let data = root.join("data");
+        let home = root.join("Notes");
+        std::fs::create_dir_all(&home).expect("the notes folder is made");
+        let repo = data.join("history");
+        std::fs::create_dir_all(&repo).expect("the history folder is made");
+        history_git(&repo, &["init", "-q", "-b", "main"], None);
+        let git_dir = format!("--git-dir={}", repo.join(".git").display());
+        let tree = format!("--work-tree={}", home.display());
+        let commit = |at: i64| {
+            history_git(&repo, &[&git_dir, &tree, "add", "-A"], None);
+            history_git(&repo, &[&git_dir, &tree, "-c", "user.name=Notes", "-c", "user.email=notes@localhost", "commit", "-q", "-m", "notes"], Some(at));
+        };
+        let hour = 3_600_000;
+        for (name, text) in HISTORY_NOTES {
+            std::fs::write(home.join(name), text).expect("a note is written");
+        }
+        commit(now - 3 * 24 * hour);
+        std::fs::write(home.join("Garden plan.md"), "# Garden plan\n\nFour beds, one fallow.\n").expect("a note is written");
+        commit(now - 26 * hour);
+        std::fs::write(home.join("Trip notes.md"), "# Trip notes\n\nPack the tent.\n").expect("a note is written");
+        std::fs::write(home.join("Reading list.md"), "# Reading list\n\nThe Overstory\nPiranesi\n").expect("a note is written");
+        commit(now - 5 * hour);
+        std::fs::remove_file(home.join("Compost.md")).expect("a note is removed");
+        commit(now - hour);
+        let mut store = Store::new(&data).load();
+        let id = store.add_home_vault(&home.to_string_lossy()).expect("a home folder").id;
+        store.set_settings(&json!({ "gitEnabled": true })).expect("history is on");
+        store.scan_vault(&id, &notes_core::store::ScanOpts::default()).expect("the notes folder is scanned");
+        data
+    }
+
     fn link_dialog_empty(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         link_dialog_on_ideas(view, None, window, cx);
     }
@@ -468,7 +537,7 @@ mod scenes {
             load_fonts(cx).expect("the bundled fonts load");
             cx.set_global(WordSource(Rc::new(|| Some(Rc::new(SceneWords) as Rc<dyn Words>))));
         });
-        let writable = matches!(shot.library, Library::Spelling | Library::Source | Library::Vault | Library::Writable);
+        let writable = matches!(shot.library, Library::Spelling | Library::Source | Library::Vault | Library::Writable | Library::History);
         let fresh = tempfile::tempdir().expect("a scratch folder");
         if writable {
             copy_dir(library, fresh.path());
@@ -528,6 +597,8 @@ mod scenes {
         write_sample_library(writable.path(), SCENE_NOW).expect("the sample library is written");
         let garden = tempfile::tempdir().expect("a scratch folder");
         write(garden.path(), &with_garden_vault(garden.path(), SCENE_NOW));
+        let history_root = tempfile::tempdir().expect("a scratch folder");
+        let history = with_history(history_root.path(), SCENE_NOW);
         for shot in SCENES {
             let library = match shot.library {
                 Library::Sample => sample.path(),
@@ -538,6 +609,7 @@ mod scenes {
                 Library::Table => table.path(),
                 Library::Vault => garden.path(),
                 Library::Writable => writable.path(),
+                Library::History => history.as_path(),
             };
             for (theme, appearance) in THEMES {
                 render(shot, theme, appearance, library, &out);
