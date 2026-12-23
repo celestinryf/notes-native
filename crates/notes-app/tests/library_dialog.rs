@@ -286,6 +286,10 @@ fn bringing_back_a_removed_note_writes_it_and_opens_it(cx: &mut TestAppContext) 
     let (cx, window) = window_on(cx, f.writable());
     let d = open_dialog(cx, &window);
     assert!(cx.debug_bounds("library-bring-back-0").is_some());
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(!f.home.join("Compost.md").exists(), "Enter only opens a note, it never writes one back");
+    assert!(d.read_with(cx, |d, _| d.is_open()));
     d.update(cx, |d, cx| d.bring_back(0, 0, cx));
     cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(f.home.join("Compost.md")).expect("the file"), "brown and green\n");

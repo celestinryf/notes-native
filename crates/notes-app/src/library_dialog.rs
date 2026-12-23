@@ -586,7 +586,7 @@ impl LibraryDialog {
             self.close(cx);
         } else if key == "enter" {
             let Some(vi) = self.index else { return };
-            let first = self.versions.get(vi).and_then(|v| v.changes.iter().position(|c| c.note_id.is_some() || c.can_bring_back));
+            let first = self.versions.get(vi).and_then(|v| v.changes.iter().position(|c| c.note_id.is_some()));
             let Some(ci) = first else { return };
             self.open_change(vi, ci, cx);
         } else if !self.step(key, cx) {
