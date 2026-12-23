@@ -41,8 +41,9 @@ fn hidden_starts_the_window_hidden_and_may_come_with_a_folder() {
 #[test]
 fn the_login_item_starts_hidden_on_the_same_folder() {
     assert_eq!(Launch::default().login_args(), ["--hidden"]);
-    let launch = Launch { dir: Some(PathBuf::from("/tmp/notes")), hidden: false };
-    assert_eq!(launch.login_args(), ["--hidden", "--dir", "/tmp/notes"]);
+    let dir = std::env::temp_dir().join("notes");
+    let launch = Launch { dir: Some(dir.clone()), hidden: false };
+    assert_eq!(launch.login_args(), ["--hidden".to_owned(), "--dir".to_owned(), dir.to_string_lossy().into_owned()]);
 }
 
 #[test]
