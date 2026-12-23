@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::time::Duration;
 
 use gpui_kit::base::{Dialog, DialogPopup};
 use gpui_kit::prelude::*;
@@ -13,7 +14,7 @@ use notes_core::dates::{DateStyle, Dates};
 use notes_core::git::Git;
 use notes_core::github::{git_error_text, is_auth_failure, is_linked_notice};
 use notes_core::history::views::{LibraryVersion, VersionChange, bring_back, library_versions};
-use notes_core::history::{CommitResult, History, HistoryOptions, HistoryState, Hooks};
+use notes_core::history::{CommitResult, History, HistoryOptions, HistoryState, Hooks, KeptOut, LinkedFile};
 use notes_core::store::Store;
 use serde_json::json;
 
@@ -44,8 +45,9 @@ pub const SHOW_OLDER: &str = "Show older versions";
 pub const CLOSE: &str = "Close";
 pub const OPEN_NOTE: &str = "Open note";
 pub const BRING_BACK: &str = "Bring back";
-pub const LOADING: &str = "Loading versions…";
-pub const EMPTY: &str = "No versions yet. Notes saves one a moment after you change a note.";
+pub const EMPTY: &str = "No versions yet. Save a version now to keep your notes as they are.";
+pub const STATUS_MAX_W: Pixels = px(480.0);
+pub const REFRESH_EVERY: Duration = Duration::from_secs(60);
 pub const READ_ONLY_NOTE: &str = "This library is open read-only, so history cannot be turned on, saved or brought back here.";
 pub const HISTORY_IS_OFF: &str = "History is off.";
 pub const SAVED: &str = "Saved a version";
@@ -139,7 +141,7 @@ pub fn day_label(at: i64, now: i64, dates: &Dates) -> String {
     if dates.is_yesterday(at, now) {
         return "Yesterday".to_owned();
     }
-    dates.format_date(if dates.same_year(at, now) { DateStyle::WeekdayMonthDay } else { DateStyle::LongDate }, at)
+    dates.format_date(if dates.same_year(at, now) { DateStyle::WeekdayLong } else { DateStyle::WeekdayLongYear }, at)
 }
 
 pub fn changed_summary(v: &LibraryVersion) -> String {
@@ -152,19 +154,75 @@ pub fn changed_summary(v: &LibraryVersion) -> String {
 pub fn changed_at(at: i64, now: i64, dates: &Dates) -> String {
     let day = day_label(at, now, dates);
     let when = if day == "Today" || day == "Yesterday" { day.to_lowercase() } else { format!("on {day}") };
-    format!("Changed {when} at {}", dates.format_date(DateStyle::Clock, at))
+    format!("Changed {when} at {}", dates.format_date(DateStyle::ShortClock, at))
 }
 
-pub type SharedHistory = Arc<Mutex<History>>;
-
-pub fn locked(history: &SharedHistory) -> MutexGuard<'_, History> {
-    history.lock().unwrap_or_else(PoisonError::into_inner)
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HistoryInputs {
+    pub work_tree: Option<PathBuf>,
+    pub linked: Vec<LinkedFile>,
+    pub kept_out: Vec<KeptOut>,
 }
 
-pub fn history_for(store: &Store, git: Git) -> History {
-    let tree: Option<PathBuf> = store.home_vault().map(|v| PathBuf::from(&v.path));
-    let hooks = Hooks { work_tree: Box::new(move || tree.clone()), ..Hooks::default() };
-    History::new(store.dir.clone(), HistoryOptions { git, hooks, ..HistoryOptions::default() })
+impl HistoryInputs {
+    pub fn of(store: &Store) -> Self {
+        Self {
+            work_tree: store.home_vault().map(|v| PathBuf::from(&v.path)),
+            linked: store.text_files_outside_home().into_iter().map(|row| LinkedFile { id: row.id, file_path: PathBuf::from(row.file_path) }).collect(),
+            kept_out: store
+                .library
+                .notes
+                .iter()
+                .filter(|n| n.keep_out_of_history)
+                .map(|n| KeptOut { id: n.id.clone(), file_path: n.file_path.as_ref().map(PathBuf::from) })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct SharedHistory {
+    history: Arc<Mutex<History>>,
+    inputs: Arc<Mutex<HistoryInputs>>,
+}
+
+fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl SharedHistory {
+    pub fn new(store: &Store, git: Git) -> Self {
+        let inputs = Arc::new(Mutex::new(HistoryInputs::of(store)));
+        let (tree, linked, kept) = (Arc::clone(&inputs), Arc::clone(&inputs), Arc::clone(&inputs));
+        let hooks = Hooks {
+            work_tree: Box::new(move || held(&tree).work_tree.clone()),
+            linked_files: Box::new(move || held(&linked).linked.clone()),
+            kept_out: Box::new(move || held(&kept).kept_out.clone()),
+            ..Hooks::default()
+        };
+        let history = History::new(store.dir.clone(), HistoryOptions { git, hooks, ..HistoryOptions::default() });
+        Self { history: Arc::new(Mutex::new(history)), inputs }
+    }
+
+    pub fn lock(&self) -> MutexGuard<'_, History> {
+        held(&self.history)
+    }
+
+    pub fn try_lock(&self) -> Option<MutexGuard<'_, History>> {
+        match self.history.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
+    pub fn feed(&self, store: &Store) {
+        *held(&self.inputs) = HistoryInputs::of(store);
+    }
+
+    pub fn inputs(&self) -> HistoryInputs {
+        held(&self.inputs).clone()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,7 +246,6 @@ pub struct LibraryDialog {
     index: Option<usize>,
     limit: usize,
     more: bool,
-    loading: bool,
     saving: bool,
     hint: String,
 }
@@ -207,7 +264,6 @@ impl LibraryDialog {
             index: None,
             limit: PAGE,
             more: false,
-            loading: false,
             saving: false,
             hint: String::new(),
         }
@@ -224,7 +280,7 @@ impl LibraryDialog {
     }
 
     pub fn history(&self) -> SharedHistory {
-        Arc::clone(&self.history)
+        self.history.clone()
     }
 
     pub fn is_open(&self) -> bool {
@@ -268,9 +324,10 @@ impl LibraryDialog {
     }
 
     pub fn start(&mut self, cx: &mut Context<Self>) {
+        self.history.feed(&self.library.borrow().store);
         if !self.writable() {
             {
-                let mut history = locked(&self.history);
+                let mut history = self.history.lock();
                 if history.status().repo_dir.join(".git").exists() && history.ensure_repo() {
                     history.refresh_counts();
                 }
@@ -279,8 +336,8 @@ impl LibraryDialog {
             return;
         }
         let settings = self.library.borrow().store.settings().clone();
-        let history = Arc::clone(&self.history);
-        let task = cx.background_executor().spawn(async move { locked(&history).configure(settings.git_enabled, &settings.git_remote) });
+        let history = self.history.clone();
+        let task = cx.background_executor().spawn(async move { history.lock().configure(settings.git_enabled, &settings.git_remote) });
         cx.spawn(async move |this, cx| {
             task.await;
             let _ = this.update(cx, |this, cx| {
@@ -293,11 +350,31 @@ impl LibraryDialog {
         .detach();
     }
 
+    pub fn keep_fresh(&mut self, cx: &mut Context<Self>) {
+        let timer = cx.background_executor().timer(REFRESH_EVERY);
+        cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(look) = this.look() {
+                    cx.emit(LibraryEvent::Status(look));
+                }
+                cx.notify();
+                this.keep_fresh(cx);
+            });
+        })
+        .detach();
+    }
+
     pub fn refresh_status(&mut self, cx: &mut Context<Self>) {
-        let mut status = {
-            let mut history = locked(&self.history);
+        let Some(mut status) = self.history.try_lock().map(|mut history| {
             let available = history.available();
             HistoryState { available: Some(available), ..history.status() }
+        }) else {
+            if let Some(status) = self.status.as_mut() {
+                status.pending = status.pending || self.saving;
+            }
+            cx.notify();
+            return;
         };
         if !self.writable() {
             status.enabled = self.library.borrow().store.settings().git_enabled;
@@ -313,10 +390,13 @@ impl LibraryDialog {
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.limit = PAGE;
         self.open = true;
-        if self.writable() {
+        if self.writable() && !self.saving {
             let settings = self.library.borrow().store.settings().clone();
-            let mut history = locked(&self.history);
-            if settings.git_enabled && !history.status().initialized {
+            self.history.feed(&self.library.borrow().store);
+            if let Some(mut history) = self.history.try_lock()
+                && settings.git_enabled
+                && !history.status().initialized
+            {
                 history.configure(true, &settings.git_remote);
             }
         }
@@ -333,6 +413,9 @@ impl LibraryDialog {
 
     pub fn load_versions(&mut self, cx: &mut Context<Self>) {
         let keep = self.index.and_then(|i| self.versions.get(i)).map(|v| v.hash.clone());
+        if self.saving {
+            return;
+        }
         if !self.working() {
             self.versions.clear();
             self.more = false;
@@ -341,13 +424,11 @@ impl LibraryDialog {
             cx.notify();
             return;
         }
-        self.loading = true;
         let found = {
             let library = self.library.borrow();
-            let history = locked(&self.history);
+            let Some(history) = self.history.try_lock() else { return };
             library_versions(&history, &library.store, Some(self.limit as f64))
         };
-        self.loading = false;
         self.versions = found.versions;
         self.more = found.more;
         let count = self.versions.len();
@@ -385,7 +466,8 @@ impl LibraryDialog {
         let saved = self.library.borrow_mut().store.set_settings(&json!({ "gitEnabled": true }));
         match saved {
             Ok(settings) => {
-                locked(&self.history).configure(true, &settings.git_remote);
+                self.history.feed(&self.library.borrow().store);
+                self.history.lock().configure(true, &settings.git_remote);
                 self.refresh_status(cx);
                 self.load_versions(cx);
             }
@@ -397,11 +479,21 @@ impl LibraryDialog {
         if self.saving || !self.writable() || !self.working() {
             return;
         }
+        let flushed = {
+            let mut library = self.library.borrow_mut();
+            let flushed = library.store.flush().map(|_| ());
+            self.history.feed(&library.store);
+            flushed
+        };
+        if let Err(err) = flushed {
+            cx.emit(LibraryEvent::Toast(format!("Could not save the notes first: {}", err.message)));
+            return;
+        }
         self.saving = true;
         self.refresh_status(cx);
-        let history = Arc::clone(&self.history);
+        let history = self.history.clone();
         let now = self.now();
-        let task = cx.background_executor().spawn(async move { locked(&history).commit(now, None) });
+        let task = cx.background_executor().spawn(async move { history.lock().commit(now, None) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| this.saved(&result, cx));
@@ -444,19 +536,19 @@ impl LibraryDialog {
     }
 
     pub fn bring_back(&mut self, version: usize, change: usize, cx: &mut Context<Self>) {
-        if !self.writable() {
+        if !self.writable() || self.saving {
             return;
         }
         let (Some(v), Some(c)) = (self.versions.get(version).cloned(), self.change(version, change)) else { return };
         let brought = {
             let mut library = self.library.borrow_mut();
-            let history = locked(&self.history);
+            let history = self.history.lock();
             bring_back(&history, &mut library.store, &v.hash, &c.path)
         };
         match brought {
             Ok(id) => {
                 self.close(cx);
-                let when = format!("{} {}", self.dates.format_date(DateStyle::FullDate, v.at), self.dates.format_date(DateStyle::Clock, v.at));
+                let when = format!("{} {}", self.dates.format_date(DateStyle::FullDate, v.at), self.dates.format_date(DateStyle::ShortClock, v.at));
                 let title: String = if c.title.chars().count() > 30 { format!("{}…", c.title.chars().take(29).collect::<String>()) } else { c.title.clone() };
                 cx.emit(LibraryEvent::Toast(format!("Brought back \"{title}\" from {when}.")));
                 if let Some(id) = id {
@@ -492,6 +584,11 @@ impl LibraryDialog {
         let key = event.keystroke.key.as_str();
         if key == "escape" {
             self.close(cx);
+        } else if key == "enter" {
+            let Some(vi) = self.index else { return };
+            let first = self.versions.get(vi).and_then(|v| v.changes.iter().position(|c| c.note_id.is_some() || c.can_bring_back));
+            let Some(ci) = first else { return };
+            self.open_change(vi, ci, cx);
         } else if !self.step(key, cx) {
             return;
         }
@@ -571,6 +668,7 @@ impl LibraryDialog {
                     .role(Role::Status)
                     .text_size(T_SM)
                     .line_height(relative(STATUS_LINE_HEIGHT))
+                    .max_w(STATUS_MAX_W)
                     .text_color(if error { t.danger } else { t.fg_2 })
                     .child(sentence),
             )
@@ -582,6 +680,7 @@ impl LibraryDialog {
                         .role(Role::Status)
                         .text_size(T_SM)
                         .line_height(relative(STATUS_LINE_HEIGHT))
+                        .max_w(STATUS_MAX_W)
                         .text_color(t.fg_2)
                         .child(READ_ONLY_NOTE),
                 )
@@ -612,7 +711,7 @@ impl LibraryDialog {
                 );
             }
             let active = self.index == Some(i);
-            let when = self.dates.format_date(DateStyle::Clock, v.at);
+            let when = self.dates.format_date(DateStyle::ShortClock, v.at);
             items.push(
                 div()
                     .id(("library-version", i))
@@ -673,7 +772,7 @@ impl LibraryDialog {
                 let action = if c.note_id.is_some() {
                     Some(self.button(format!("library-open-{ci}").into(), OPEN_NOTE, false, true, cx, move |this, cx| this.open_change(vi, ci, cx)))
                 } else if c.can_bring_back {
-                    Some(self.button(format!("library-bring-back-{ci}").into(), BRING_BACK, false, writable, cx, move |this, cx| this.bring_back(vi, ci, cx)))
+                    Some(self.button(format!("library-bring-back-{ci}").into(), BRING_BACK, false, writable && !self.saving, cx, move |this, cx| this.bring_back(vi, ci, cx)))
                 } else {
                     None
                 };
@@ -704,7 +803,7 @@ impl LibraryDialog {
             return None;
         }
         if self.versions.is_empty() {
-            let text = if self.loading { LOADING } else { EMPTY };
+            let text = EMPTY;
             return Some(
                 div()
                     .id("library-empty")

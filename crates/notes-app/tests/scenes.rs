@@ -350,7 +350,7 @@ mod scenes {
     fn library_saving(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         view.open_library(window, cx);
         let history = view.library_dialog().read(cx).history();
-        history.lock().expect("the history").note_changed(SCENE_NOW);
+        history.lock().note_changed(SCENE_NOW);
         view.library_dialog().update(cx, |dialog, cx| dialog.refresh_status(cx));
     }
 

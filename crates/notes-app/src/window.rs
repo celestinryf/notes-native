@@ -25,7 +25,7 @@ use crate::band::{
 use crate::commands::{self, Act, Chord, Facts, FolderFact};
 use crate::editor::{NoteSaved, NoteView, SHOW_RENDERED, SHOW_SOURCE, bind_source_keys};
 use crate::library::{OpenLibrary, SharedLibrary};
-use crate::library_dialog::{LibraryDialog, LibraryEvent, history_for};
+use crate::library_dialog::{LibraryDialog, LibraryEvent, SharedHistory};
 use crate::live::LiveRequest;
 use crate::note_list::{NoteList, OpenNote, ScopeToNote, key_text};
 use crate::palette::{NoteItem, Palette, PaletteEvent};
@@ -196,7 +196,7 @@ impl NotesWindow {
         for i in gone.into_iter().rev() {
             tabs.remove_at(i);
         }
-        let history = std::sync::Arc::new(std::sync::Mutex::new(history_for(&library.store, notes_core::git::Git::find())));
+        let history = SharedHistory::new(&library.store, notes_core::git::Git::find());
         let library: SharedLibrary = Rc::new(RefCell::new(library));
         let note_list = cx.new(|cx| NoteList::new(library.clone(), theme, window, cx));
         let note_view = cx.new(|cx| NoteView::new(library.clone(), theme, window, cx));
@@ -290,7 +290,10 @@ impl NotesWindow {
             _history: history_click,
         };
         this.tabs_changed(window, cx);
-        this.library_dialog.update(cx, |dialog, cx| dialog.start(cx));
+        this.library_dialog.update(cx, |dialog, cx| {
+            dialog.start(cx);
+            dialog.keep_fresh(cx);
+        });
         this
     }
 
@@ -479,7 +482,7 @@ impl NotesWindow {
     }
 
     pub fn use_git(&mut self, git: notes_core::git::Git, cx: &mut Context<Self>) {
-        let history = std::sync::Arc::new(std::sync::Mutex::new(history_for(&self.library.borrow().store, git)));
+        let history = SharedHistory::new(&self.library.borrow().store, git);
         self.library_dialog.update(cx, |dialog, cx| dialog.set_history(history, cx));
     }
 

@@ -101,8 +101,9 @@ fn versions_are_grouped_by_day_and_summed_up_by_their_notes() {
     let d = dates();
     assert_eq!(day_label(NOW + HOUR, NOW + 2 * HOUR, &d), "Today");
     assert_eq!(day_label(NOW - HOUR, NOW + HOUR, &d), "Yesterday");
-    assert_eq!(day_label(NOW - 5 * DAY, NOW, &d), d.format_date(notes_core::dates::DateStyle::WeekdayMonthDay, NOW - 5 * DAY));
-    assert_eq!(day_label(NOW - 400 * DAY, NOW, &d), d.format_date(notes_core::dates::DateStyle::LongDate, NOW - 400 * DAY));
+    assert_eq!(day_label(NOW - 5 * DAY, NOW, &d), "Tuesday, December 15", "the weekday, day and month, as notes-app's toLocaleDateString shows them");
+    assert_eq!(day_label(NOW - 400 * DAY, NOW, &d), "Saturday, November 15, 2025", "with the year when it is another year");
+    assert_eq!(d.format_date(notes_core::dates::DateStyle::ShortClock, NOW + 19 * HOUR), "7:00 PM", "times have no leading zero");
     let change = |title: &str| VersionChange { kind: ChangeKind::Changed, path: format!("{title}.md"), title: title.to_owned(), note_id: None, can_bring_back: false };
     let version = |titles: &[&str]| LibraryVersion { hash: "h".to_owned(), at: NOW, changes: titles.iter().map(|t| change(t)).collect() };
     assert_eq!(changed_summary(&version(&["Plan"])), "Plan");
@@ -265,9 +266,10 @@ fn versions_list_by_day_and_arrow_keys_move_through_them(cx: &mut TestAppContext
     cx.simulate_keystrokes("home");
     cx.run_until_parked();
     assert_eq!(d.read_with(cx, |d, _| d.selected()), Some(0));
+    assert!(cx.debug_bounds("library-empty").is_none());
     let plan = window.read_with(cx, |w, _| w.library().store.find_by_path(&f.home.join("Plan.md").to_string_lossy()).map(|n| n.id.clone())).expect("the note");
-    let row = d.read_with(cx, |d, _| d.versions()[0].changes.iter().position(|c| c.title == "Plan")).expect("a row");
-    d.update(cx, |d, cx| d.open_change(0, row, cx));
+    cx.simulate_keystrokes("down");
+    cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(!d.read_with(cx, |d, _| d.is_open()));
     assert_eq!(window.read_with(cx, |w, _| w.tabs().current().map(str::to_owned)), Some(plan));
@@ -335,6 +337,12 @@ fn a_read_only_library_shows_its_versions_and_turns_the_writing_buttons_off(cx: 
     assert!(!f.home.join("Compost.md").exists(), "nothing is brought back");
     assert_eq!(commits(), before, "no version is saved");
     assert_eq!(d.read_with(cx, |d, _| d.status().map(|s| s.commits)), Some(2));
+    let save = cx.debug_bounds("library-save").expect("the save button is shown");
+    cx.simulate_click(save.center(), gpui_kit::Modifiers::default());
+    cx.run_until_parked();
+    assert!(!d.read_with(cx, |d, _| d.is_saving()), "the turned-off button does nothing");
+    let label = window.read_with(cx, |w, cx| w.sidebar().read(cx).history_look().map(|l| l.label.clone()));
+    assert_eq!(label.as_deref(), Some("Saved 1 hour ago, this PC only"));
 }
 
 #[gpui_kit::test]
@@ -348,4 +356,61 @@ fn a_read_only_library_with_history_off_cannot_turn_it_on(cx: &mut TestAppContex
     assert_eq!(d.read_with(cx, |d, _| d.status().map(|s| s.enabled)), Some(false));
     assert!(!f.data.join("history").exists());
     assert!(cx.debug_bounds("library-read-only").is_some());
+}
+
+#[gpui_kit::test]
+fn save_now_leaves_out_kept_out_notes_and_keeps_linked_text_files(cx: &mut TestAppContext) {
+    let f = Fixture::new(true);
+    f.put("Plan.md", "plan\n");
+    f.put("Private.md", "secret\n");
+    let elsewhere = f.data.parent().expect("a parent").join("Elsewhere");
+    std::fs::create_dir_all(&elsewhere).expect("mkdir");
+    std::fs::write(elsewhere.join("Outside.md"), "outside\n").expect("write");
+    f.rescan();
+    {
+        let mut store = Store::new(&f.data).load();
+        let vault = store.add_vault(&json!({ "path": elsewhere.to_string_lossy() })).expect("a vault").id;
+        store.scan_vault(&vault, &ScanOpts::default()).expect("scan");
+    }
+    let file = f.data.join("notes.json");
+    let mut library: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).expect("the library")).expect("json");
+    for note in library["notes"].as_array_mut().expect("notes") {
+        if note["title"] == "Private" {
+            note["keepOutOfHistory"] = json!(true);
+        }
+    }
+    std::fs::write(&file, library.to_string()).expect("write");
+    let (cx, window) = window_on(cx, f.writable());
+    let d = open_dialog(cx, &window);
+    d.update(cx, |d, cx| d.save_now(cx));
+    saved(cx, &d);
+    let git_dir = format!("--git-dir={}", f.data.join("history").join(".git").display());
+    let out = Command::new("git").args([git_dir.as_str(), "ls-tree", "-r", "--name-only", "HEAD"]).output().expect("git");
+    let tracked = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(tracked.lines().any(|l| l == "Plan.md"), "{tracked}");
+    assert!(!tracked.contains("Private.md"), "a note kept out of history is not saved: {tracked}");
+    assert!(tracked.lines().any(|l| l.starts_with(".linked/") && l.ends_with("Outside.md")), "a text file outside the notes folder is kept: {tracked}");
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_save_that_git_refuses_says_why_and_marks_the_sidebar_row(cx: &mut TestAppContext) {
+    let f = Fixture::new(true);
+    f.put("Plan.md", "plan\n");
+    f.rescan();
+    let script = f.data.parent().expect("a parent").join("failing-git");
+    std::fs::write(&script, "#!/bin/sh\ncase \" $* \" in *\" commit \"*) echo 'fatal: unable to write new index file' >&2; exit 128;; esac\nexec git \"$@\"\n").expect("write");
+    let mut perms = std::fs::metadata(&script).expect("the script").permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+    std::fs::set_permissions(&script, perms).expect("chmod");
+    let (cx, window) = window_on(cx, f.writable());
+    window.update(cx, |w, cx| w.use_git(Git::at(&script), cx));
+    cx.run_until_parked();
+    let d = open_dialog(cx, &window);
+    d.update(cx, |d, cx| d.save_now(cx));
+    saved(cx, &d);
+    let said = toast(cx, &window).expect("a toast");
+    assert!(said != SAVED && said != NOTHING_NEW, "{said}");
+    assert!(window.read_with(cx, |w, cx| w.sidebar().read(cx).history_look().is_some_and(|l| l.error)));
+    assert!(d.read_with(cx, |d, _| d.versions().is_empty()));
 }
