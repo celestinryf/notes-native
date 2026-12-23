@@ -190,7 +190,6 @@ impl Drop for Release<'_> {
         } else {
             turn.running = false;
         }
-        turn.waiting = 0;
         drop(turn);
         self.repo.free.notify_all();
     }
@@ -312,10 +311,10 @@ impl VaultRepos {
     pub fn run_due(&self, library: &dyn VaultLibrary, now: i64) -> Vec<(String, DueSync, SyncResult)> {
         let mut ran = Vec::new();
         for (id, due) in self.take_due(now) {
-            let result = self.sync(library, &id, due.reason(), now);
             if due == DueSync::Interval {
                 self.schedule_pull(library, &id, now);
             }
+            let result = self.sync(library, &id, due.reason(), now);
             ran.push((id, due, result));
         }
         ran
@@ -463,6 +462,7 @@ impl VaultRepos {
         }
         turn.handed = false;
         turn.queued = None;
+        turn.waiting = 0;
         drop(turn);
         let release = Release { repo: &repo, waiting: Some(Arc::clone(&waiting)) };
         let result = self.sync_now(library, id, reason, now);
