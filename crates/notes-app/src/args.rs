@@ -14,6 +14,7 @@ impl Launch {
         let mut out = vec![HIDDEN.to_owned()];
         if let Some(dir) = &self.dir {
             out.push("--dir".to_owned());
+            let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.clone());
             out.push(dir.to_string_lossy().into_owned());
         }
         out

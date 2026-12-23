@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -8,8 +10,8 @@ use notes_app::args::{self, Launch};
 use notes_app::assets::{Assets, load_fonts};
 use notes_app::background::{Background, HIDES_ON_CLOSE, Quit, Wake, starts_hidden, system_shower};
 use notes_app::hotkey::SystemHotkeys;
-use notes_app::library::{open, write_sample_library};
-use notes_app::system_settings::{HAS_LOGIN_ITEM, LoginItem, NO_LOGIN_ITEM_ENV, System, manages_login, system_calls};
+use notes_app::library::{Mode, open, write_sample_library};
+use notes_app::system_settings::{HAS_LOGIN_ITEM, NO_LOGIN_ITEM_ENV, System, login_item, system_calls};
 use notes_app::window;
 use tempfile::TempDir;
 
@@ -31,9 +33,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let login = (HAS_LOGIN_ITEM && manages_login(std::env::var(NO_LOGIN_ITEM_ENV).ok().as_deref()))
-        .then(|| std::env::current_exe().ok().map(|exe| LoginItem { exe, args: launch.login_args() }))
-        .flatten();
+    let no_login = std::env::var(NO_LOGIN_ITEM_ENV).ok();
+    let exe = std::env::current_exe().ok();
+    let login_args = launch.dir.is_some().then(|| launch.login_args());
     let hidden = starts_hidden(launch.hidden, HIDES_ON_CLOSE);
     let (dir, mut sample) = match launch {
         Launch { dir: Some(dir), .. } => (dir, None),
@@ -66,6 +68,8 @@ fn main() -> ExitCode {
         let preferred = library.store.settings().hotkey.clone();
         let data_dir = library.store.dir.clone();
         Background::install(Box::new(SystemHotkeys::new()), system_shower(), HIDES_ON_CLOSE, cx);
+        let writable = matches!(library.mode, Mode::Writable);
+        let login = login_item(HAS_LOGIN_ITEM, login_args, writable, no_login.as_deref(), exe);
         System::install(system_calls(), login, cx);
         cx.on_action(|_: &Quit, cx| Background::quit(cx));
         app_menu::install("Notes", cx);
@@ -81,7 +85,7 @@ fn main() -> ExitCode {
             use notes_app::hotkey::HotkeyState;
             use notes_app::tray::{Tray, listen};
             listen(send);
-            if let Some(tray) = Tray::create(&HotkeyState::none(&preferred)) {
+            if let Some(tray) = Tray::create(&HotkeyState::none(&preferred), System::manages_login(cx)) {
                 cx.set_global(tray);
                 Background::on_hotkey_change(
                     |state, cx| {
@@ -108,16 +112,11 @@ fn main() -> ExitCode {
             }
         })
         .detach();
-        let options = window::launch_options(hidden, cx);
-        let opening = window::open(library, options, cx);
-        cx.spawn(async move |cx| match opening.await {
-            Ok((handle, _)) => cx.update(|cx| {
-                Background::set_window(handle, data_dir, cx);
-                if hidden {
-                    Background::start_hidden(cx);
-                }
-            }),
-            Err(err) => eprintln!("notes: could not open the window: {err}"),
+        let opening = window::open_main(library, hidden, data_dir, cx);
+        cx.spawn(async move |_| {
+            if let Err(err) = opening.await {
+                eprintln!("notes: could not open the window: {err}");
+            }
         })
         .detach();
     });

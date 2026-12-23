@@ -1,4 +1,5 @@
 use std::cell::{Ref, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -269,6 +270,7 @@ impl NotesWindow {
             if !window.is_window_active() {
                 return;
             }
+            System::reassert_on_top(window, cx);
             if this.sign_in_notice_waits {
                 this.notice_sign_in_stopped(cx);
             }
@@ -1663,6 +1665,21 @@ impl Render for NotesWindow {
             .child(self.library_dialog.clone())
             .child(self.note_history.clone())
     }
+}
+
+pub fn open_main(library: OpenLibrary, hidden: bool, data_dir: PathBuf, cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<NotesWindow>)>> {
+    let opening = open(library, launch_options(hidden, cx), cx);
+    cx.spawn(async move |cx| {
+        let (handle, view) = opening.await?;
+        cx.update(|cx| {
+            Background::set_window(handle, data_dir, cx);
+            Background::set_view(view.downgrade(), cx);
+            if hidden {
+                Background::start_hidden(cx);
+            }
+        });
+        Ok((handle, view))
+    })
 }
 
 pub fn open(library: OpenLibrary, options: WindowOptions, cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<NotesWindow>)>> {

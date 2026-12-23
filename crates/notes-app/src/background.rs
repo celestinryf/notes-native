@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui_kit::{AnyWindowHandle, App, Global, Window, actions};
+use gpui_kit::{AnyWindowHandle, App, Global, WeakEntity, Window, actions};
 
 use notes_core::model::Settings;
 
@@ -9,6 +9,8 @@ use crate::hotkey::{HotkeyState, Registrar, register_hotkey};
 use crate::window::NotesWindow;
 
 pub const HIDES_ON_CLOSE: bool = cfg!(any(windows, target_os = "macos"));
+
+pub const FIRST_SHOW_PLACES_ITSELF: bool = cfg!(windows);
 
 pub fn starts_hidden(asked: bool, hides_on_close: bool) -> bool {
     asked && hides_on_close
@@ -99,6 +101,8 @@ pub struct Background {
     quitting: bool,
     hidden: bool,
     window: Option<AnyWindowHandle>,
+    view: Option<WeakEntity<NotesWindow>>,
+    first_show: bool,
     data_dir: Option<PathBuf>,
     hotkey: HotkeyState,
     registrar: Box<dyn Registrar>,
@@ -120,6 +124,8 @@ impl Background {
             quitting: false,
             hidden: false,
             window: None,
+            view: None,
+            first_show: false,
             data_dir: None,
             hotkey: HotkeyState::none(""),
             registrar,
@@ -162,6 +168,13 @@ impl Background {
     pub fn start_hidden(cx: &mut App) {
         if let Some(this) = Self::state(cx) {
             this.hidden = true;
+            this.first_show = true;
+        }
+    }
+
+    pub fn set_view(view: WeakEntity<NotesWindow>, cx: &mut App) {
+        if let Some(this) = Self::state(cx) {
+            this.view = Some(view);
         }
     }
 
@@ -193,8 +206,8 @@ impl Background {
             }
             Wake::Tray(TrayAction::Quit) => Self::quit(cx),
             Wake::Tray(TrayAction::Setting(toggle)) => {
-                let Some(handle) = cx.try_global::<Self>().and_then(|this| this.window).and_then(|h| h.downcast::<NotesWindow>()) else { return };
-                let _ = handle.update(cx, |view, window, cx| view.toggle_system_setting(toggle, window, cx));
+                let Some((handle, view)) = cx.try_global::<Self>().and_then(|this| Some((this.window?, this.view.clone()?))) else { return };
+                let _ = handle.update(cx, |_, window, cx| view.update(cx, |view, cx| view.toggle_system_setting(toggle, window, cx)));
             }
         }
     }
@@ -206,6 +219,11 @@ impl Background {
     fn set(shown: Shown, window: &mut Window, cx: &mut App) {
         let Some(this) = Self::state(cx) else { return };
         this.hidden = shown == Shown::Hide;
+        let first = shown == Shown::Show && std::mem::take(&mut this.first_show);
+        if first && FIRST_SHOW_PLACES_ITSELF {
+            window.activate_window();
+            return;
+        }
         let shower = Rc::clone(&this.shower);
         shower(shown, window, cx);
     }

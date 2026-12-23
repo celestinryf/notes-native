@@ -7,7 +7,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use gpui_kit::{App, Entity, TestAppContext, VisualTestContext, Window, px, size};
 use notes_app::background::{
-    Background, CloseAction, MENU_OPEN_DATA_FOLDER, MENU_QUIT, MENU_TOGGLE, Shown, TrayAction, TrayClick, Wake, click_action, close_action, menu_action, toggle_action,
+    Background, CloseAction, FIRST_SHOW_PLACES_ITSELF, MENU_OPEN_DATA_FOLDER, MENU_QUIT, MENU_TOGGLE, Shown, TrayAction, TrayClick, Wake, click_action, close_action, menu_action,
+    toggle_action,
 };
 use notes_app::hotkey::{HOTKEY_FALLBACKS, HotkeyState, Registrar, register_hotkey};
 use notes_app::icon::{bgra_to_rgba, draw_icon_bitmap};
@@ -247,4 +248,20 @@ fn a_window_without_the_background_closes_as_before(cx: &mut TestAppContext) {
     let (_view, cx) = cx.add_window_view(move |window, cx| NotesWindow::new(opened, window, cx));
     cx.run_until_parked();
     assert!(cx.simulate_close());
+}
+
+#[gpui_kit::test]
+fn the_first_show_after_a_hidden_start_places_the_window_where_the_platform_needs_it(cx: &mut TestAppContext) {
+    let (cx, _view, calls, _dir) = start(cx, true);
+    cx.update(|_, cx| Background::start_hidden(cx));
+    assert!(cx.update(|_, cx| Background::is_hidden(cx)));
+    wake(cx, Wake::Tray(TrayAction::Show));
+    assert!(!cx.update(|_, cx| Background::is_hidden(cx)));
+    let first: &[Shown] = if FIRST_SHOW_PLACES_ITSELF { &[] } else { &[Shown::Show] };
+    assert_eq!(calls.borrow().clone(), first, "Windows shows a never-shown window through its saved placement");
+    wake(cx, Wake::Tray(TrayAction::Toggle));
+    wake(cx, Wake::Tray(TrayAction::Show));
+    let mut later = first.to_vec();
+    later.extend([Shown::Hide, Shown::Show]);
+    assert_eq!(calls.borrow().clone(), later, "every later show uses the shower");
 }

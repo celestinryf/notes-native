@@ -44,3 +44,11 @@ fn the_login_item_starts_hidden_on_the_same_folder() {
     let launch = Launch { dir: Some(PathBuf::from("/tmp/notes")), hidden: false };
     assert_eq!(launch.login_args(), ["--hidden", "--dir", "/tmp/notes"]);
 }
+
+#[test]
+fn a_relative_folder_reaches_the_login_item_as_a_full_path() {
+    let launch = Launch { dir: Some(PathBuf::from("notes")), hidden: false };
+    let args = launch.login_args();
+    assert_eq!(args[..2], ["--hidden", "--dir"]);
+    assert_eq!(PathBuf::from(&args[2]), std::env::current_dir().expect("a working folder").join("notes"));
+}

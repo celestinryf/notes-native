@@ -27,9 +27,9 @@ fn accelerator(state: &HotkeyState) -> Option<Accelerator> {
 }
 
 impl Tray {
-    pub fn create(state: &HotkeyState) -> Option<Self> {
+    pub fn create(state: &HotkeyState, manages_login: bool) -> Option<Self> {
         let toggle = MenuItem::with_id(MENU_TOGGLE, "Show / hide notes", true, accelerator(state));
-        let open_at_login = CheckMenuItem::with_id(MENU_OPEN_AT_LOGIN, OPEN_AT_LOGIN, true, false, None);
+        let open_at_login = CheckMenuItem::with_id(MENU_OPEN_AT_LOGIN, OPEN_AT_LOGIN, manages_login, false, None);
         let always_on_top = CheckMenuItem::with_id(MENU_ALWAYS_ON_TOP, ALWAYS_ON_TOP, true, false, None);
         let menu = Menu::new();
         menu.append_items(&[
