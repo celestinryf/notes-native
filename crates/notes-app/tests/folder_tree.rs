@@ -255,3 +255,17 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn replacing_the_roots_keeps_the_open_path_that_still_exists() {
+    let mut tree = sample();
+    tree.open("a1");
+    assert_eq!(tree.open_path(), ["a", "a1"]);
+    tree.replace(sample().roots().to_vec());
+    assert_eq!(tree.open_path(), ["a", "a1"]);
+    tree.replace(vec![node("a", None, 0, vec![node("a2", Some("a"), 1, vec![])]), node("c", None, 0, vec![])]);
+    assert_eq!(tree.open_path(), ["a"], "the open path stops where the folders end");
+    tree.replace(vec![node("c", None, 0, vec![])]);
+    assert!(tree.open_path().is_empty());
+    assert_eq!(visible(&tree), ["c"]);
+}

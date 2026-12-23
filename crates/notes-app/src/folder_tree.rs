@@ -54,6 +54,12 @@ impl FolderTree {
         &self.roots
     }
 
+    pub fn replace(&mut self, roots: Vec<FolderNode>) {
+        self.roots = roots;
+        let kept = self.open.iter().take_while(|id| find_in(&self.roots, id).is_some()).count();
+        self.open.truncate(kept);
+    }
+
     pub fn open_path(&self) -> &[String] {
         &self.open
     }

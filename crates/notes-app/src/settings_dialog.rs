@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::sync::Arc;
 
 use gpui_kit::base::actions::{SelectDown, SelectUp};
 use gpui_kit::base::input::{Input, InputEditorStyle, InputEvent, InputState};
@@ -15,6 +16,7 @@ use notes_core::github::{GithubStatus, account_sentence, github_button_label};
 use notes_core::model::{ColorSeed, Settings, sanitize_settings};
 use notes_core::search::tokenize;
 use notes_core::themes::{self, BUILT_IN, CUSTOM, SCHEMES};
+use notes_core::vault_repos::{VaultRepos, VaultReposOptions};
 use serde_json::{Map, Value, json};
 
 use crate::background::Background;
@@ -23,6 +25,8 @@ use crate::library::SharedLibrary;
 use crate::note_list::key_text;
 use crate::system_settings::{HAS_LOGIN_ITEM, HAS_ON_TOP, System};
 use crate::theme::{CONTROL_H, Color, FONT_DISPLAY, Mode, R_MD, R_SM, R_XS, ROW_H, S1, S2, S3, S4, S5, S6, T_LG, T_MD, T_SM, T_XS, Theme, css_color};
+use crate::vault_settings::{CloneDialog, CloneEvent, VaultEvent, VaultPanel};
+use crate::vaults::cloned_toast;
 use crate::window::FLOAT_LINE;
 
 pub const TITLE: &str = "Settings";
@@ -101,6 +105,7 @@ pub enum Control {
     ColumnPosition,
     GitEnabled,
     GithubAccount,
+    Vaults,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +128,7 @@ pub const THEMES: [(&str, &str); 3] = [("system", "Follow Windows"), ("light", "
 pub const ALIGNS: [(&str, &str); 3] = [("left", "Left"), ("center", "Center"), ("right", "Right")];
 pub const COLOR_FIELDS: [(&str, &str); 3] = [("background", "Background"), ("text", "Text"), ("accent", "Accent")];
 
-pub const SECTIONS: [Section; 4] = [
+pub const SECTIONS: [Section; 5] = [
     Section {
         id: "set-general",
         title: "General",
@@ -183,7 +188,20 @@ pub const SECTIONS: [Section; 4] = [
             Row { control: Control::GithubAccount, label: "", help: "", words: "GitHub account sign in sync repository another computer" },
         ],
     },
+    Section {
+        id: "set-vaults",
+        title: "Vaults",
+        icon: "icons/folder-open.svg",
+        rows: &[Row {
+            control: Control::Vaults,
+            label: "",
+            help: VAULTS_HELP,
+            words: "vault folder markdown git repository remote clone add remove rescan sync auto-sync open folder",
+        }],
+    },
 ];
+
+pub const VAULTS_HELP: &str = "A vault is a folder on this computer whose Markdown files are notes. If it is a git repository with a remote, changes are committed, pulled and pushed automatically, so the same notes follow you to other computers.";
 
 pub const SETTING_NAMES: [(&str, &str); 11] = [
     ("hotkey", "Global hotkey"),
@@ -423,6 +441,10 @@ pub fn menu_keys_pressed(keys: &str, mac: bool) -> Option<Pressed> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SettingsEvent {
     OpenGithub,
+    Toast(String),
+    FlushNotes,
+    VaultsChanged,
+    ShowFolder(String),
     Preview(Box<Settings>),
     Saved { toast: Option<String>, sidebar: Option<bool> },
     Closed,
@@ -464,6 +486,9 @@ pub struct SettingsDialog {
     held: gpui_kit::Modifiers,
     synced_mode: &'static str,
     scheme_focus: FocusHandle,
+    vaults: Entity<VaultPanel>,
+    clone: Entity<CloneDialog>,
+    _vaults: [Subscription; 2],
 }
 
 impl SettingsDialog {
@@ -498,6 +523,11 @@ impl SettingsDialog {
                 this.set_draft("editorWidth", json!(value.round() as i64), cx);
             }
         });
+        let repos = Arc::new(VaultRepos::new(VaultReposOptions::default()));
+        let vaults = cx.new(|_| VaultPanel::new(library.clone(), Arc::clone(&repos), theme));
+        let clone = cx.new(|cx| CloneDialog::new(library.clone(), repos, theme, window, cx));
+        let vault_events = cx.subscribe_in(&vaults, window, Self::vault_event);
+        let clone_events = cx.subscribe_in(&clone, window, Self::clone_event);
         let dialog = Self {
             theme,
             library,
@@ -530,6 +560,9 @@ impl SettingsDialog {
             held: gpui_kit::Modifiers::default(),
             synced_mode: "",
             scheme_focus: cx.focus_handle(),
+            vaults,
+            clone,
+            _vaults: [vault_events, clone_events],
         };
         dialog.style_inputs(cx);
         dialog
@@ -539,7 +572,67 @@ impl SettingsDialog {
         if self.theme != theme {
             self.theme = theme;
             self.style_inputs(cx);
+            self.vaults.update(cx, |panel, cx| panel.set_theme(theme, cx));
+            self.clone.update(cx, |dialog, cx| dialog.set_theme(theme, cx));
             cx.notify();
+        }
+    }
+
+    pub fn vault_panel(&self) -> &Entity<VaultPanel> {
+        &self.vaults
+    }
+
+    pub fn clone_dialog(&self) -> &Entity<CloneDialog> {
+        &self.clone
+    }
+
+    fn vault_event(&mut self, _: &Entity<VaultPanel>, event: &VaultEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            VaultEvent::Toast(text) => cx.emit(SettingsEvent::Toast(text.clone())),
+            VaultEvent::Flush => cx.emit(SettingsEvent::FlushNotes),
+            VaultEvent::Changed => cx.emit(SettingsEvent::VaultsChanged),
+            VaultEvent::ShowFolder(id) => self.leave_for(id, window, cx),
+            VaultEvent::Clone => {
+                self.covered = true;
+                self.clone.update(cx, |dialog, cx| dialog.open(window, cx));
+                cx.notify();
+            }
+        }
+    }
+
+    fn clone_event(&mut self, _: &Entity<CloneDialog>, event: &CloneEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            CloneEvent::Closed => {
+                self.covered = false;
+                if self.open {
+                    self.focus.focus(window, cx);
+                }
+            }
+            CloneEvent::Failed(error) => cx.emit(SettingsEvent::Toast(error.clone())),
+            CloneEvent::Cloned { name, folder, error, current } => {
+                self.vaults.update(cx, |panel, cx| panel.refresh(window, cx));
+                cx.emit(SettingsEvent::VaultsChanged);
+                if *current {
+                    self.covered = false;
+                    match folder {
+                        Some(id) => self.leave_for(id, window, cx),
+                        None if self.open => self.focus.focus(window, cx),
+                        None => {}
+                    }
+                }
+                cx.emit(SettingsEvent::Toast(error.clone().unwrap_or_else(|| cloned_toast(name))));
+            }
+        }
+        cx.notify();
+    }
+
+    fn leave_for(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open {
+            return;
+        }
+        self.save(window, cx);
+        if !self.open {
+            cx.emit(SettingsEvent::ShowFolder(folder.to_owned()));
         }
     }
 
@@ -624,6 +717,7 @@ impl SettingsDialog {
         self.hotkey_had_focus = false;
         self.synced_mode = mode_name(&self.draft.settings(), self.appearance);
         self.search.update(cx, |input, cx| input.focus(window, cx));
+        self.vaults.update(cx, |panel, cx| panel.refresh(window, cx));
         cx.notify();
     }
 
@@ -1039,32 +1133,9 @@ impl SettingsDialog {
         cx: &mut Context<Self>,
         press: fn(&mut Self, &mut Window, &mut Context<Self>),
     ) -> AnyElement {
-        let t = self.theme;
-        let (fill, hover, text) = match kind {
-            ButtonKind::Primary => (t.accent, t.accent_hover, t.accent_fg),
-            ButtonKind::Plain => (t.well, t.hover, t.fg),
-            ButtonKind::Danger => (t.well, Color { a: t.danger.a * DANGER_HOVER, ..t.danger }, t.danger),
-        };
-        div()
-            .id(id)
-            .debug_selector(move || id.into())
-            .role(Role::Button)
-            .aria_label(name)
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .h(CONTROL_H)
-            .px(S3)
-            .rounded(R_SM)
-            .bg(fill)
-            .text_color(text)
-            .text_size(T_SM)
-            .font_weight(FontWeight::SEMIBOLD)
-            .whitespace_nowrap()
-            .when(!enabled, |b| b.opacity(DISABLED))
+        button_look(self.theme, id.into(), name, kind, enabled)
             .when(enabled, |b| {
-                b.cursor_pointer().hover(move |s| s.bg(hover)).on_mouse_down(
+                b.on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
@@ -1072,7 +1143,6 @@ impl SettingsDialog {
                     }),
                 )
             })
-            .child(name)
             .test_support()
             .into_any_element()
     }
@@ -1094,17 +1164,7 @@ impl SettingsDialog {
     }
 
     fn check_box(&self, on: bool) -> Div {
-        let t = self.theme;
-        div()
-            .flex_none()
-            .size(CHECK_BOX)
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(R_XS)
-            .bg(if on { t.accent } else { t.field_bg })
-            .when(!on, |b| b.border(HAIRLINE).border_color(t.field))
-            .when(on, |b| b.child(svg().path("icons/check.svg").size(CHECK_ICON).text_color(t.accent_fg)))
+        check_box(self.theme, on)
     }
 
     fn check_row(&self, selector: &'static str, text: &'static str, on: bool, enabled: bool, control: Control, cx: &mut Context<Self>) -> AnyElement {
@@ -1566,6 +1626,7 @@ impl SettingsDialog {
             Control::ColumnPosition => self.align_row(row, cx),
             Control::GitEnabled => self.check_row("git-enabled", row.label, settings.git_enabled, true, row.control, cx),
             Control::GithubAccount => self.account_row(cx),
+            Control::Vaults => div().flex().flex_col().gap(S3).child(self.help(row.help)).child(self.vaults.clone()).into_any_element(),
         }
     }
 
@@ -1841,8 +1902,50 @@ impl SettingsDialog {
 
 pub const DANGER_HOVER: f32 = 0.14;
 
+pub fn check_box(t: &'static Theme, on: bool) -> Div {
+    div()
+        .flex_none()
+        .size(CHECK_BOX)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(R_XS)
+        .bg(if on { t.accent } else { t.field_bg })
+        .when(!on, |b| b.border(HAIRLINE).border_color(t.field))
+        .when(on, |b| b.child(svg().path("icons/check.svg").size(CHECK_ICON).text_color(t.accent_fg)))
+}
+
+pub fn button_look(t: &'static Theme, id: SharedString, name: &'static str, kind: ButtonKind, enabled: bool) -> gpui_kit::Stateful<Div> {
+    let (fill, hover, text) = match kind {
+        ButtonKind::Primary => (t.accent, t.accent_hover, t.accent_fg),
+        ButtonKind::Plain => (t.well, t.hover, t.fg),
+        ButtonKind::Danger => (t.well, Color { a: t.danger.a * DANGER_HOVER, ..t.danger }, t.danger),
+    };
+    let selector = id.clone();
+    div()
+        .id(id)
+        .debug_selector(move || selector.to_string())
+        .role(Role::Button)
+        .aria_label(name)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .h(CONTROL_H)
+        .px(S3)
+        .rounded(R_SM)
+        .bg(fill)
+        .text_color(text)
+        .text_size(T_SM)
+        .font_weight(FontWeight::SEMIBOLD)
+        .whitespace_nowrap()
+        .when(!enabled, |b| b.opacity(DISABLED))
+        .when(enabled, |b| b.cursor_pointer().hover(move |s| s.bg(hover)))
+        .child(name)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ButtonKind {
+pub enum ButtonKind {
     Primary,
     Plain,
     Danger,
@@ -1896,7 +1999,7 @@ impl Render for SettingsDialog {
                     .child(body),
             )
             .when(self.asking, |popup| popup.child(self.prompt(cx)));
-        root.child(
+        root.child(self.clone.clone()).child(
             Dialog::new(cx)
                 .accessibility_label(TITLE)
                 .layer(0, !self.covered)

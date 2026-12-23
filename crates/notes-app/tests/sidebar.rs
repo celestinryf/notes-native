@@ -297,3 +297,31 @@ fn a_sample_library_draws_neither_empty_text(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("folders-empty").is_none());
     assert!(cx.debug_bounds("tags-empty").is_none());
 }
+
+#[gpui_kit::test]
+fn reloading_keeps_the_open_folder_and_its_view_while_they_still_exist(cx: &mut TestAppContext) {
+    let (cx, view, dir) = open(cx, Library::Sample);
+    let s = sidebar(cx, &view);
+    s.update(cx, |s, cx| s.choose_folder("f-work", cx));
+    let before = s.read_with(cx, |s, _| s.counts().all);
+    let store = notes_core::store::Store::new(dir.path()).load();
+    s.update(cx, |s, cx| s.reload(&store, cx));
+    assert_eq!(s.read_with(cx, |s, _| s.view().clone()), folder("f-work"));
+    assert_eq!(s.read_with(cx, |s, _| s.tree().open_path().to_vec()), ["f-work"]);
+    assert_eq!(s.read_with(cx, |s, _| s.counts().all), before);
+}
+
+#[gpui_kit::test]
+fn reloading_drops_a_folder_or_tag_view_that_is_gone_and_shows_the_new_counts(cx: &mut TestAppContext) {
+    let (cx, view, _dir) = open(cx, Library::Sample);
+    let s = sidebar(cx, &view);
+    let empty = tempfile::tempdir().expect("a scratch folder");
+    let store = notes_core::store::Store::new(empty.path()).load();
+    for gone in [folder("f-proj"), View::Tag("errands".to_owned())] {
+        s.update(cx, |s, cx| s.set_view(gone, cx));
+        s.update(cx, |s, cx| s.reload(&store, cx));
+        assert_eq!(s.read_with(cx, |s, _| s.view().clone()), View::All);
+    }
+    assert!(s.read_with(cx, |s, _| s.tree().roots().is_empty() && s.tree().open_path().is_empty()));
+    assert_eq!(s.read_with(cx, |s, _| s.counts().all), 0);
+}
