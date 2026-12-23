@@ -8,6 +8,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod pull;
+pub mod views;
 
 pub use pull::{PullFailure, Pulled, StageEntry, TreeChange, conflict_name, parse_diff_tree, parse_merge_tree, stamp_of};
 
