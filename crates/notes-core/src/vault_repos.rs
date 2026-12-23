@@ -136,7 +136,9 @@ struct Waiting {
 #[derive(Default)]
 struct Turn {
     running: bool,
+    handed: bool,
     queued: Option<Arc<Waiting>>,
+    waiting: usize,
 }
 
 #[derive(Default)]
@@ -150,6 +152,48 @@ struct Repo {
 struct Timers {
     commit: Option<i64>,
     pull: Option<i64>,
+}
+
+pub const SYNC_STOPPED: &str = "The sync stopped before it finished.";
+
+impl Waiting {
+    fn wait(&self) -> SyncResult {
+        let mut result = locked(&self.result);
+        while result.is_none() {
+            result = self.done.wait(result).unwrap_or_else(PoisonError::into_inner);
+        }
+        result.clone().unwrap_or_else(|| SyncResult::Failed(SYNC_STOPPED.to_owned()))
+    }
+
+    fn finish(&self, result: SyncResult) {
+        let mut slot = locked(&self.result);
+        if slot.is_none() {
+            *slot = Some(result);
+        }
+        self.done.notify_all();
+    }
+}
+
+struct Release<'a> {
+    repo: &'a Repo,
+    waiting: Option<Arc<Waiting>>,
+}
+
+impl Drop for Release<'_> {
+    fn drop(&mut self) {
+        if let Some(waiting) = &self.waiting {
+            waiting.finish(SyncResult::Failed(SYNC_STOPPED.to_owned()));
+        }
+        let mut turn = locked(&self.repo.turn);
+        if turn.queued.is_some() {
+            turn.handed = true;
+        } else {
+            turn.running = false;
+        }
+        turn.waiting = 0;
+        drop(turn);
+        self.repo.free.notify_all();
+    }
 }
 
 pub struct VaultRepos {
@@ -230,12 +274,20 @@ impl VaultRepos {
 
     pub fn close(&self, id: &str) {
         locked(&self.timers).remove(id);
-        locked(&self.repos).remove(id);
+        if let Some(repo) = locked(&self.repos).get(id) {
+            *locked(&repo.status) = VaultStatus::default();
+        }
     }
 
     pub fn close_all(&self) {
         locked(&self.timers).clear();
-        locked(&self.repos).clear();
+        for repo in locked(&self.repos).values() {
+            *locked(&repo.status) = VaultStatus::default();
+        }
+    }
+
+    pub fn queued(&self, id: &str) -> usize {
+        locked(&self.repo(id).turn).waiting
     }
 
     pub fn note_changed(&self, library: &dyn VaultLibrary, id: &str, now: i64) {
@@ -257,7 +309,19 @@ impl VaultRepos {
         locked(&self.timers).values().flat_map(|t| [t.commit, t.pull]).flatten().min()
     }
 
-    pub fn take_due(&self, now: i64) -> Vec<(String, DueSync)> {
+    pub fn run_due(&self, library: &dyn VaultLibrary, now: i64) -> Vec<(String, DueSync, SyncResult)> {
+        let mut ran = Vec::new();
+        for (id, due) in self.take_due(now) {
+            let result = self.sync(library, &id, due.reason(), now);
+            if due == DueSync::Interval {
+                self.schedule_pull(library, &id, now);
+            }
+            ran.push((id, due, result));
+        }
+        ran
+    }
+
+    fn take_due(&self, now: i64) -> Vec<(String, DueSync)> {
         let mut due = Vec::new();
         let mut timers = locked(&self.timers);
         let mut ids: Vec<&String> = timers.keys().collect();
@@ -381,42 +445,36 @@ impl VaultRepos {
         }
         let repo = self.repo(id);
         let mut turn = locked(&repo.turn);
-        if turn.running {
-            if let Some(waiting) = turn.queued.clone() {
-                drop(turn);
-                let mut result = locked(&waiting.result);
-                while result.is_none() {
-                    result = waiting.done.wait(result).unwrap_or_else(PoisonError::into_inner);
-                }
-                return result.clone().unwrap_or_else(|| SyncResult::Failed(String::new()));
-            }
-            let waiting = Arc::new(Waiting { result: Mutex::new(None), done: Condvar::new() });
-            turn.queued = Some(Arc::clone(&waiting));
-            while turn.running {
-                turn = repo.free.wait(turn).unwrap_or_else(PoisonError::into_inner);
-            }
+        if !turn.running {
             turn.running = true;
-            turn.queued = None;
             drop(turn);
-            let result = self.sync_now(library, id, reason, now);
-            *locked(&waiting.result) = Some(result.clone());
-            waiting.done.notify_all();
-            self.release(&repo);
-            return result;
+            let _release = Release { repo: &repo, waiting: None };
+            return self.sync_now(library, id, reason, now);
         }
-        turn.running = true;
+        turn.waiting += 1;
+        if let Some(waiting) = turn.queued.clone() {
+            drop(turn);
+            return waiting.wait();
+        }
+        let waiting = Arc::new(Waiting { result: Mutex::new(None), done: Condvar::new() });
+        turn.queued = Some(Arc::clone(&waiting));
+        while !turn.handed {
+            turn = repo.free.wait(turn).unwrap_or_else(PoisonError::into_inner);
+        }
+        turn.handed = false;
+        turn.queued = None;
         drop(turn);
+        let release = Release { repo: &repo, waiting: Some(Arc::clone(&waiting)) };
         let result = self.sync_now(library, id, reason, now);
-        self.release(&repo);
+        waiting.finish(result.clone());
+        drop(release);
         result
     }
 
-    fn release(&self, repo: &Repo) {
-        locked(&repo.turn).running = false;
-        repo.free.notify_all();
-    }
-
     fn sync_now(&self, library: &dyn VaultLibrary, id: &str, reason: &str, now: i64) -> SyncResult {
+        if library.vault(id).is_none() {
+            return SyncResult::Failed(VAULT_NOT_FOUND.to_owned());
+        }
         self.set(id, |s| s.syncing = true);
         match self.sync_steps(library, id, now) {
             Ok(None) => {

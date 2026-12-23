@@ -1,10 +1,11 @@
 use std::fs;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use notes_core::store::{NoteInput, Store};
 use notes_core::vault_repos::{
@@ -156,6 +157,11 @@ fn init_repo_turns_a_plain_folder_into_a_repository_with_a_remote_and_ignores_th
     assert_eq!(vm.sync(&store, &id, "test", T0), synced("test"));
     assert_eq!(count(remote.path()), "1");
     assert_eq!(vm.init_repo(&store, &id, Some("--upload-pack=touch x")), Err(NOT_A_URL.to_owned()));
+    let moved = bare();
+    let moved_url = moved.path().to_string_lossy().into_owned();
+    assert_eq!(vm.init_repo(&store, &id, Some(&format!("  {moved_url}  "))), Ok(()));
+    assert_eq!(git(dir.path(), &["remote", "get-url", "origin"]), moved_url, "origin points at the new address");
+    assert_eq!(store.vault(&id).expect("the vault").remote, moved_url);
 }
 
 #[test]
@@ -367,45 +373,6 @@ fn a_rebase_in_progress_refuses_before_any_git_command_that_changes_files() {
 }
 
 #[test]
-fn one_sync_runs_at_a_time_and_syncs_asked_during_it_share_one_run_after_it() {
-    let p = Arc::new(pair());
-    let log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let me: Arc<OnceLock<Arc<VaultRepos>>> = Arc::new(OnceLock::new());
-    let pushes = Arc::new(AtomicUsize::new(0));
-    let waiters: Arc<Mutex<Vec<thread::JoinHandle<SyncResult>>>> = Arc::new(Mutex::new(Vec::new()));
-    let hooks = {
-        let (log, me, pushes, waiters, p) = (Arc::clone(&log), Arc::clone(&me), Arc::clone(&pushes), Arc::clone(&waiters), Arc::clone(&p));
-        VaultHooks {
-            before_push: Box::new(move |_, _| {
-                let n = pushes.fetch_add(1, Ordering::SeqCst);
-                if n == 0 {
-                    for reason in ["second", "third"] {
-                        let (vm, p) = (Arc::clone(me.get().expect("the repos")), Arc::clone(&p));
-                        waiters.lock().expect("waiters").push(thread::spawn(move || vm.sync(&p.store, &p.a, reason, T0)));
-                    }
-                    thread::sleep(Duration::from_millis(400));
-                }
-                log.lock().expect("log").push(format!("push {n}"));
-            }),
-            ..VaultHooks::default()
-        }
-    };
-    let vm = Arc::new(VaultRepos::new(VaultReposOptions { debounce_ms: Some(50), hooks, ..VaultReposOptions::default() }));
-    assert!(me.set(Arc::clone(&vm)).is_ok());
-    fs::write(p.a_dir.join("First.md"), "first\n").expect("write");
-    assert_eq!(vm.sync(&p.store, &p.a, "first", T0), synced("first"));
-    let handles: Vec<_> = waiters.lock().expect("waiters").drain(..).collect();
-    let results: Vec<SyncResult> = handles.into_iter().map(|h| h.join().expect("a sync")).collect();
-    assert_eq!(results.len(), 2);
-    assert!(results.iter().all(|r| matches!(r, SyncResult::Synced { .. })), "{results:?}");
-    assert_eq!(results[0], results[1], "both waiting callers got the one queued run");
-    let order = log.lock().expect("log").clone();
-    let pushes_seen: Vec<&String> = order.iter().filter(|e| e.starts_with("push")).collect();
-    assert_eq!(pushes_seen, ["push 0", "push 1"], "the waiting run starts only after the first one ends");
-    assert_eq!(pushes.load(Ordering::SeqCst), 2, "one run after the first, not two");
-}
-
-#[test]
 fn a_vault_clones_into_a_new_folder_and_refuses_a_folder_that_is_there_already() {
     let remote = bare();
     let (_seed_holder, seed) = clone_of(remote.path());
@@ -437,38 +404,135 @@ fn a_vault_clones_into_a_new_folder_and_refuses_a_folder_that_is_there_already()
     assert_eq!(VaultRepos::clone_name("https://example.com/me/x", Some("a:b?")), "a-b-");
 }
 
+fn until(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(30), "timed out waiting for {what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
-fn timers_say_when_the_next_commit_or_pull_is_due_and_flush_runs_pending_commits() {
-    let dir = vault_dir();
-    git(dir.path(), &["init", "-q", "-b", "main"]);
-    let quiet = vault_dir();
+fn one_sync_runs_at_a_time_and_syncs_asked_during_it_share_one_run_after_it() {
+    let p = Arc::new(pair());
+    let me: Arc<OnceLock<Arc<VaultRepos>>> = Arc::new(OnceLock::new());
+    let pushes = Arc::new(Mutex::new(Vec::<String>::new()));
+    let waiters: Arc<Mutex<Vec<thread::JoinHandle<SyncResult>>>> = Arc::new(Mutex::new(Vec::new()));
+    let hooks = {
+        let (me, pushes, waiters, p) = (Arc::clone(&me), Arc::clone(&pushes), Arc::clone(&waiters), Arc::clone(&p));
+        VaultHooks {
+            before_push: Box::new(move |id, _| {
+                let first = pushes.lock().expect("pushes").is_empty();
+                if first {
+                    let vm = Arc::clone(me.get().expect("the repos"));
+                    for (n, reason) in ["second", "third"].into_iter().enumerate() {
+                        let (runner, p) = (Arc::clone(&vm), Arc::clone(&p));
+                        waiters.lock().expect("waiters").push(thread::spawn(move || runner.sync(&p.store, &p.a, reason, T0)));
+                        until("a queued sync", || vm.queued(id) == n + 1);
+                    }
+                }
+                pushes.lock().expect("pushes").push(if first { "first".to_owned() } else { "queued".to_owned() });
+            }),
+            ..VaultHooks::default()
+        }
+    };
+    let vm = Arc::new(VaultRepos::new(VaultReposOptions { debounce_ms: Some(50), hooks, ..VaultReposOptions::default() }));
+    assert!(me.set(Arc::clone(&vm)).is_ok());
+    fs::write(p.a_dir.join("First.md"), "first\n").expect("write");
+    assert_eq!(vm.sync(&p.store, &p.a, "first", T0), synced("first"));
+    let handles: Vec<_> = waiters.lock().expect("waiters").drain(..).collect();
+    let results: Vec<SyncResult> = handles.into_iter().map(|h| h.join().expect("a sync")).collect();
+    assert_eq!(results, [synced("second"), synced("second")], "both waiting callers got the one queued run, with the first queued reason");
+    assert_eq!(*pushes.lock().expect("pushes"), ["first", "queued"], "the queued run starts after the first ends, and only once");
+    assert_eq!(vm.queued(&p.a), 0);
+}
+
+#[test]
+fn a_sync_that_panics_lets_the_next_sync_run() {
+    let p = pair();
+    let calls = AtomicUsize::new(0);
+    let hooks = VaultHooks {
+        before_push: Box::new(move |_, _| {
+            assert!(calls.fetch_add(1, Ordering::SeqCst) > 0, "the first push hook fails");
+        }),
+        ..VaultHooks::default()
+    };
+    let vm = VaultRepos::new(VaultReposOptions { debounce_ms: Some(50), hooks, ..VaultReposOptions::default() });
+    fs::write(p.a_dir.join("Mine.md"), "mine\n").expect("write");
+    assert!(catch_unwind(AssertUnwindSafe(|| vm.sync(&p.store, &p.a, "test", T0))).is_err());
+    assert_eq!(vm.sync(&p.store, &p.a, "again", T0), synced("again"), "the vault is not left waiting for the run that failed");
+    assert_eq!(count(p.remote.path()), "2");
+}
+
+#[test]
+fn a_retry_after_a_rejected_push_pulls_the_branch_that_appeared_on_an_empty_remote() {
+    let remote = bare();
+    let (_a, a_dir) = clone_of(remote.path());
+    let (_b, b_dir) = clone_of(remote.path());
     let (_data, store) = library();
-    let id = add(&store, dir.path(), "", true);
-    let manual = add(&store, quiet.path(), "", false);
+    let id = add(&store, &a_dir, &remote.path().to_string_lossy(), false);
+    let hooks = VaultHooks {
+        before_push: Box::new(move |_, attempt| {
+            if attempt == 0 {
+                fs::write(b_dir.join("Other.md"), "other\n").expect("write");
+                commit_all(&b_dir, "b");
+                git(&b_dir, &["push", "-q", "origin", "HEAD:main"]);
+            }
+        }),
+        ..VaultHooks::default()
+    };
+    let vm = VaultRepos::new(VaultReposOptions { debounce_ms: Some(50), hooks, ..VaultReposOptions::default() });
+    fs::write(a_dir.join("Mine.md"), "mine\n").expect("write");
+    assert_eq!(vm.sync(&store, &id, "test", T0), synced("test"));
+    assert_eq!(read(&a_dir.join("Other.md")), "other\n");
+    assert_eq!(count(remote.path()), "2");
+}
+
+#[test]
+fn opening_a_vault_with_a_remote_and_auto_sync_syncs_it_when_asked_to_pull() {
+    let p = pair();
+    p.store.lock().expect("store").update_vault(&p.a, &json!({ "autoSync": true })).expect("updated");
+    fs::write(p.b_dir.join("News.md"), "news\n").expect("write");
+    commit_all(&p.b_dir, "news");
+    git(&p.b_dir, &["push", "-q", "origin", "HEAD:main"]);
     let vm = repos();
+    assert_eq!(vm.open(&p.store, &p.b, true, T0), None, "a vault without auto sync only opens");
+    assert_eq!(vm.open(&p.store, &p.a, true, T0), Some(synced("startup")));
+    assert!(has_note(&p.store, &p.a_dir.join("News.md")));
+    vm.close(&p.a);
+    assert_eq!(vm.status_of(&p.a), VaultStatus::default());
     assert_eq!(vm.next_due(), None);
-    vm.note_changed(&store, &manual, T0);
+}
+
+#[test]
+fn timers_say_when_the_next_commit_or_pull_is_due_and_run_what_is_due() {
+    let p = pair();
+    let vm = repos();
+    p.store.lock().expect("store").update_vault(&p.a, &json!({ "autoSync": true, "syncMinutes": 7 })).expect("updated");
+    assert_eq!(vm.next_due(), None);
+    vm.note_changed(&p.store, &p.b, T0);
     assert_eq!(vm.next_due(), None, "a vault without auto sync does not commit on its own");
-    vm.note_changed(&store, &id, T0);
+    vm.note_changed(&p.store, &p.a, T0);
     assert_eq!(vm.next_due(), Some(T0 + 50));
-    assert_eq!(vm.take_due(T0 + 49), Vec::new());
-    assert_eq!(vm.take_due(T0 + 50), vec![(id.clone(), DueSync::Change)]);
+    fs::write(p.a_dir.join("Changed.md"), "changed\n").expect("write");
+    assert_eq!(vm.run_due(&p.store, T0 + 49), Vec::new());
+    assert_eq!(vm.run_due(&p.store, T0 + 50), vec![(p.a.clone(), DueSync::Change, synced("change"))]);
+    assert_eq!(count(p.remote.path()), "2");
     assert_eq!(vm.next_due(), None);
 
-    vm.schedule_pull(&store, &id, T0);
-    assert_eq!(vm.next_due(), None, "no remote, no pull");
-    store.lock().expect("store").update_vault(&id, &json!({ "remote": "https://example.com/x.git", "syncMinutes": 7 })).expect("updated");
-    vm.schedule_pull(&store, &id, T0);
-    assert_eq!(vm.next_due(), Some(T0 + 7 * 60 * 1000));
-    assert_eq!(vm.take_due(T0 + 7 * 60 * 1000), vec![(id.clone(), DueSync::Interval)]);
-    assert_eq!(DueSync::Interval.reason(), "interval");
-    store.lock().expect("store").update_vault(&id, &json!({ "remote": "" })).expect("updated");
+    let minutes = 7 * 60 * 1000;
+    vm.schedule_pull(&p.store, &p.a, T0);
+    assert_eq!(vm.next_due(), Some(T0 + minutes));
+    assert_eq!(vm.run_due(&p.store, T0 + minutes), vec![(p.a.clone(), DueSync::Interval, synced("interval"))]);
+    assert_eq!(vm.next_due(), Some(T0 + 2 * minutes), "the next pull is set after each interval sync");
+    vm.schedule_pull(&p.store, &p.b, T0);
+    assert_eq!(vm.next_due(), Some(T0 + 2 * minutes), "no pull for a vault without auto sync");
 
-    fs::write(dir.path().join("Pending.md"), "pending\n").expect("write");
-    vm.note_changed(&store, &id, T0);
-    let flushed = vm.flush_all(&store, T0);
-    assert_eq!(flushed, vec![(id.clone(), synced("quit"))]);
-    assert_eq!(git(dir.path(), &["rev-list", "--count", "main"]), "1");
-    assert_eq!(vm.flush_all(&store, T0), Vec::new(), "nothing is pending after a flush");
-    assert_eq!(vm.status_of(&id), VaultStatus { is_repo: true, branch: "main".to_owned(), last_sync_at: Some(T0), ..VaultStatus::default() });
+    fs::write(p.a_dir.join("Pending.md"), "pending\n").expect("write");
+    vm.note_changed(&p.store, &p.a, T0);
+    assert_eq!(vm.flush_all(&p.store, T0), vec![(p.a.clone(), synced("quit"))]);
+    assert_eq!(count(p.remote.path()), "3");
+    assert_eq!(vm.flush_all(&p.store, T0), Vec::new(), "nothing is pending after a flush");
+    let status = vm.status_of(&p.a);
+    assert_eq!((status.is_repo, status.dirty, status.syncing, status.last_sync_at, status.last_error), (true, false, false, Some(T0), None));
 }
