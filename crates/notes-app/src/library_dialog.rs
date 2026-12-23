@@ -17,7 +17,7 @@ use notes_core::github::{
 };
 use notes_core::history::views::{LibraryVersion, VersionChange, bring_back, library_versions};
 use notes_core::history::{CommitResult, History, HistoryOptions, HistoryState, Hooks, KeptOut, LinkedFile, Pulled, SyncResult};
-use notes_core::store::{ScanOpts, Store};
+use notes_core::store::{OutsideEdit, ScanOpts, Store, StoreResult};
 use serde_json::json;
 
 use crate::library::SharedLibrary;
@@ -335,6 +335,14 @@ impl Then {
     }
 }
 
+fn flush_store(store: &mut Store, cx: &mut Context<LibraryDialog>) -> StoreResult<()> {
+    let edits = store.flush()?;
+    if edits.iter().any(|e| matches!(e, OutsideEdit::Merged { settings, .. } if !settings.is_empty())) {
+        cx.emit(LibraryEvent::SettingsChanged);
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LibraryEvent {
     OpenNote(String),
@@ -344,6 +352,7 @@ pub enum LibraryEvent {
     Pulled,
     SignInRejected,
     SyncDue,
+    SettingsChanged,
 }
 
 impl EventEmitter<LibraryEvent> for LibraryDialog {}
@@ -685,7 +694,7 @@ impl LibraryDialog {
         }
         let flushed = {
             let mut library = self.library.borrow_mut();
-            let flushed = library.store.flush().map(|_| ());
+            let flushed = flush_store(&mut library.store, cx).map(|_| ());
             self.history.feed(&library.store);
             flushed
         };
@@ -808,7 +817,7 @@ impl LibraryDialog {
         }
         let flushed = {
             let mut library = self.library.borrow_mut();
-            let flushed = library.store.flush().map(|_| ());
+            let flushed = flush_store(&mut library.store, cx).map(|_| ());
             self.history.feed(&library.store);
             flushed
         };
@@ -845,7 +854,7 @@ impl LibraryDialog {
         }
         let flushed = {
             let mut library = self.library.borrow_mut();
-            let flushed = library.store.flush().is_ok();
+            let flushed = flush_store(&mut library.store, cx).is_ok();
             self.history.feed(&library.store);
             flushed
         };

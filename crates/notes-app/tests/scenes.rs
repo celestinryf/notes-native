@@ -71,6 +71,7 @@ mod scenes {
         Vault,
         Writable,
         History,
+        SchemeCustom,
     }
 
     struct Shot {
@@ -130,6 +131,7 @@ mod scenes {
         Shot { name: "history-diff", library: Library::History, size: FULL, scene: history_diff, pointer: None, switch_view: false },
         Shot { name: "history-kept-out", library: Library::History, size: FULL, scene: history_kept_out, pointer: None, switch_view: false },
         Shot { name: "keep-out-toast", library: Library::History, size: FULL, scene: keep_out_toast, pointer: None, switch_view: false },
+        Shot { name: "scheme-custom", library: Library::SchemeCustom, size: FULL, scene: open_q4_planning, pointer: None, switch_view: false },
     ];
 
     fn session_for(shot: &str) -> Arc<GitHubSession> {
@@ -689,6 +691,13 @@ mod scenes {
         write(garden.path(), &with_garden_vault(garden.path(), SCENE_NOW));
         let history_root = tempfile::tempdir().expect("a scratch folder");
         let history = with_history(history_root.path(), SCENE_NOW);
+        let scheme = tempfile::tempdir().expect("a scratch folder");
+        write_sample_library(scheme.path(), SCENE_NOW).expect("the sample library is written");
+        let custom = json!({ "colorScheme": "custom", "customColors": {
+            "light": { "background": "#f2f5f7", "text": "#1b2530", "accent": "#2b6cb0" },
+            "dark": { "background": "#141a21", "text": "#e3e9ef", "accent": "#5b9bd5" },
+        } });
+        Store::new(scheme.path()).load().set_settings(&custom).expect("the custom colours are saved");
         for shot in SCENES {
             let library = match shot.library {
                 Library::Sample => sample.path(),
@@ -700,6 +709,7 @@ mod scenes {
                 Library::Vault => garden.path(),
                 Library::Writable => writable.path(),
                 Library::History => history.as_path(),
+                Library::SchemeCustom => scheme.path(),
             };
             for (theme, appearance) in THEMES {
                 render(shot, theme, appearance, library, &out);

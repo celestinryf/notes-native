@@ -41,7 +41,7 @@ use crate::panes::{
 use crate::rendered::LinkTarget;
 use crate::sidebar::{self, OpenPalette, Sidebar, View};
 use crate::tabs::{Show, Tabs};
-use crate::theme::{BAND_H, CONTROL_H, Color, FONT_SANS, Mode, R_MD, R_SM, S1, S2, S3, S6, T_MD, T_SM, T_XS, TAB_MIN, Theme};
+use crate::theme::{self, BAND_H, CONTROL_H, Color, FONT_SANS, R_MD, R_SM, S1, S2, S3, S6, T_MD, T_SM, T_XS, TAB_MIN, Theme};
 use crate::toast::{Action, Toast};
 
 pub const TITLE: &str = "Notes";
@@ -169,6 +169,8 @@ pub struct NotesWindow {
     tab_scroll: ScrollHandle,
     focus: FocusHandle,
     theme: &'static Theme,
+    appearance: WindowAppearance,
+    forced: Option<WindowAppearance>,
     os: Os,
     calls: WindowCalls,
     moving: bool,
@@ -197,7 +199,9 @@ impl NotesWindow {
     pub fn new(library: OpenLibrary, window: &mut Window, cx: &mut Context<Self>) -> Self {
         bind_source_keys(cx);
         let appearance = cx.observe_window_appearance(window, |this, window, cx| this.follow_appearance(window.appearance(), cx));
-        let theme = Theme::of(Mode::of(window.appearance()));
+        let forced = theme::forced_appearance(&library.store.settings().theme);
+        cx.set_window_appearance(forced);
+        let theme = theme::for_settings(library.store.settings(), window.appearance());
         let sidebar = cx.new(|cx| Sidebar::new(&library.store, theme, cx));
         let panes = Panes::new(library.store.settings());
         let mut tabs = Tabs::restore(library.store.settings().panes.as_ref().map(|panes| &panes.left));
@@ -224,6 +228,7 @@ impl NotesWindow {
             }
             LibraryEvent::Status(look) => this.sidebar.update(cx, |sidebar, cx| sidebar.set_history_look(look.clone(), cx)),
             LibraryEvent::Pulled => {
+                this.refresh_theme(cx);
                 this.note_list.update(cx, |list, cx| list.refresh(cx));
                 let warning = match this.note_view.update(cx, |view, cx| view.reload(window, cx)) {
                     Reloaded::Kept(title) => Some(kept_typing_notice(&title)),
@@ -243,6 +248,7 @@ impl NotesWindow {
                 }
             }
             LibraryEvent::SyncDue => this.sync_in_background(SYNC_EVERY_MS, cx),
+            LibraryEvent::SettingsChanged => this.refresh_theme(cx),
         });
         let note_history = cx.new(|cx| NoteHistory::new(library.clone(), theme, cx));
         let history_events = cx.subscribe_in(&note_history, window, |this: &mut Self, _, event: &NoteHistoryEvent, window, cx| match event {
@@ -318,6 +324,8 @@ impl NotesWindow {
             tab_scroll: ScrollHandle::new(),
             focus,
             theme,
+            appearance: window.appearance(),
+            forced,
             os: Os::CURRENT,
             calls: Rc::new(WindowCall::run),
             moving: false,
@@ -358,7 +366,17 @@ impl NotesWindow {
     }
 
     pub fn follow_appearance(&mut self, appearance: WindowAppearance, cx: &mut Context<Self>) {
-        let theme = Theme::of(Mode::of(appearance));
+        self.appearance = appearance;
+        self.refresh_theme(cx);
+    }
+
+    pub fn refresh_theme(&mut self, cx: &mut Context<Self>) {
+        let forced = theme::forced_appearance(&self.library.borrow().store.settings().theme);
+        if forced != self.forced {
+            self.forced = forced;
+            cx.set_window_appearance(forced);
+        }
+        let theme = theme::for_settings(self.library.borrow().store.settings(), self.appearance);
         if self.theme != theme {
             self.theme = theme;
             self.sidebar.update(cx, |sidebar, cx| sidebar.set_theme(theme, cx));

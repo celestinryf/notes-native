@@ -1,4 +1,8 @@
+use std::sync::Mutex;
+
 use gpui_kit::{BoxShadow, Fill, Hsla, Pixels, Rgba, WindowAppearance, point, px};
+use notes_core::model::Settings;
+use notes_core::themes::{self, LIGHT_FLOAT_SHADOW, Tokens};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Color {
@@ -57,6 +61,56 @@ impl Mode {
             WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::Dark,
         }
     }
+
+    pub fn chosen(theme: &str, appearance: WindowAppearance) -> Self {
+        match theme {
+            "light" => Self::Light,
+            "dark" => Self::Dark,
+            _ => Self::of(appearance),
+        }
+    }
+
+    fn scheme_mode(self) -> themes::Mode {
+        match self {
+            Self::Light => themes::Mode::Light,
+            Self::Dark => themes::Mode::Dark,
+        }
+    }
+}
+
+pub fn css_color(text: &str) -> Option<Color> {
+    if text == "transparent" {
+        return Some(Color::alpha(0x000000, 0.0));
+    }
+    if themes::is_hex(text) {
+        return u32::from_str_radix(&text[1..], 16).ok().map(Color::hex);
+    }
+    let inner = text.strip_prefix("rgba(")?.strip_suffix(')')?;
+    let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+    let [r, g, b, a] = parts.as_slice() else { return None };
+    Some(Color { r: r.parse().ok()?, g: g.parse().ok()?, b: b.parse().ok()?, a: a.parse().ok()? })
+}
+
+pub fn forced_appearance(theme: &str) -> Option<WindowAppearance> {
+    match theme {
+        "light" => Some(WindowAppearance::Light),
+        "dark" => Some(WindowAppearance::Dark),
+        _ => None,
+    }
+}
+
+static DERIVED: Mutex<Vec<(Mode, Tokens, &'static Theme)>> = Mutex::new(Vec::new());
+
+pub fn for_settings(settings: &Settings, appearance: WindowAppearance) -> &'static Theme {
+    let mode = Mode::chosen(&settings.theme, appearance);
+    let Some(tokens) = themes::resolve(settings, mode.scheme_mode()) else { return Theme::of(mode) };
+    let mut derived = DERIVED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, _, theme)) = derived.iter().find(|(m, t, _)| *m == mode && *t == tokens) {
+        return theme;
+    }
+    let theme: &'static Theme = Box::leak(Box::new(Theme::derived(&tokens, mode)));
+    derived.push((mode, tokens, theme));
+    theme
 }
 
 #[derive(Debug, PartialEq)]
@@ -110,6 +164,57 @@ impl Theme {
         match mode {
             Mode::Light => &LIGHT,
             Mode::Dark => &DARK,
+        }
+    }
+
+    pub fn derived(tokens: &Tokens, mode: Mode) -> Self {
+        let base = Self::of(mode);
+        let color = |name: &str, fallback: Color| tokens.get(name).and_then(css_color).unwrap_or(fallback);
+        let ok = color("ok", base.ok);
+        let danger = color("danger", base.danger);
+        Self {
+            mode,
+            chrome: color("chrome", base.chrome),
+            base: color("base", base.base),
+            paper: color("paper", base.paper),
+            raised: color("raised", base.raised),
+            fg: color("fg", base.fg),
+            fg_2: color("fg-2", base.fg_2),
+            fg_3: color("fg-3", base.fg_3),
+            hover: color("hover", base.hover),
+            pressed: color("pressed", base.pressed),
+            selected: color("selected", base.selected),
+            selected_fg: color("selected-fg", base.selected_fg),
+            well: color("well", base.well),
+            line: color("line", base.line),
+            line_2: color("line-2", base.line_2),
+            field: color("field", base.field),
+            field_bg: color("field-bg", base.field_bg),
+            float_line: color("float-line", base.float_line),
+            scroll_thumb: color("scroll-thumb", base.scroll_thumb),
+            accent: color("accent", base.accent),
+            accent_fg: color("accent-fg", base.accent_fg),
+            accent_hover: color("accent-hover", base.accent_hover),
+            accent_text: color("accent-text", base.accent_text),
+            focus: color("focus", base.focus),
+            danger,
+            ok,
+            document_bg: color("document-bg", base.document_bg),
+            syn_keyword: color("syn-keyword", base.syn_keyword),
+            syn_string: color("syn-string", base.syn_string),
+            syn_atom: color("syn-atom", base.syn_atom),
+            syn_comment: color("syn-comment", base.syn_comment),
+            syn_punct: color("syn-punct", base.syn_punct),
+            cream: color("cream", base.cream),
+            peach: color("peach", base.peach),
+            tangerine: color("tangerine", base.tangerine),
+            ember: color("ember", base.ember),
+            leaf: color("leaf", base.leaf),
+            ink: color("ink", base.ink),
+            diff_add: Color { a: 0.24, ..ok },
+            diff_del: Color { a: 0.22, ..danger },
+            float_shadow: if tokens.get("float-shadow") == Some(LIGHT_FLOAT_SHADOW) { LIGHT.float_shadow } else { &[] },
+            backdrop: base.backdrop,
         }
     }
 

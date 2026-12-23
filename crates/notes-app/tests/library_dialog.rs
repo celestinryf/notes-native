@@ -723,3 +723,24 @@ fn a_pull_shows_in_the_open_note_unless_it_has_typing_which_is_kept_with_a_warni
     assert_eq!(toast(cx, &window), Some(kept_typing_notice("Plan")));
     assert_eq!(toast_action(cx, &window).as_deref(), Some("Details"));
 }
+
+#[gpui_kit::test]
+fn a_colour_scheme_set_on_disk_by_another_app_repaints_the_window_when_notes_are_saved(cx: &mut TestAppContext) {
+    let f = Fixture::new(true);
+    f.put("Plan.md", "one\n");
+    f.rescan();
+    let (cx, window) = window_on(cx, f.writable());
+    assert_eq!(window.read_with(cx, |w, _| w.theme()), &notes_app::theme::LIGHT);
+    let file = f.data.join("notes.json");
+    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).expect("the library")).expect("json");
+    doc["settings"]["colorScheme"] = json!("forest");
+    std::fs::write(&file, doc.to_string()).expect("write");
+    let d = dialog(cx, &window);
+    d.update(cx, |d, cx| d.save_now(cx));
+    saved(cx, &d);
+    let settings = window.read_with(cx, |w, _| w.library().store.settings().clone());
+    assert_eq!(settings.color_scheme, "forest", "the outside change is merged");
+    let forest = notes_core::themes::resolve(&settings, notes_core::themes::Mode::Light).expect("forest");
+    let paper = window.read_with(cx, |w, _| w.theme().paper);
+    assert_eq!(Some(paper), forest.get("paper").and_then(notes_app::theme::css_color), "the window takes the new scheme");
+}

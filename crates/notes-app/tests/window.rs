@@ -121,3 +121,58 @@ async fn the_window_never_writes_to_the_library_it_opens(cx: &mut TestAppContext
     let names: Vec<_> = fs::read_dir(dir.path()).expect("lists").map(|e| e.expect("an entry").file_name()).collect();
     assert_eq!(names, [LIBRARY_FILE]);
 }
+
+fn with_settings(settings: serde_json::Value) -> tempfile::TempDir {
+    let dir = sample();
+    notes_core::store::Store::new(dir.path()).load().set_settings(&settings).expect("settings saved");
+    dir
+}
+
+#[gpui_kit::test]
+fn the_theme_setting_overrides_the_system_appearance(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let dark = with_settings(serde_json::json!({ "theme": "dark" }));
+    let (view, cx) = cx.add_window_view(|window, cx| NotesWindow::new(open_read_only(dark.path()), window, cx));
+    assert_eq!(view.read_with(cx, |v, _| v.theme()), &DARK, "dark is picked though the system is light");
+    view.update(cx, |v, cx| v.follow_appearance(WindowAppearance::Light, cx));
+    assert_eq!(view.read_with(cx, |v, _| v.theme()), &DARK);
+    let light = with_settings(serde_json::json!({ "theme": "light" }));
+    let (view, cx) = cx.add_window_view(|window, cx| NotesWindow::new(open_read_only(light.path()), window, cx));
+    view.update(cx, |v, cx| v.follow_appearance(WindowAppearance::Dark, cx));
+    assert_eq!(view.read_with(cx, |v, _| v.theme()), &LIGHT, "light stays light when the system turns dark");
+}
+
+#[gpui_kit::test]
+fn a_colour_scheme_paints_the_window_and_follows_the_appearance(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let dir = with_settings(serde_json::json!({ "colorScheme": "slate" }));
+    let (view, cx) = cx.add_window_view(|window, cx| NotesWindow::new(open_read_only(dir.path()), window, cx));
+    let settings = view.read_with(cx, |v, _| v.library().store.settings().clone());
+    let slate_light = notes_core::themes::resolve(&settings, notes_core::themes::Mode::Light).expect("slate light");
+    let theme = view.read_with(cx, |v, _| v.theme());
+    assert_eq!(theme.mode, notes_app::theme::Mode::Light);
+    assert_eq!(Some(theme.paper), slate_light.get("paper").and_then(notes_app::theme::css_color));
+    assert_ne!(theme, &LIGHT);
+    view.update(cx, |v, cx| v.follow_appearance(WindowAppearance::Dark, cx));
+    cx.run_until_parked();
+    let theme = view.read_with(cx, |v, _| v.theme());
+    let slate_dark = notes_core::themes::resolve(&settings, notes_core::themes::Mode::Dark).expect("slate dark");
+    assert_eq!(theme.mode, notes_app::theme::Mode::Dark);
+    assert_eq!(Some(theme.paper), slate_dark.get("paper").and_then(notes_app::theme::css_color));
+    assert!(theme.float_shadow.is_empty(), "no lift in dark");
+    assert_eq!(bounds(cx, "band").size.height, px(40.0), "the window still draws");
+}
+
+#[gpui_kit::test]
+fn damaged_custom_colours_fall_back_to_the_built_in_scheme(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let dir = with_settings(serde_json::json!({ "colorScheme": "custom", "customColors": { "light": { "background": "#fff" }, "dark": "nope" } }));
+    let (view, cx) = cx.add_window_view(|window, cx| NotesWindow::new(open_read_only(dir.path()), window, cx));
+    assert_eq!(view.read_with(cx, |v, _| v.library().store.settings().color_scheme.clone()), "notes");
+    assert_eq!(view.read_with(cx, |v, _| v.theme()), &LIGHT);
+    let half = with_settings(serde_json::json!({ "colorScheme": "custom", "customColors": { "light": { "background": "#f2f5f7", "text": "#1b2530", "accent": "#2b6cb0" } } }));
+    let (view, cx) = cx.add_window_view(|window, cx| NotesWindow::new(open_read_only(half.path()), window, cx));
+    assert_ne!(view.read_with(cx, |v, _| v.theme()), &LIGHT, "the light pick is used");
+    view.update(cx, |v, cx| v.follow_appearance(WindowAppearance::Dark, cx));
+    assert_eq!(view.read_with(cx, |v, _| v.theme()), &DARK, "with no dark pick, dark is the built-in dark");
+}
