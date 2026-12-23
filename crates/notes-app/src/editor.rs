@@ -674,7 +674,7 @@ impl NoteView {
         cx.notify();
     }
 
-    fn text_now(&self, cx: &App) -> String {
+    pub fn text_now(&self, cx: &App) -> String {
         match &self.live_note {
             Some(live) => live.read(cx).text().to_owned(),
             None => self.source.read(cx).value().to_string(),
@@ -890,12 +890,17 @@ impl NoteView {
             return;
         }
         let text = self.text_now(cx);
+        let saved = !self.dirty && self.note.as_ref().is_some_and(|n| n.body == text);
         if self.live_note.is_some() {
             self.recount_in_background(text, cx);
         } else {
             self.recount(&text);
         }
         self.mark_front_matter(cx);
+        if saved {
+            cx.notify();
+            return;
+        }
         self.dirty = true;
         self.save = SaveState::Saving;
         self.save_timer = Some(cx.spawn(async move |this, cx| {
@@ -903,6 +908,22 @@ impl NoteView {
             let _ = this.update(cx, |this, cx| this.flush(cx));
         }));
         cx.notify();
+    }
+
+    pub fn restore_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<bool> {
+        if !self.editable || self.note.is_none() {
+            return None;
+        }
+        if let Some(live) = self.live_note.clone() {
+            live.update(cx, |live, cx| {
+                let all = 0..live.text().len();
+                live.apply(Edit { range: all, text: text.to_owned(), selection: 0..0 }, true, cx);
+            });
+        } else if !self.edit_source(window, cx, |now, _| Some(Edit { range: 0..now.len(), text: text.to_owned(), selection: 0..0 })) {
+            return None;
+        }
+        self.dirty = true;
+        Some(self.flush(cx))
     }
 
     pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Reloaded {

@@ -14,6 +14,7 @@ pub mod library;
 pub mod library_dialog;
 pub mod link_dialog;
 pub mod live;
+pub mod note_history;
 pub mod note_list;
 pub mod note_rows;
 pub mod palette;

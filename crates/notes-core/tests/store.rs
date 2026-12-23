@@ -654,3 +654,19 @@ fn search_ids_list_live_notes_that_match_within_the_candidates() {
     assert_eq!(store.search_ids("plan", Some(&only)), vec![tagged]);
     assert_eq!(store.search_ids("PLAN SPRING", None), vec![plan]);
 }
+
+#[test]
+fn keeping_a_note_out_of_history_is_saved_and_leaves_its_edit_time_alone() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let mut store = Store::new(dir.path()).load();
+    let id = store.create(written("Diary", "private", [])).expect("created").id.clone();
+    let edited = store.get(&id).expect("the note").updated_at;
+    let kept = store.set_keep_out_of_history(&id, true).expect("saved").expect("the note");
+    assert!(kept.keep_out_of_history);
+    assert_eq!(kept.updated_at, edited, "keeping out is not an edit");
+    assert!(Store::new(dir.path()).load().get(&id).expect("the note").keep_out_of_history, "it lasts after a reload");
+    let again = store.set_keep_out_of_history(&id, true).expect("saved").expect("the note");
+    assert!(Arc::ptr_eq(&again, &kept), "the same setting changes nothing");
+    assert!(!store.set_keep_out_of_history(&id, false).expect("saved").expect("the note").keep_out_of_history);
+    assert_eq!(store.set_keep_out_of_history("missing", true).expect("no error"), None);
+}

@@ -127,6 +127,9 @@ mod scenes {
         Shot { name: "library-error", library: Library::History, size: FULL, scene: library_error, pointer: None, switch_view: false },
         Shot { name: "library-signed-in", library: Library::History, size: FULL, scene: library_signed_in, pointer: None, switch_view: false },
         Shot { name: "library-sign-in-rejected", library: Library::History, size: FULL, scene: library_sign_in_rejected, pointer: None, switch_view: false },
+        Shot { name: "history-diff", library: Library::History, size: FULL, scene: history_diff, pointer: None, switch_view: false },
+        Shot { name: "history-kept-out", library: Library::History, size: FULL, scene: history_kept_out, pointer: None, switch_view: false },
+        Shot { name: "keep-out-toast", library: Library::History, size: FULL, scene: keep_out_toast, pointer: None, switch_view: false },
     ];
 
     fn session_for(shot: &str) -> Arc<GitHubSession> {
@@ -411,6 +414,32 @@ mod scenes {
     fn library_sign_in_rejected(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         github::point_github_at(&data_dir(view).join("history"), github::refusing_github());
         library_on_remote(view, "https://github.com/you/notes.git", window, cx);
+    }
+
+    fn open_garden_plan(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) -> String {
+        let id = {
+            let library = view.library();
+            let home = library.store.home_vault().map(|v| PathBuf::from(&v.path)).expect("a home folder");
+            library.store.find_by_path(&home.join("Garden plan.md").to_string_lossy()).map(|n| n.id.clone()).expect("the garden plan")
+        };
+        view.open_note(&id, false, window, cx);
+        id
+    }
+
+    fn history_diff(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_garden_plan(view, window, cx);
+        view.open_note_history(window, cx);
+    }
+
+    fn history_kept_out(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        let id = open_garden_plan(view, window, cx);
+        view.set_keep_out(&id, true, false, cx);
+        view.open_note_history(window, cx);
+    }
+
+    fn keep_out_toast(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_garden_plan(view, window, cx);
+        view.run_command("historyKeepBtn", window, cx);
     }
 
     const HISTORY_NOTES: [(&str, &str); 3] =

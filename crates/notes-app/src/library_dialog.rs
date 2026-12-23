@@ -8,7 +8,7 @@ use gpui_kit::base::{Dialog, DialogPopup};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight, Global, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Render, Role, SharedString,
-    Stateful, TestSupportExt as _, Window, div, px, relative, svg,
+    Stateful, Task, TestSupportExt as _, Window, div, px, relative, svg,
 };
 use notes_core::dates::{DateStyle, Dates};
 use notes_core::git::Git;
@@ -837,6 +837,34 @@ impl LibraryDialog {
             });
         })
         .detach();
+    }
+
+    pub fn record_now(&mut self, cx: &mut Context<Self>) -> Option<Task<bool>> {
+        if self.saving || self.syncing || !self.writable() || !self.working() {
+            return None;
+        }
+        let flushed = {
+            let mut library = self.library.borrow_mut();
+            let flushed = library.store.flush().is_ok();
+            self.history.feed(&library.store);
+            flushed
+        };
+        if !flushed {
+            return None;
+        }
+        self.saving = true;
+        self.refresh_status(cx);
+        let history = self.history.clone();
+        let now = self.now();
+        let task = cx.background_executor().spawn(async move { history.lock().record(now) });
+        Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.saving = false;
+                this.refresh_status(cx);
+            });
+            result.ok()
+        }))
     }
 
     fn saved(&mut self, result: &CommitResult, notice: Option<(String, Option<Then>)>, cx: &mut Context<Self>) {

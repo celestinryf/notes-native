@@ -1078,6 +1078,13 @@ impl History {
         self.commit_with(now, message, true)
     }
 
+    pub fn record(&mut self, now: i64) -> CommitResult {
+        if !self.changes.lock().enabled {
+            return CommitResult::Disabled;
+        }
+        self.commit_now(now, None)
+    }
+
     pub fn commit_with(&mut self, now: i64, message: Option<&str>, pull: bool) -> CommitResult {
         if !self.changes.lock().enabled {
             return CommitResult::Disabled;
