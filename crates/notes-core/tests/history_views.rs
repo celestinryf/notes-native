@@ -157,10 +157,11 @@ fn bring_back_writes_the_note_under_its_name_or_the_next_free_one_and_rescans() 
     let back = bring_back(&l.history, &mut l.store, &hash, "Ideas/Compost.md").expect("brought back").expect("a note id");
     assert_eq!(fs::read_to_string(l.at("Ideas/Compost.md")).expect("the file"), "brown and green\n");
     assert_eq!(l.id_of("Ideas/Compost.md"), back);
+    l.put("Ideas/Compost.md", "edited since\n");
     let again = bring_back(&l.history, &mut l.store, &hash, "Ideas/Compost.md").expect("brought back again");
     assert_eq!(fs::read_to_string(l.at("Ideas/Compost (2).md")).expect("the next free name"), "brown and green\n");
     assert_eq!(again, Some(l.id_of("Ideas/Compost (2).md")));
-    assert_eq!(fs::read_to_string(l.at("Ideas/Compost.md")).expect("the first copy"), "brown and green\n", "an existing file is never written over");
+    assert_eq!(fs::read_to_string(l.at("Ideas/Compost.md")).expect("the first copy"), "edited since\n", "an existing file is never written over");
 }
 
 #[test]
@@ -250,18 +251,18 @@ fn note_versions_follow_renames_until_the_body_goes_empty_and_drop_repeats() {
     assert!(!found.kept_out);
     assert_eq!(note_versions(&l.history, &l.store, &id, Some(1)).expect("versions").versions.len(), 1);
 
-    l.put("Blank.md", "kept\n");
+    l.put("Old.md", "kept\n");
     l.commit();
-    fs::rename(l.at("Blank.md"), l.at("Blank later.md")).expect("rename");
-    l.put("Blank later.md", "");
+    l.put("Old.md", "");
     l.commit();
-    l.put("Blank later.md", "new start\n");
+    fs::rename(l.at("Old.md"), l.at("New.md")).expect("rename");
     l.commit();
-    let blank = l.id_of("Blank later.md");
-    let found = note_versions(&l.history, &l.store, &blank, None).expect("versions");
+    l.put("New.md", "new start\n");
+    l.commit();
+    let fresh = l.id_of("New.md");
+    let found = note_versions(&l.history, &l.store, &fresh, None).expect("versions");
     let bodies: Vec<&str> = found.versions.iter().map(|v| v.body.as_str()).collect();
-    assert!(bodies.starts_with(&["new start\n"]), "{bodies:?}");
-    assert!(!bodies.contains(&"kept\n"), "the history stops at the rename into an empty body: {bodies:?}");
+    assert_eq!(bodies, ["new start\n", ""], "the history stops at the rename into an empty body");
 }
 
 #[test]
@@ -280,4 +281,27 @@ fn note_versions_refuse_a_locked_note_and_history_that_is_off() {
     fs::write(sealed_dir.path().join("notes.json"), library.to_string()).expect("write");
     let locked = Store::new(sealed_dir.path()).with_clock(Arc::new(|| T0)).load();
     assert_eq!(note_versions(&l.history, &locked, "sealed", None), Err(LOCKED.to_owned()));
+}
+
+#[test]
+fn note_versions_read_library_snapshots_and_skip_one_that_shows_the_note_locked() {
+    let mut l = lib();
+    let note = l.store.create(notes_core::store::NoteInput { title: Some("Loose".to_owned()), body: Some("now".to_owned()), ..Default::default() }).expect("a note");
+    let library = temp("notes-views-library-");
+    let mut snapshots = History::new(library.path(), HistoryOptions { timing: uniform_timing(10), git: Git::find(), ..HistoryOptions::default() });
+    snapshots.configure(true, "");
+    let snapshot = |body: &str, lock: serde_json::Value| json!({ "notes": [{ "id": note.id, "title": "Loose then", "body": body, "lock": lock }] }).to_string();
+    fs::write(library.path().join("notes.json"), snapshot("from a snapshot", serde_json::Value::Null)).expect("write");
+    assert_eq!(snapshots.commit(T0 + 60_000, None), CommitResult::Committed);
+    fs::write(library.path().join("notes.json"), snapshot("sealed then", json!({ "salt": "s", "iv": "i", "tag": "t", "ct": "c" }))).expect("write");
+    assert_eq!(snapshots.commit(T0 + 120_000, None), CommitResult::Committed);
+    let found = note_versions(&snapshots, &l.store, &note.id, None).expect("versions");
+    let seen: Vec<(&str, &str)> = found.versions.iter().map(|v| (v.title.as_str(), v.body.as_str())).collect();
+    assert_eq!(seen, [("Loose then", "from a snapshot")]);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_on_a_network_share_is_not_inside_the_notes_folder() {
+    assert!(!is_inside(Path::new("\\\\?\\UNC\\server\\share\\a.md"), Path::new("\\\\?\\UNC\\server\\share")), "a folder on a network share is refused");
 }

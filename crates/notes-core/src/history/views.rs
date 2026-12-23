@@ -240,7 +240,7 @@ pub fn note_versions(history: &History, store: &Store, id: &str, limit: Option<u
 
 pub fn is_inside(file: &Path, dir: &Path) -> bool {
     let text = file.to_string_lossy();
-    if text.starts_with("//") || (text.starts_with("\\\\") && !text.starts_with("\\\\?\\")) {
+    if text.starts_with("//") || (text.starts_with("\\\\") && !text.starts_with("\\\\?\\")) || text.starts_with("\\\\?\\UNC\\") {
         return false;
     }
     let Ok(rel) = file.strip_prefix(dir) else { return false };
@@ -289,6 +289,6 @@ pub fn bring_back(history: &History, store: &mut Store, hash: &str, rel: &str) -
         return refused();
     }
     let written = write_new(store, &dir, stem_of(name), &ext_of(name), &data)?;
-    let _ = store.scan_vault(&home.id, &ScanOpts::default());
+    store.scan_vault(&home.id, &ScanOpts::default()).map_err(|err| err.to_string())?;
     Ok(store.find_by_path(&written.to_string_lossy()).map(|n| n.id.clone()))
 }
