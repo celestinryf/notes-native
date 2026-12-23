@@ -100,6 +100,7 @@ mod scenes {
         Shot { name: "embed-pictures", library: Library::Vault, size: FULL, scene: embed_pictures, pointer: None, switch_view: false },
         Shot { name: "embed-pictures-end", library: Library::Vault, size: FULL, scene: embed_pictures_end, pointer: None, switch_view: false },
         Shot { name: "wikilink-selected", library: Library::Vault, size: FULL, scene: wikilink_selected, pointer: None, switch_view: false },
+        Shot { name: "related-vault", library: Library::Vault, size: FULL, scene: related_vault, pointer: None, switch_view: false },
         Shot { name: "slash", library: Library::Writable, size: FULL, scene: slash_menu, pointer: None, switch_view: false },
         Shot { name: "slash-query", library: Library::Writable, size: FULL, scene: slash_query, pointer: None, switch_view: false },
         Shot { name: "wikilink", library: Library::Writable, size: FULL, scene: wikilink_picker, pointer: None, switch_view: false },
@@ -280,6 +281,11 @@ mod scenes {
 
     fn embed_pictures_end(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         caret_in(view, "n-trail-photos", str::len, window, cx);
+    }
+
+    fn related_vault(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.sidebar().update(cx, |sidebar, cx| sidebar.choose_folder("f-garden", cx));
+        view.open_note("n-garden-home", false, window, cx);
     }
 
     fn wikilink_selected(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {

@@ -19,6 +19,7 @@ pub mod palette;
 pub mod panes;
 pub mod pictures;
 pub mod read_only;
+pub mod related;
 pub mod rendered;
 pub mod sidebar;
 pub mod spelling;
