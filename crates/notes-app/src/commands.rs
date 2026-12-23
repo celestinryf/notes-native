@@ -18,6 +18,7 @@ pub enum Act {
     SaveVersion,
     NoteHistory,
     KeepOut,
+    Settings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,7 +90,7 @@ fn menu_label(id: &str) -> String {
     menu_command(id).map(|c| c.label.to_owned()).unwrap_or_default()
 }
 
-pub const REGISTRY: [Entry; 18] = [
+pub const REGISTRY: [Entry; 19] = [
     Entry::One(Spec {
         id: "filter-list",
         group: "Go to",
@@ -215,6 +216,16 @@ pub const REGISTRY: [Entry; 18] = [
     Entry::One(Spec { id: "go-trash", group: "Go to", icon: "icons/trash-2.svg", keys: "", keywords: "", title: |_| "Trash".to_owned(), ok: always, act: || Act::Go(View::Trash) }),
     Entry::Folders,
     Entry::Tags,
+    Entry::One(Spec {
+        id: "settings",
+        group: "App",
+        icon: "icons/settings.svg",
+        keys: "Ctrl+,",
+        keywords: "preferences options hotkey font search",
+        title: |_| menu_label("settings"),
+        ok: always,
+        act: || Act::Settings,
+    }),
     Entry::One(Spec {
         id: "palette",
         group: "App",

@@ -40,7 +40,8 @@ use crate::panes::{
     TOGGLE_SIDEBAR_LABEL, near_edge,
 };
 use crate::rendered::LinkTarget;
-use crate::sidebar::{self, OpenPalette, Sidebar, View};
+use crate::settings_dialog::{SettingsDialog, SettingsEvent};
+use crate::sidebar::{self, OpenPalette, OpenSettings, Sidebar, View};
 use crate::system_settings::System;
 use crate::tabs::{Show, Tabs};
 use crate::theme::{self, BAND_H, CONTROL_H, Color, FONT_SANS, R_MD, R_SM, S1, S2, S3, S6, T_MD, T_SM, T_XS, TAB_MIN, Theme};
@@ -170,6 +171,7 @@ pub struct NotesWindow {
     toast: Entity<Toast>,
     library_dialog: Entity<LibraryDialog>,
     note_history: Entity<NoteHistory>,
+    settings_dialog: Entity<SettingsDialog>,
     dates: Dates,
     tabs: Tabs,
     tab_scroll: ScrollHandle,
@@ -199,6 +201,8 @@ pub struct NotesWindow {
     _history: Subscription,
     _activation: Subscription,
     _note_history: Subscription,
+    _settings: Subscription,
+    _settings_click: Subscription,
 }
 
 impl NotesWindow {
@@ -276,6 +280,9 @@ impl NotesWindow {
             }
             this.sync_in_background(SYNC_ON_SHOW_MS, cx);
         });
+        let settings_dialog = cx.new(|cx| SettingsDialog::new(library.clone(), theme, window, cx));
+        let settings_events = cx.subscribe_in(&settings_dialog, window, |this: &mut Self, _, event: &SettingsEvent, window, cx| this.settings_event(event, window, cx));
+        let settings_click = cx.subscribe_in(&sidebar, window, |this: &mut Self, _, _: &OpenSettings, window, cx| this.open_settings(window, cx));
         let history_click = cx.subscribe_in(&sidebar, window, |this: &mut Self, _, _: &sidebar::OpenLibrary, window, cx| this.open_library(window, cx));
         let requests = cx.subscribe_in(&note_view, window, |this: &mut Self, _, request: &LiveRequest, window, cx| match request {
             LiveRequest::Follow(target) => this.follow_link(target.clone(), window, cx),
@@ -329,6 +336,7 @@ impl NotesWindow {
             palette,
             toast,
             library_dialog,
+            settings_dialog,
             note_history,
             dates: Dates::system(),
             tabs,
@@ -359,6 +367,8 @@ impl NotesWindow {
             _history: history_click,
             _activation: activation,
             _note_history: history_events,
+            _settings: settings_events,
+            _settings_click: settings_click,
         };
         this.tabs_changed(window, cx);
         this.library_dialog.update(cx, |dialog, cx| {
@@ -401,16 +411,57 @@ impl NotesWindow {
 
     pub fn follow_appearance(&mut self, appearance: WindowAppearance, cx: &mut Context<Self>) {
         self.appearance = appearance;
+        self.settings_dialog.update(cx, |dialog, cx| dialog.set_appearance(appearance, cx));
         self.refresh_theme(cx);
     }
 
+    pub fn settings_dialog(&self) -> &Entity<SettingsDialog> {
+        &self.settings_dialog
+    }
+
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_dialog.update(cx, |dialog, cx| dialog.open(window, cx));
+        cx.notify();
+    }
+
+    fn settings_event(&mut self, event: &SettingsEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            SettingsEvent::Preview(settings) => {
+                if !self.settings_dialog.read(cx).is_open() {
+                    return;
+                }
+                self.library.borrow_mut().preview = Some((**settings).clone());
+            }
+            SettingsEvent::Saved { .. } | SettingsEvent::Closed => self.library.borrow_mut().preview = None,
+        }
+        self.refresh_theme(cx);
+        self.note_view.update(cx, |_, cx| cx.notify());
+        if let SettingsEvent::Saved { toast, sidebar } = event {
+            if let Some(collapsed) = sidebar {
+                self.panes.set_sidebar_collapsed(*collapsed);
+            }
+            self.apply_system(window, cx);
+            if let Some(toast) = toast {
+                self.show_toast(toast.clone(), None, cx);
+            }
+        }
+        if !self.settings_dialog.read(cx).is_open() && !matches!(event, SettingsEvent::Preview(_)) {
+            if self.tabs.current().is_some() {
+                self.note_view.update(cx, |view, cx| view.focus_body(window, cx));
+            } else {
+                self.focus.focus(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
     pub fn refresh_theme(&mut self, cx: &mut Context<Self>) {
-        let forced = theme::forced_appearance(&self.library.borrow().store.settings().theme);
+        let forced = theme::forced_appearance(&self.library.borrow().settings().theme);
         if forced != self.forced {
             self.forced = forced;
             cx.set_window_appearance(forced);
         }
-        let theme = theme::for_settings(self.library.borrow().store.settings(), self.appearance);
+        let theme = theme::for_settings(self.library.borrow().settings(), self.appearance);
         if self.theme != theme {
             self.theme = theme;
             self.sidebar.update(cx, |sidebar, cx| sidebar.set_theme(theme, cx));
@@ -420,6 +471,7 @@ impl NotesWindow {
             self.toast.update(cx, |toast, cx| toast.set_theme(theme, cx));
             self.library_dialog.update(cx, |dialog, cx| dialog.set_theme(theme, cx));
             self.note_history.update(cx, |dialog, cx| dialog.set_theme(theme, cx));
+            self.settings_dialog.update(cx, |dialog, cx| dialog.set_theme(theme, cx));
             cx.notify();
         }
     }
@@ -511,7 +563,7 @@ impl NotesWindow {
             }
             return;
         }
-        if self.note_history.read(cx).is_open() || self.library_dialog.read(cx).is_open() {
+        if self.note_history.read(cx).is_open() || self.library_dialog.read(cx).is_open() || self.settings_dialog.read(cx).is_open() {
             return;
         }
         if key == "tab" && chord.secondary && !chord.alt {
@@ -581,6 +633,7 @@ impl NotesWindow {
             Act::Palette => self.open_palette(window, cx),
             Act::SwitchView => self.switch_view(window, cx),
             Act::Library => self.open_library(window, cx),
+            Act::Settings => self.open_settings(window, cx),
             Act::Sync => self.sync_now(cx),
             Act::NoteHistory => self.open_note_history(window, cx),
             Act::KeepOut => {
@@ -1041,7 +1094,8 @@ impl NotesWindow {
     }
 
     fn pane_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key == "escape" && self.panes.peek().is_some() && !self.palette.read(cx).is_open() {
+        let dialog_open = self.note_history.read(cx).is_open() || self.library_dialog.read(cx).is_open() || self.settings_dialog.read(cx).is_open();
+        if event.keystroke.key == "escape" && self.panes.peek().is_some() && !self.palette.read(cx).is_open() && !dialog_open {
             self.unpeek_sidebar(cx);
             cx.stop_propagation();
         }
@@ -1602,6 +1656,10 @@ impl Render for NotesWindow {
             .capture_key_down(cx.listener(Self::tab_key))
             .capture_key_down(cx.listener(Self::pane_key))
             .on_action(cx.listener(|this, action: &RunCommand, window, cx| {
+                if this.settings_dialog.read(cx).is_open() {
+                    this.settings_dialog.update(cx, |dialog, cx| dialog.menu_command(&action.id, window, cx));
+                    return;
+                }
                 this.run_command(&action.id, window, cx);
             }))
             .relative()
@@ -1664,6 +1722,7 @@ impl Render for NotesWindow {
             .child(self.palette.clone())
             .child(self.library_dialog.clone())
             .child(self.note_history.clone())
+            .child(self.settings_dialog.clone())
     }
 }
 

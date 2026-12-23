@@ -103,3 +103,60 @@ pub fn display_accelerator(accelerator: &str, mac: bool) -> String {
     let s = crate::js::js_regex!("Control", "i").replace_all(&s, "Ctrl");
     s.replace('+', " + ")
 }
+
+pub fn hotkey_text(accelerator: &str, mac: bool) -> String {
+    display_accelerator(accelerator, mac).replace(' ', "")
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KeyEvent<'a> {
+    pub key: &'a str,
+    pub code: &'a str,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub meta: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pressed {
+    Partial(String),
+    Value(String),
+}
+
+const MODIFIER_KEYS: [&str; 6] = ["Control", "Alt", "Shift", "Meta", "AltGraph", "OS"];
+const NUMPAD_CODES: [(&str, &str); 5] =
+    [("NumpadAdd", "numadd"), ("NumpadSubtract", "numsub"), ("NumpadMultiply", "nummult"), ("NumpadDivide", "numdiv"), ("NumpadDecimal", "numdec")];
+const RENAMED_KEYS: [(&str, &str); 7] =
+    [("+", "Plus"), (" ", "Space"), ("Escape", "Esc"), ("ArrowUp", "Up"), ("ArrowDown", "Down"), ("ArrowLeft", "Left"), ("ArrowRight", "Right")];
+
+fn numpad_digit(code: &str) -> Option<char> {
+    let digit = code.strip_prefix("Numpad")?;
+    let mut chars = digit.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if c.is_ascii_digit() => Some(c),
+        _ => None,
+    }
+}
+
+pub fn accelerator_from_event(event: &KeyEvent<'_>) -> Pressed {
+    let mods: Vec<&str> =
+        [(event.ctrl, "Control"), (event.alt, "Alt"), (event.shift, "Shift"), (event.meta, "Super")].into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect();
+    if MODIFIER_KEYS.contains(&event.key) {
+        return Pressed::Partial(format!("{}+", mods.join("+")));
+    }
+    let key = if let Some((_, name)) = NUMPAD_CODES.iter().find(|(code, _)| *code == event.code) {
+        (*name).to_owned()
+    } else if let Some(digit) = numpad_digit(event.code) {
+        format!("num{digit}")
+    } else if let Some((_, name)) = RENAMED_KEYS.iter().find(|(key, _)| *key == event.key) {
+        (*name).to_owned()
+    } else if event.key.encode_utf16().count() == 1 {
+        event.key.to_uppercase()
+    } else {
+        event.key.to_owned()
+    };
+    let mut parts: Vec<String> = mods.into_iter().map(str::to_owned).collect();
+    parts.push(key);
+    Pressed::Value(parts.join("+"))
+}

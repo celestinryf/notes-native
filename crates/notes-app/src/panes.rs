@@ -145,6 +145,13 @@ impl Panes {
         self.peek = None;
     }
 
+    pub fn set_sidebar_collapsed(&mut self, collapsed: bool) {
+        if self.sidebar_collapsed != collapsed {
+            self.sidebar_collapsed = collapsed;
+            self.peek = None;
+        }
+    }
+
     pub fn toggle_list(&mut self) {
         self.list_collapsed = !self.list_collapsed;
     }

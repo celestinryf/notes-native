@@ -338,6 +338,7 @@ fn the_registry_holds_each_command_once_in_notes_app_order() {
             "folder-f-book",
             "tag-work",
             "tag-planning",
+            "settings",
             "palette"
         ]
     );
@@ -402,7 +403,7 @@ fn every_registry_command_appears_once_in_the_palette(cx: &mut TestAppContext) {
 fn the_menu_and_the_palette_read_the_same_registry() {
     let registry: Vec<&str> = specs().map(|s| s.id).collect();
     assert_eq!(live_commands(), menu_ids());
-    assert_eq!(live_commands(), ["sourceBtn", "sidebar", "list", "new-tab", "close-tab", "palette"], "in registry order; the menu sorts them by its table");
+    assert_eq!(live_commands(), ["sourceBtn", "sidebar", "list", "new-tab", "close-tab", "settings", "palette"], "in registry order; the menu sorts them by its table");
     for id in live_commands() {
         assert!(registry.contains(&id), "{id}");
         let spec = specs().find(|s| s.id == id).expect("in the registry");
