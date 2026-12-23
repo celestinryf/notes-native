@@ -408,6 +408,7 @@ fn a_sign_in_keeps_the_token_reports_the_login_and_gives_git_the_auth_env_for_gi
     let started = m.s.start_sign_in().expect("a code");
     assert_eq!(started.user_code, "ABCD-1234");
     assert_eq!(started.verification_uri, "https://web.test/login/device");
+    assert_eq!(started.expires_at - m.s.now(), 900_000, "the session reads the same clock the code's expiry was set by");
     assert_eq!(m.s.wait_sign_in(), Ok("me".to_owned()));
     assert_eq!(m.s.status(), status(true, Some("me"), None));
     assert_eq!(m.stored(), Some(sign_in("tok", "me")));

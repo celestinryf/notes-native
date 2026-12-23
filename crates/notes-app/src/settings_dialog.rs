@@ -11,6 +11,7 @@ use gpui_kit::{
     deferred, div, px, relative, svg,
 };
 use notes_core::accelerator::{KeyEvent, Pressed, accelerator_from_event, display_accelerator, hotkey_text, parse_accelerator};
+use notes_core::github::{GithubStatus, account_sentence, github_button_label};
 use notes_core::model::{ColorSeed, Settings, sanitize_settings};
 use notes_core::search::tokenize;
 use notes_core::themes::{self, BUILT_IN, CUSTOM, SCHEMES};
@@ -98,6 +99,8 @@ pub enum Control {
     CustomColors,
     ColumnWidth,
     ColumnPosition,
+    GitEnabled,
+    GithubAccount,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,7 +123,7 @@ pub const THEMES: [(&str, &str); 3] = [("system", "Follow Windows"), ("light", "
 pub const ALIGNS: [(&str, &str); 3] = [("left", "Left"), ("center", "Center"), ("right", "Right")];
 pub const COLOR_FIELDS: [(&str, &str); 3] = [("background", "Background"), ("text", "Text"), ("accent", "Accent")];
 
-pub const SECTIONS: [Section; 3] = [
+pub const SECTIONS: [Section; 4] = [
     Section {
         id: "set-general",
         title: "General",
@@ -171,9 +174,18 @@ pub const SECTIONS: [Section; 3] = [
             Row { control: Control::ColumnPosition, label: "Column position", help: "Where the column sits when it is narrower than the pane.", words: "Left Center Right" },
         ],
     },
+    Section {
+        id: "set-history",
+        title: "History",
+        icon: "icons/history.svg",
+        rows: &[
+            Row { control: Control::GitEnabled, label: "Keep every change in a git history in the data folder", help: "", words: "versions backup" },
+            Row { control: Control::GithubAccount, label: "", help: "", words: "GitHub account sign in sync repository another computer" },
+        ],
+    },
 ];
 
-pub const SETTING_NAMES: [(&str, &str); 10] = [
+pub const SETTING_NAMES: [(&str, &str); 11] = [
     ("hotkey", "Global hotkey"),
     ("theme", "Theme"),
     ("colorScheme", "Colour scheme"),
@@ -184,6 +196,7 @@ pub const SETTING_NAMES: [(&str, &str); 10] = [
     ("editorWidth", "Column width"),
     ("editorAlign", "Column position"),
     ("fontSize", "Text size"),
+    ("gitEnabled", "Keep a git history"),
 ];
 
 pub fn setting_name(key: &str) -> &str {
@@ -409,6 +422,7 @@ pub fn menu_keys_pressed(keys: &str, mac: bool) -> Option<Pressed> {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SettingsEvent {
+    OpenGithub,
     Preview(Box<Settings>),
     Saved { toast: Option<String>, sidebar: Option<bool> },
     Closed,
@@ -445,6 +459,8 @@ pub struct SettingsDialog {
     _colors: Vec<Subscription>,
     _width: Subscription,
     hotkey_had_focus: bool,
+    github_status: Option<GithubStatus>,
+    covered: bool,
     held: gpui_kit::Modifiers,
     synced_mode: &'static str,
     scheme_focus: FocusHandle,
@@ -509,6 +525,8 @@ impl SettingsDialog {
             _colors: color_events,
             _width: width_events,
             hotkey_had_focus: false,
+            github_status: None,
+            covered: false,
             held: gpui_kit::Modifiers::default(),
             synced_mode: "",
             scheme_focus: cx.focus_handle(),
@@ -793,6 +811,7 @@ impl SettingsDialog {
             Control::HideSidebar => self.set_draft("sidebarCollapsed", json!(!s.sidebar_collapsed), cx),
             Control::OpenAtLogin => self.set_draft("openAtLogin", json!(!s.open_at_login), cx),
             Control::AlwaysOnTop => self.set_draft("alwaysOnTop", json!(!s.always_on_top), cx),
+            Control::GitEnabled => self.set_draft("gitEnabled", json!(!s.git_enabled), cx),
             Control::ColumnWidth => {
                 let width = self.width.read(cx).value().end().round() as i64;
                 let full = s.editor_width == 0;
@@ -1545,7 +1564,55 @@ impl SettingsDialog {
             Control::CustomColors => self.colors_row(row, window, cx),
             Control::ColumnWidth => self.width_row(row, cx),
             Control::ColumnPosition => self.align_row(row, cx),
+            Control::GitEnabled => self.check_row("git-enabled", row.label, settings.git_enabled, true, row.control, cx),
+            Control::GithubAccount => self.account_row(cx),
         }
+    }
+
+    fn account_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let status = self.github_status.as_ref();
+        let label = github_button_label(status, &self.draft.saved().git_remote);
+        let enabled = self.writable() && status.is_some();
+        div()
+            .flex()
+            .flex_col()
+            .gap(FIELD_GAP)
+            .child(div().debug_selector(|| "github-account".into()).child(self.help(&account_sentence(status))))
+            .child(div().flex().pt(S1).child(self.button("github-settings", label, ButtonKind::Plain, enabled, cx, |_, _, cx| cx.emit(SettingsEvent::OpenGithub))))
+            .into_any_element()
+    }
+
+    pub fn set_github_status(&mut self, status: GithubStatus, cx: &mut Context<Self>) {
+        self.github_status = Some(status);
+        cx.notify();
+    }
+
+    pub fn github_status(&self) -> Option<&GithubStatus> {
+        self.github_status.as_ref()
+    }
+
+    pub fn focus_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn set_covered(&mut self, covered: bool, cx: &mut Context<Self>) {
+        self.covered = covered;
+        cx.notify();
+    }
+
+    pub fn saved_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open {
+            return;
+        }
+        let saved = self.library.borrow().store.settings().clone();
+        let changes = self.draft.patch();
+        self.draft = Draft::new(saved);
+        for (key, value) in changes {
+            self.draft.set(&key, value);
+        }
+        self.sync_controls(window, cx);
+        cx.notify();
     }
 
     fn nav(&self, cx: &mut Context<Self>) -> Div {
@@ -1832,6 +1899,7 @@ impl Render for SettingsDialog {
         root.child(
             Dialog::new(cx)
                 .accessibility_label(TITLE)
+                .layer(0, !self.covered)
                 .close_on_escape(false)
                 .close_on_backdrop_press(false)
                 .backdrop(div().debug_selector(|| "settings-backdrop".into()).absolute().size_full().on_mouse_down(

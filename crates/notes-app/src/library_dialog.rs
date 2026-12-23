@@ -13,7 +13,8 @@ use gpui_kit::{
 use notes_core::dates::{DateStyle, Dates};
 use notes_core::git::Git;
 use notes_core::github::{
-    GitHub, GitHubOptions, GitHubSession, GithubStatus, account_sentence, dry_mode, git_error_text, is_auth_failure, is_github_https, is_linked_notice, system_token_store,
+    GitHub, GitHubOptions, GitHubSession, GithubStatus, account_sentence, dry_mode, git_error_text, github_button_label, is_auth_failure, is_github_https, is_linked_notice,
+    system_token_store,
 };
 use notes_core::history::views::{LibraryVersion, VersionChange, bring_back, library_versions};
 use notes_core::history::{CommitResult, History, HistoryOptions, HistoryState, Hooks, KeptOut, LinkedFile, Pulled, SyncResult};
@@ -61,6 +62,7 @@ pub const TRY_AGAIN: &str = "Try again";
 pub const SHOW_DETAILS: &str = "Show details";
 pub const DETAILS: &str = "Details";
 pub const SHOW: &str = "Show";
+pub const SIGN_IN: &str = "Sign in";
 pub const SIGN_IN_STOPPED: &str = "The GitHub sign-in on this PC stopped working. Sign in again to keep syncing.";
 pub const ONE_COPY: &str = "A note was changed on both computers. The other version is saved beside it as a conflict copy.";
 pub const DRY_GITHUB: &str = "NOTES_APP_DRY_GITHUB";
@@ -324,6 +326,7 @@ struct Settled {
 pub enum Then {
     Details,
     Show,
+    SignIn,
 }
 
 impl Then {
@@ -331,6 +334,7 @@ impl Then {
         match self {
             Self::Details => DETAILS,
             Self::Show => SHOW,
+            Self::SignIn => SIGN_IN,
         }
     }
 }
@@ -353,6 +357,7 @@ pub enum LibraryEvent {
     SignInRejected,
     SyncDue,
     SettingsChanged,
+    OpenGithub,
 }
 
 impl EventEmitter<LibraryEvent> for LibraryDialog {}
@@ -500,7 +505,7 @@ impl LibraryDialog {
         } else if s.available == Some(false) {
             GET_GIT
         } else if s.remote.is_empty() || self.needs_sign_in(s) {
-            return None;
+            github_button_label(self.account_status.as_ref(), &s.remote)
         } else {
             Self::sync_label(s)
         })
@@ -508,8 +513,65 @@ impl LibraryDialog {
 
     pub fn github_label(&self) -> Option<&'static str> {
         let s = self.status.as_ref()?;
-        self.account(s)?;
-        self.needs_sign_in(s).then(|| Self::sync_label(s))
+        let account = self.account(s)?;
+        Some(if self.needs_sign_in(s) { Self::sync_label(s) } else { github_button_label(Some(&account), &s.remote) })
+    }
+
+    pub fn account_status(&self) -> Option<&GithubStatus> {
+        self.account_status.as_ref()
+    }
+
+    fn problem_then(&self, raw: &str) -> Then {
+        if self.status.as_ref().is_some_and(|s| self.needs_sign_in(s)) && is_auth_failure(raw) { Then::SignIn } else { Then::Details }
+    }
+
+    pub fn go_to_github(&mut self, cx: &mut Context<Self>) {
+        self.close(cx);
+        cx.emit(LibraryEvent::OpenGithub);
+    }
+
+    pub fn repo_set(&mut self, cx: &mut Context<Self>) {
+        self.refresh_account(cx);
+        self.apply_git_settings(true, cx);
+    }
+
+    pub fn settings_saved(&mut self, cx: &mut Context<Self>) {
+        self.apply_git_settings(false, cx);
+    }
+
+    fn apply_git_settings(&mut self, then_sync: bool, cx: &mut Context<Self>) {
+        if !self.writable() {
+            return;
+        }
+        let settings = self.library.borrow().store.settings().clone();
+        self.history.feed(&self.library.borrow().store);
+        let history = self.history.clone();
+        let now = self.now();
+        let task = cx.background_executor().spawn(async move {
+            let mut history = history.lock();
+            let before = history.status();
+            let remote = settings.git_remote.trim();
+            if before.enabled == settings.git_enabled && before.remote == remote {
+                return;
+            }
+            history.configure(settings.git_enabled, &settings.git_remote);
+            if settings.git_enabled && !then_sync {
+                history.commit(now, None);
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.refresh_status(cx);
+                if this.open {
+                    this.load_versions(cx);
+                }
+                if then_sync {
+                    this.sync_now(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn remote_set(&self) -> bool {
@@ -664,12 +726,16 @@ impl LibraryDialog {
             cx.open_url(GIT_DOWNLOAD);
         } else if !status.remote.is_empty() && !self.needs_sign_in(&status) {
             self.sync_now(cx);
+        } else {
+            self.go_to_github(cx);
         }
     }
 
     pub fn github_action(&mut self, cx: &mut Context<Self>) {
         if self.status.as_ref().is_some_and(|s| self.needs_sign_in(s)) {
             self.sync_now(cx);
+        } else {
+            self.go_to_github(cx);
         }
     }
 
@@ -757,7 +823,7 @@ impl LibraryDialog {
             return;
         }
         match (problem, notice) {
-            (Some(problem), _) => cx.emit(LibraryEvent::Notice(problem.text.to_owned(), Then::Details)),
+            (Some(problem), _) => cx.emit(LibraryEvent::Notice(problem.text.to_owned(), self.problem_then(&problem.details))),
             (None, Some((text, then))) => self.say(text, then, cx),
             (None, None) => cx.emit(LibraryEvent::Toast(format!("Synced with {}", remote_name(&s.remote)))),
         }
@@ -884,7 +950,7 @@ impl LibraryDialog {
         });
         match (result, problem, notice) {
             (CommitResult::Disabled, _, _) => cx.emit(LibraryEvent::Toast(HISTORY_IS_OFF.to_owned())),
-            (_, Some(problem), _) => cx.emit(LibraryEvent::Notice(problem.text.to_owned(), Then::Details)),
+            (_, Some(problem), _) => cx.emit(LibraryEvent::Notice(problem.text.to_owned(), self.problem_then(&problem.details))),
             (_, None, Some((text, then))) => self.say(text, then, cx),
             (CommitResult::NothingToCommit, None, None) => cx.emit(LibraryEvent::Toast(NOTHING_NEW.to_owned())),
             (_, None, None) => cx.emit(LibraryEvent::Toast(SAVED.to_owned())),

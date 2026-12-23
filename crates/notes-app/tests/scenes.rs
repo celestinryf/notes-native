@@ -138,12 +138,17 @@ mod scenes {
         Shot { name: "settings-appearance", library: Library::Writable, size: FULL, scene: settings_appearance, pointer: None, switch_view: false },
         Shot { name: "settings-unsaved", library: Library::Writable, size: FULL, scene: settings_unsaved, pointer: None, switch_view: false },
         Shot { name: "settings-save-prompt", library: Library::Writable, size: FULL, scene: settings_save_prompt, pointer: None, switch_view: false },
+        Shot { name: "settings-history", library: Library::Writable, size: FULL, scene: settings_history, pointer: None, switch_view: false },
+        Shot { name: "github-code", library: Library::Writable, size: FULL, scene: github_code, pointer: None, switch_view: false },
+        Shot { name: "github-repo", library: Library::Writable, size: FULL, scene: github_repo, pointer: None, switch_view: false },
     ];
 
     fn session_for(shot: &str) -> Arc<GitHubSession> {
         let dry = match shot {
             "library-signed-in" => DryMode::SignedIn,
             "library-sign-in-rejected" => DryMode::Rejected,
+            "github-code" => DryMode::Code,
+            "github-repo" | "settings-history" => DryMode::SignedIn,
             _ => return github::signed_out(),
         };
         github::session(None, Arc::new(github::RefusingApi::default()), dry)
@@ -610,6 +615,22 @@ mod scenes {
     fn settings_unsaved(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         settings_appearance(view, window, cx);
         view.settings_dialog().update(cx, |dialog, cx| dialog.choose_scheme("forest", window, cx));
+    }
+
+    fn settings_history(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        settings(view, window, cx);
+        view.settings_dialog().update(cx, |dialog, cx| dialog.jump_to(3, window, cx));
+    }
+
+    fn github_code(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-plan", false, window, cx);
+        view.open_github(window, cx);
+        view.github_dialog().update(cx, |dialog, cx| dialog.sign_in(window, cx));
+    }
+
+    fn github_repo(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-plan", false, window, cx);
+        view.open_github(window, cx);
     }
 
     fn settings_save_prompt(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {

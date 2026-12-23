@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use notes_app::library::{OpenLibrary, open};
 use notes_app::library_dialog::{
     GithubSource, HistoryLook, LibraryDialog, NO_GIT_SENTENCE, NOTHING_NEW, OFF_SENTENCE, ONE_COPY, READ_ONLY_NOTE, REFRESH_EVERY, SAVED, SIGN_IN_STOPPED, SYNC_NOW, TRY_AGAIN,
@@ -538,7 +538,7 @@ fn a_refused_sign_in_reads_sign_in_to_sync_and_checks_the_sign_in_once(cx: &mut 
     let (cx, window) = window_with(cx, f.writable(), Arc::clone(&session));
     github::point_github_at(&f.data.join("history"), github::refusing_github());
     let d = open_dialog(cx, &window);
-    assert_eq!(labels(cx, &d), (Some(SYNC_NOW), None));
+    assert_eq!(labels(cx, &d), (Some(SYNC_NOW), Some("Change repository…")), "a signed-in account can pick another repository, as in notes-app");
     assert!(cx.debug_bounds("library-account").is_some(), "the account sentence shows");
     d.update(cx, |d, cx| d.sync_now(cx));
     cx.run_until_parked();
@@ -546,13 +546,17 @@ fn a_refused_sign_in_reads_sign_in_to_sync_and_checks_the_sign_in_once(cx: &mut 
     assert_eq!(session.status().rejected_login.as_deref(), Some("you"));
     assert_eq!(look(cx, &window), Some(shown("cloud-alert", "Sign in to sync", true)));
     assert_eq!(toast(cx, &window).as_deref(), Some("GitHub did not accept the sign-in, so Notes could not sync."));
-    assert_eq!(toast_action(cx, &window).as_deref(), Some("Details"));
-    assert_eq!(labels(cx, &d), (None, Some(TRY_AGAIN)), "signing in again waits for the GitHub dialog, so only Try again shows");
+    assert_eq!(toast_action(cx, &window).as_deref(), Some("Sign in"), "a refused sign-in offers to sign in again");
+    assert_eq!(labels(cx, &d), (Some("Sign in with GitHub…"), Some(TRY_AGAIN)), "the primary button signs in again and the other tries the sync once more");
     assert!(cx.debug_bounds("library-account").is_some());
     d.update(cx, |d, cx| d.github_action(cx));
     cx.run_until_parked();
     assert_eq!(api.asked.load(Ordering::SeqCst), 1, "with no sign-in kept, a second refusal asks nothing");
     assert_eq!(look(cx, &window).map(|l| l.label), Some("Sign in to sync".to_owned()));
+    d.update(cx, |d, cx| d.primary(cx));
+    cx.run_until_parked();
+    assert!(!d.read_with(cx, |d, _| d.is_open()), "the History dialog makes way");
+    assert!(window.read_with(cx, |w, cx| w.github_dialog().read(cx).is_open()), "for the Sync with GitHub dialog");
 }
 
 #[gpui_kit::test]
@@ -572,7 +576,11 @@ fn a_sign_in_refused_in_the_background_waits_for_the_window_to_show_its_toast(cx
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
     assert_eq!(toast(cx, &window).as_deref(), Some(SIGN_IN_STOPPED));
-    assert_eq!(toast_action(cx, &window).as_deref(), Some("Details"));
+    assert_eq!(toast_action(cx, &window).as_deref(), Some("Sign in"));
+    let sign_in = cx.debug_bounds("toast-action").expect("the Sign in button").center();
+    cx.simulate_click(sign_in, Modifiers::none());
+    cx.run_until_parked();
+    assert!(window.read_with(cx, |w, cx| w.github_dialog().read(cx).is_open()), "Sign in opens the Sync with GitHub dialog");
 }
 
 #[gpui_kit::test]

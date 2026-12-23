@@ -11,6 +11,7 @@ use gpui_kit::{
     TitlebarOptions, Toggled, Window, WindowAppearance, WindowBounds, WindowControlArea, WindowOptions, canvas, div, linear_color_stop, linear_gradient, point, px, size, svg,
 };
 use notes_core::dates::Dates;
+use notes_core::github::GithubStatus;
 use notes_core::links::{is_openable_link, new_note_name, wiki_link_label, wiki_link_name};
 use notes_core::model::Note;
 use notes_core::panes::Pane;
@@ -27,6 +28,7 @@ use crate::band::{
 };
 use crate::commands::{self, Act, Chord, Facts, FolderFact};
 use crate::editor::{NoteSaved, NoteView, Reloaded, SHOW_RENDERED, SHOW_SOURCE, bind_source_keys};
+use crate::github_dialog::{APPLICATIONS, GithubDialog, GithubEvent, OPEN, SIGNED_OUT};
 use crate::library::{OpenLibrary, SharedLibrary};
 use crate::library_dialog::{
     LibraryDialog, LibraryEvent, SIGN_IN_STOPPED, SYNC_EVERY_MS, SYNC_ON_SHOW_MS, SharedHistory, Then, github_session, kept_typing_notice, removed_while_typing_notice,
@@ -172,6 +174,7 @@ pub struct NotesWindow {
     library_dialog: Entity<LibraryDialog>,
     note_history: Entity<NoteHistory>,
     settings_dialog: Entity<SettingsDialog>,
+    github_dialog: Entity<GithubDialog>,
     dates: Dates,
     tabs: Tabs,
     tab_scroll: ScrollHandle,
@@ -203,6 +206,7 @@ pub struct NotesWindow {
     _note_history: Subscription,
     _settings: Subscription,
     _settings_click: Subscription,
+    _github: Subscription,
 }
 
 impl NotesWindow {
@@ -252,6 +256,7 @@ impl NotesWindow {
                 }
             }
             LibraryEvent::SignInRejected => {
+                this.refresh_github_status(cx);
                 if window.is_window_active() {
                     this.notice_sign_in_stopped(cx);
                 } else {
@@ -263,6 +268,7 @@ impl NotesWindow {
                 this.refresh_theme(cx);
                 this.apply_system(window, cx);
             }
+            LibraryEvent::OpenGithub => this.open_github(window, cx),
         });
         let note_history = cx.new(|cx| NoteHistory::new(library.clone(), theme, cx));
         let history_events = cx.subscribe_in(&note_history, window, |this: &mut Self, _, event: &NoteHistoryEvent, window, cx| match event {
@@ -283,6 +289,9 @@ impl NotesWindow {
         let settings_dialog = cx.new(|cx| SettingsDialog::new(library.clone(), theme, window, cx));
         let settings_events = cx.subscribe_in(&settings_dialog, window, |this: &mut Self, _, event: &SettingsEvent, window, cx| this.settings_event(event, window, cx));
         let settings_click = cx.subscribe_in(&sidebar, window, |this: &mut Self, _, _: &OpenSettings, window, cx| this.open_settings(window, cx));
+        let session = library_dialog.read(cx).history().github().clone();
+        let github_dialog = cx.new(|cx| GithubDialog::new(library.clone(), session, theme, window, cx));
+        let github_events = cx.subscribe_in(&github_dialog, window, |this: &mut Self, _, event: &GithubEvent, window, cx| this.github_event(event, window, cx));
         let history_click = cx.subscribe_in(&sidebar, window, |this: &mut Self, _, _: &sidebar::OpenLibrary, window, cx| this.open_library(window, cx));
         let requests = cx.subscribe_in(&note_view, window, |this: &mut Self, _, request: &LiveRequest, window, cx| match request {
             LiveRequest::Follow(target) => this.follow_link(target.clone(), window, cx),
@@ -337,6 +346,7 @@ impl NotesWindow {
             toast,
             library_dialog,
             settings_dialog,
+            github_dialog,
             note_history,
             dates: Dates::system(),
             tabs,
@@ -369,6 +379,7 @@ impl NotesWindow {
             _note_history: history_events,
             _settings: settings_events,
             _settings_click: settings_click,
+            _github: github_events,
         };
         this.tabs_changed(window, cx);
         this.library_dialog.update(cx, |dialog, cx| {
@@ -376,6 +387,7 @@ impl NotesWindow {
             dialog.keep_fresh(cx);
         });
         this.apply_system(window, cx);
+        this.refresh_github_status(cx);
         this
     }
 
@@ -420,12 +432,80 @@ impl NotesWindow {
     }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.github_dialog.read(cx).is_open() {
+            return;
+        }
         self.settings_dialog.update(cx, |dialog, cx| dialog.open(window, cx));
+        self.refresh_github_status(cx);
+        cx.notify();
+    }
+
+    pub fn github_dialog(&self) -> &Entity<GithubDialog> {
+        &self.github_dialog
+    }
+
+    pub fn open_github(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.library_dialog.read(cx).is_open() {
+            self.library_dialog.update(cx, |dialog, cx| dialog.close(cx));
+        }
+        self.note_view.update(cx, |view, cx| view.flush(cx));
+        self.settings_dialog.update(cx, |dialog, cx| dialog.set_covered(dialog.is_open(), cx));
+        self.github_dialog.update(cx, |dialog, cx| dialog.open(window, cx));
+        cx.notify();
+    }
+
+    pub fn refresh_github_status(&mut self, cx: &mut Context<Self>) {
+        let session = self.github_dialog.read(cx).session().clone();
+        let task = cx.background_executor().spawn(async move { session.status() });
+        cx.spawn(async move |this, cx| {
+            let status = task.await;
+            let _ = this.update(cx, |this, cx| this.github_status_changed(status, cx));
+        })
+        .detach();
+    }
+
+    fn github_status_changed(&mut self, status: GithubStatus, cx: &mut Context<Self>) {
+        self.github_dialog.update(cx, |dialog, cx| dialog.status_changed(status.clone(), cx));
+        self.settings_dialog.update(cx, |dialog, cx| dialog.set_github_status(status, cx));
+        self.library_dialog.update(cx, |dialog, cx| dialog.refresh_account(cx));
+        cx.notify();
+    }
+
+    fn github_event(&mut self, event: &GithubEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            GithubEvent::Status(status) => {
+                self.settings_dialog.update(cx, |dialog, cx| dialog.set_github_status(status.clone(), cx));
+                self.library_dialog.update(cx, |dialog, cx| dialog.refresh_account(cx));
+            }
+            GithubEvent::RepoSet => {
+                self.settings_dialog.update(cx, |dialog, cx| dialog.saved_changed(window, cx));
+                self.library_dialog.update(cx, |dialog, cx| dialog.repo_set(cx));
+            }
+            GithubEvent::SignedOut => {
+                self.library_dialog.update(cx, |dialog, cx| dialog.refresh_account(cx));
+                let action = Action::new(OPEN, |_, cx| cx.open_url(APPLICATIONS));
+                self.show_toast(SIGNED_OUT, Some(action), cx);
+            }
+            GithubEvent::Closed => {
+                self.settings_dialog.update(cx, |dialog, cx| dialog.set_covered(false, cx));
+                if self.settings_dialog.read(cx).is_open() {
+                    self.settings_dialog.update(cx, |dialog, cx| dialog.focus_dialog(window, cx));
+                } else if self.tabs.current().is_some() {
+                    self.note_view.update(cx, |view, cx| view.focus_body(window, cx));
+                } else {
+                    self.focus.focus(window, cx);
+                }
+            }
+        }
         cx.notify();
     }
 
     fn settings_event(&mut self, event: &SettingsEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            SettingsEvent::OpenGithub => {
+                self.open_github(window, cx);
+                return;
+            }
             SettingsEvent::Preview(settings) => {
                 if !self.settings_dialog.read(cx).is_open() {
                     return;
@@ -433,6 +513,9 @@ impl NotesWindow {
                 self.library.borrow_mut().preview = Some((**settings).clone());
             }
             SettingsEvent::Saved { .. } | SettingsEvent::Closed => self.library.borrow_mut().preview = None,
+        }
+        if matches!(event, SettingsEvent::Saved { .. }) {
+            self.library_dialog.update(cx, |dialog, cx| dialog.settings_saved(cx));
         }
         self.refresh_theme(cx);
         self.note_view.update(cx, |_, cx| cx.notify());
@@ -472,6 +555,7 @@ impl NotesWindow {
             self.library_dialog.update(cx, |dialog, cx| dialog.set_theme(theme, cx));
             self.note_history.update(cx, |dialog, cx| dialog.set_theme(theme, cx));
             self.settings_dialog.update(cx, |dialog, cx| dialog.set_theme(theme, cx));
+            self.github_dialog.update(cx, |dialog, cx| dialog.set_theme(theme, cx));
             cx.notify();
         }
     }
@@ -563,7 +647,7 @@ impl NotesWindow {
             }
             return;
         }
-        if self.note_history.read(cx).is_open() || self.library_dialog.read(cx).is_open() || self.settings_dialog.read(cx).is_open() {
+        if self.note_history.read(cx).is_open() || self.library_dialog.read(cx).is_open() || self.settings_dialog.read(cx).is_open() || self.github_dialog.read(cx).is_open() {
             return;
         }
         if key == "tab" && chord.secondary && !chord.alt {
@@ -606,6 +690,8 @@ impl NotesWindow {
                 .filter(|n| self.library.borrow().is_writable() && !n.is_trashed() && (n.file_path.is_none() || n.file_kind.as_deref() == Some("text")))
                 .map(|n| n.keep_out_of_history),
             syncs: self.library.borrow().is_writable() && self.library_dialog.read(cx).status().is_some_and(|s| s.enabled && s.available != Some(false) && !s.remote.is_empty()),
+            github_signed_in: self.github_dialog.read(cx).status().is_some_and(|s| s.signed_in),
+            writable: self.library.borrow().is_writable(),
         }
     }
 
@@ -634,6 +720,8 @@ impl NotesWindow {
             Act::SwitchView => self.switch_view(window, cx),
             Act::Library => self.open_library(window, cx),
             Act::Settings => self.open_settings(window, cx),
+            Act::Github => self.open_github(window, cx),
+            Act::GithubSignOut => self.github_dialog.update(cx, |dialog, cx| dialog.sign_out(cx)),
             Act::Sync => self.sync_now(cx),
             Act::NoteHistory => self.open_note_history(window, cx),
             Act::KeepOut => {
@@ -768,7 +856,7 @@ impl NotesWindow {
         if self.library_dialog.read(cx).history().github().status().rejected_login.is_none() {
             return;
         }
-        let action = self.then_action(Then::Details, cx);
+        let action = self.then_action(Then::SignIn, cx);
         self.show_toast(SIGN_IN_STOPPED, Some(action), cx);
     }
 
@@ -777,6 +865,7 @@ impl NotesWindow {
         Action::new(then.label(), move |window, cx| {
             let _ = this.update(cx, |this, cx| match then {
                 Then::Details | Then::Show => this.open_library(window, cx),
+                Then::SignIn => this.open_github(window, cx),
             });
         })
     }
@@ -1094,7 +1183,8 @@ impl NotesWindow {
     }
 
     fn pane_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let dialog_open = self.note_history.read(cx).is_open() || self.library_dialog.read(cx).is_open() || self.settings_dialog.read(cx).is_open();
+        let dialog_open =
+            self.note_history.read(cx).is_open() || self.library_dialog.read(cx).is_open() || self.settings_dialog.read(cx).is_open() || self.github_dialog.read(cx).is_open();
         if event.keystroke.key == "escape" && self.panes.peek().is_some() && !self.palette.read(cx).is_open() && !dialog_open {
             self.unpeek_sidebar(cx);
             cx.stop_propagation();
@@ -1656,6 +1746,9 @@ impl Render for NotesWindow {
             .capture_key_down(cx.listener(Self::tab_key))
             .capture_key_down(cx.listener(Self::pane_key))
             .on_action(cx.listener(|this, action: &RunCommand, window, cx| {
+                if this.github_dialog.read(cx).is_open() {
+                    return;
+                }
                 if this.settings_dialog.read(cx).is_open() {
                     this.settings_dialog.update(cx, |dialog, cx| dialog.menu_command(&action.id, window, cx));
                     return;
@@ -1723,6 +1816,7 @@ impl Render for NotesWindow {
             .child(self.library_dialog.clone())
             .child(self.note_history.clone())
             .child(self.settings_dialog.clone())
+            .child(self.github_dialog.clone())
     }
 }
 
