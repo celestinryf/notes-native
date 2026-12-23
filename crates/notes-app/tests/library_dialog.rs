@@ -1,15 +1,19 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use notes_app::library::{OpenLibrary, open};
 use notes_app::library_dialog::{
-    HistoryLook, LibraryDialog, NO_GIT_SENTENCE, NOTHING_NEW, OFF_SENTENCE, READ_ONLY_NOTE, SAVED, changed_summary, day_label, history_look, remote_name, status_sentence,
+    GithubSource, HistoryLook, LibraryDialog, NO_GIT_SENTENCE, NOTHING_NEW, OFF_SENTENCE, ONE_COPY, READ_ONLY_NOTE, REFRESH_EVERY, SAVED, SIGN_IN_STOPPED, SYNC_NOW, TRY_AGAIN,
+    changed_summary, day_label, history_look, kept_typing_notice, pulled_notice, remote_env, remote_name, status_sentence,
 };
 use notes_app::window::NotesWindow;
 use notes_core::dates::Dates;
 use notes_core::git::Git;
+use notes_core::github::{DryMode, GitHubSession};
 use notes_core::history::HistoryState;
 use notes_core::history::views::{ChangeKind, LibraryVersion, VersionChange};
 use notes_core::store::{ScanOpts, Store};
@@ -17,6 +21,9 @@ use serde_json::json;
 
 #[path = "support/libraries.rs"]
 mod libraries;
+
+#[path = "support/github.rs"]
+mod github;
 
 use libraries::{open_at, write};
 
@@ -156,6 +163,11 @@ impl Fixture {
         git(&repo, &[&git_dir, &tree, "-c", "user.name=Notes", "-c", "user.email=notes@localhost", "commit", "-q", "-m", "notes"], Some(at));
     }
 
+    fn sync_with(&self, remote: &str) {
+        let mut store = Store::new(&self.data).load();
+        store.set_settings(&json!({ "gitRemote": remote })).expect("settings");
+    }
+
     fn rescan(&self) {
         let mut store = Store::new(&self.data).load();
         let home = store.home_vault().expect("a home folder").id.clone();
@@ -171,7 +183,12 @@ impl Fixture {
 }
 
 fn window_on(cx: &mut TestAppContext, opened: OpenLibrary) -> (&mut VisualTestContext, Entity<NotesWindow>) {
+    window_with(cx, opened, github::signed_out())
+}
+
+fn window_with(cx: &mut TestAppContext, opened: OpenLibrary, session: Arc<GitHubSession>) -> (&mut VisualTestContext, Entity<NotesWindow>) {
     cx.update(gpui_kit::init);
+    cx.update(|cx| cx.set_global(GithubSource(Rc::new(move || Arc::clone(&session)))));
     let (view, cx) = cx.add_window_view(move |window, cx| NotesWindow::new(opened, window, cx));
     cx.simulate_resize(size(px(1100.0), px(720.0)));
     cx.run_until_parked();
@@ -417,4 +434,292 @@ fn a_save_that_git_refuses_says_why_and_marks_the_sidebar_row(cx: &mut TestAppCo
     assert!(said != SAVED && said != NOTHING_NEW, "{said}");
     assert!(window.read_with(cx, |w, cx| w.sidebar().read(cx).history_look().is_some_and(|l| l.error)));
     assert!(d.read_with(cx, |d, _| d.versions().is_empty()));
+}
+
+fn bare(root: &Path) -> PathBuf {
+    let remote = root.join("remote.git");
+    git(root, &["init", "-q", "--bare", "-b", "main", &remote.to_string_lossy()], None);
+    remote
+}
+
+fn on_remote(remote: &Path) -> Option<String> {
+    let out = Command::new("git").args(["rev-list", "--count", "main"]).current_dir(remote).output().expect("git runs");
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+fn look(cx: &mut VisualTestContext, window: &Entity<NotesWindow>) -> Option<HistoryLook> {
+    window.read_with(cx, |w, cx| w.sidebar().read(cx).history_look().cloned())
+}
+
+fn toast_action(cx: &mut VisualTestContext, window: &Entity<NotesWindow>) -> Option<String> {
+    window.read_with(cx, |w, cx| w.toast().read(cx).action_label().map(str::to_owned))
+}
+
+fn labels(cx: &mut VisualTestContext, d: &Entity<LibraryDialog>) -> (Option<&'static str>, Option<&'static str>) {
+    d.read_with(cx, |d, _| (d.primary_label(), d.github_label()))
+}
+
+#[test]
+fn the_pulled_notice_names_the_notes_brought_in_or_counts_the_conflict_copies() {
+    let titles = |t: &[&str]| t.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
+    assert_eq!(pulled_notice(0, &[]), None, "a merge that wrote no note says nothing");
+    assert_eq!(pulled_notice(0, &titles(&["Plan"])).as_deref(), Some("Brought in the changes to Plan from another computer."));
+    assert_eq!(pulled_notice(0, &titles(&["Plan", "Lisbon"])).as_deref(), Some("Brought in the changes to Plan and Lisbon from another computer."));
+    assert_eq!(pulled_notice(0, &titles(&["A", "B", "C", "D"])).as_deref(), Some("Brought in the changes to A, B and 2 more from another computer."));
+    assert_eq!(pulled_notice(1, &titles(&["Plan"])).as_deref(), Some(ONE_COPY));
+    assert_eq!(pulled_notice(2, &[]).as_deref(), Some("2 notes were changed on both computers. The other versions are saved beside them as conflict copies."));
+}
+
+#[test]
+fn git_never_asks_for_a_sign_in_on_screen_whether_or_not_one_is_kept() {
+    let keys = |env: &[(String, String)]| env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>();
+    assert_eq!(keys(&remote_env(None)), ["GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never", "GIT_ASKPASS=", "SSH_ASKPASS_REQUIRE=never"]);
+    let kept = remote_env(Some(vec![("GIT_CONFIG_COUNT".to_owned(), "2".to_owned()), ("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned())]));
+    assert_eq!(keys(&kept), ["GIT_CONFIG_COUNT=2", "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never", "GIT_ASKPASS=", "SSH_ASKPASS_REQUIRE=never"]);
+}
+
+#[gpui_kit::test]
+fn sync_now_sends_the_versions_to_the_repository_and_reads_synced(cx: &mut TestAppContext) {
+    let f = Fixture::new(true);
+    let remote = bare(f.data.parent().expect("a parent"));
+    f.sync_with(&remote.to_string_lossy());
+    f.put("Plan.md", "plan\n");
+    f.rescan();
+    let (cx, window) = window_on(cx, f.writable());
+    let d = open_dialog(cx, &window);
+    assert_eq!(labels(cx, &d), (Some(SYNC_NOW), None), "a repository that is not on GitHub needs no account");
+    assert_eq!(look(cx, &window).map(|l| l.label), Some("No versions yet".to_owned()));
+    d.update(cx, |d, cx| d.primary(cx));
+    assert!(d.read_with(cx, |d, _| d.is_syncing()));
+    cx.run_until_parked();
+    assert!(!d.read_with(cx, |d, _| d.is_syncing()));
+    assert_eq!(on_remote(&remote).as_deref(), Some("1"));
+    assert_eq!(look(cx, &window), Some(shown("cloud-check", "Synced just now", false)));
+    assert_eq!(toast(cx, &window), Some(format!("Synced with {}", remote.to_string_lossy())));
+    assert_eq!(d.read_with(cx, |d, _| d.versions().len()), 1);
+    f.put("Ideas.md", "ideas\n");
+    let ran = window.update_in(cx, |w, window, cx| w.run_command("sync", window, cx));
+    assert!(ran);
+    cx.run_until_parked();
+    assert_eq!(on_remote(&remote).as_deref(), Some("2"), "the palette's Sync now syncs too");
+}
+
+#[gpui_kit::test]
+fn a_failing_remote_reads_sync_failed_with_the_reason_and_its_details(cx: &mut TestAppContext) {
+    let f = Fixture::new(true);
+    let missing = f.data.parent().expect("a parent").join("no-such-remote.git");
+    f.sync_with(&missing.to_string_lossy());
+    f.put("Plan.md", "plan\n");
+    f.rescan();
+    let (cx, window) = window_on(cx, f.writable());
+    let d = open_dialog(cx, &window);
+    d.update(cx, |d, cx| d.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(look(cx, &window), Some(shown("cloud-alert", "Sync failed", true)));
+    assert_eq!(toast(cx, &window).as_deref(), Some("The sync failed."));
+    assert_eq!(toast_action(cx, &window).as_deref(), Some("Details"));
+    assert_eq!(labels(cx, &d).0, Some(TRY_AGAIN));
+    assert!(cx.debug_bounds("library-details").is_some() && cx.debug_bounds("library-details-text").is_none(), "the details start folded");
+    d.update(cx, |d, cx| d.toggle_details(cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("library-details-text").is_some());
+    let error = d.read_with(cx, |d, _| d.status().and_then(|s| s.last_error.clone())).unwrap_or_default();
+    assert!(error.starts_with("sync failed: ") && error.contains("no-such-remote.git"), "{error}");
+}
+
+#[gpui_kit::test]
+fn a_refused_sign_in_reads_sign_in_to_sync_and_checks_the_sign_in_once(cx: &mut TestAppContext) {
+    let f = Fixture::new(true);
+    f.sync_with("https://github.com/you/notes.git");
+    f.put("Plan.md", "plan\n");
+    f.rescan();
+    let api = Arc::new(github::RefusingApi::default());
+    let session = github::session(Some("you"), Arc::clone(&api), DryMode::Off);
+    let (cx, window) = window_with(cx, f.writable(), Arc::clone(&session));
+    github::point_github_at(&f.data.join("history"), github::refusing_github());
+    let d = open_dialog(cx, &window);
+    assert_eq!(labels(cx, &d), (Some(SYNC_NOW), None));
+    assert!(cx.debug_bounds("library-account").is_some(), "the account sentence shows");
+    d.update(cx, |d, cx| d.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(api.asked.load(Ordering::SeqCst), 1, "the refusal makes the session ask GitHub once");
+    assert_eq!(session.status().rejected_login.as_deref(), Some("you"));
+    assert_eq!(look(cx, &window), Some(shown("cloud-alert", "Sign in to sync", true)));
+    assert_eq!(toast(cx, &window).as_deref(), Some("GitHub did not accept the sign-in, so Notes could not sync."));
+    assert_eq!(toast_action(cx, &window).as_deref(), Some("Details"));
+    assert_eq!(labels(cx, &d), (None, Some(TRY_AGAIN)), "signing in again waits for the GitHub dialog, so only Try again shows");
+    assert!(cx.debug_bounds("library-account").is_some());
+    d.update(cx, |d, cx| d.github_action(cx));
+    cx.run_until_parked();
+    assert_eq!(api.asked.load(Ordering::SeqCst), 1, "with no sign-in kept, a second refusal asks nothing");
+    assert_eq!(look(cx, &window).map(|l| l.label), Some("Sign in to sync".to_owned()));
+}
+
+#[gpui_kit::test]
+fn a_sign_in_refused_in_the_background_waits_for_the_window_to_show_its_toast(cx: &mut TestAppContext) {
+    let f = Fixture::new(true);
+    f.sync_with("https://github.com/you/notes.git");
+    f.put("Plan.md", "plan\n");
+    f.rescan();
+    let session = github::session(Some("you"), Arc::new(github::RefusingApi::default()), DryMode::Off);
+    let (cx, window) = window_with(cx, f.writable(), session);
+    github::point_github_at(&f.data.join("history"), github::refusing_github());
+    cx.deactivate_window();
+    window.update(cx, |w, cx| w.sync_in_background(0, cx));
+    cx.run_until_parked();
+    assert_eq!(look(cx, &window).map(|l| l.label), Some("Sign in to sync".to_owned()));
+    assert_eq!(toast(cx, &window), None, "a hidden window keeps the notice");
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert_eq!(toast(cx, &window).as_deref(), Some(SIGN_IN_STOPPED));
+    assert_eq!(toast_action(cx, &window).as_deref(), Some("Details"));
+}
+
+#[gpui_kit::test]
+fn notes_brought_in_by_a_sync_reach_the_list_and_the_toast_names_them_or_the_conflict_copies(cx: &mut TestAppContext) {
+    let f = Fixture::new(true);
+    let root = f.data.parent().expect("a parent").to_path_buf();
+    let remote = bare(&root);
+    f.sync_with(&remote.to_string_lossy());
+    f.put("Plan.md", "plan\n");
+    f.rescan();
+    let (cx, window) = window_on(cx, f.writable());
+    window.update(cx, |w, cx| w.sync_now(cx));
+    cx.run_until_parked();
+    let other = root.join("other");
+    git(&root, &["clone", "-q", &remote.to_string_lossy(), &other.to_string_lossy()], None);
+    let elsewhere = |name: &str, text: &str| {
+        std::fs::write(other.join(name), text).expect("write");
+        git(&other, &["add", "-A"], None);
+        git(&other, &["-c", "user.name=Other", "-c", "user.email=other@localhost", "commit", "-q", "-m", "elsewhere"], None);
+        git(&other, &["push", "-q", "origin", "HEAD:main"], None);
+    };
+    std::fs::write(other.join("Trip notes.md"), "pack the tent\n").expect("write");
+    elsewhere("Plan.md", "plan, from the other computer\n");
+    window.update(cx, |w, cx| w.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(toast(cx, &window).as_deref(), Some("Brought in the changes to Plan and Trip notes from another computer."));
+    let trip = window.read_with(cx, |w, _| w.library().store.find_by_path(&f.home.join("Trip notes.md").to_string_lossy()).map(|n| n.body.clone()));
+    assert_eq!(trip.as_deref(), Some("pack the tent\n"), "the new note is in the library");
+    f.put("Plan.md", "plan, from this computer\n");
+    git(&other, &["pull", "-q", "origin", "main"], None);
+    elsewhere("Plan.md", "plan, again from the other computer\n");
+    window.update(cx, |w, cx| w.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(toast(cx, &window).as_deref(), Some(ONE_COPY));
+    assert_eq!(toast_action(cx, &window).as_deref(), Some("Show"));
+}
+
+#[gpui_kit::test]
+fn background_sync_runs_on_the_clock_but_not_while_an_edit_waits_for_its_quiet(cx: &mut TestAppContext) {
+    let f = Fixture::new(true);
+    let remote = bare(f.data.parent().expect("a parent"));
+    f.sync_with(&remote.to_string_lossy());
+    f.put("Plan.md", "plan\n");
+    f.rescan();
+    let (cx, window) = window_on(cx, f.writable());
+    let d = dialog(cx, &window);
+    d.update(cx, |d, _| d.history().lock().note_changed(NOW));
+    window.update(cx, |w, cx| w.sync_in_background(0, cx));
+    cx.run_until_parked();
+    assert_eq!(on_remote(&remote), None, "an edit that waits for its quiet holds the sync back");
+    assert!(!d.read_with(cx, |d, _| d.sync_wanted(0)));
+    d.update(cx, |d, _| d.history().lock().flush(NOW));
+    cx.run_until_parked();
+    assert_eq!(on_remote(&remote).as_deref(), Some("1"));
+    assert!(d.read_with(cx, |d, _| d.sync_wanted(0)));
+    f.put("Ideas.md", "ideas\n");
+    cx.executor().advance_clock(REFRESH_EVERY);
+    cx.run_until_parked();
+    assert_eq!(on_remote(&remote).as_deref(), Some("2"), "the minute clock syncs once it is due");
+    assert_eq!(toast(cx, &window), None, "a background sync that went well says nothing");
+}
+
+fn push_elsewhere(root: &Path, remote: &Path, name: &str, text: &str) {
+    let other = root.join("other");
+    if !other.exists() {
+        git(root, &["clone", "-q", &remote.to_string_lossy(), &other.to_string_lossy()], None);
+    }
+    git(&other, &["pull", "-q", "origin", "main"], None);
+    std::fs::write(other.join(name), text).expect("write");
+    git(&other, &["add", "-A"], None);
+    git(&other, &["-c", "user.name=Other", "-c", "user.email=other@localhost", "commit", "-q", "-m", "elsewhere"], None);
+    git(&other, &["push", "-q", "origin", "HEAD:main"], None);
+}
+
+#[gpui_kit::test]
+fn notes_a_save_brings_in_reach_the_library_at_once_and_are_not_announced_twice(cx: &mut TestAppContext) {
+    let f = Fixture::new(true);
+    let root = f.data.parent().expect("a parent").to_path_buf();
+    let remote = bare(&root);
+    f.sync_with(&remote.to_string_lossy());
+    f.put("Plan.md", "plan\n");
+    f.rescan();
+    let (cx, window) = window_on(cx, f.writable());
+    window.update(cx, |w, cx| w.sync_now(cx));
+    cx.run_until_parked();
+    push_elsewhere(&root, &remote, "Trip notes.md", "pack the tent\n");
+    f.put("Plan.md", "plan, longer\n");
+    let d = dialog(cx, &window);
+    d.update(cx, |d, cx| d.save_now(cx));
+    saved(cx, &d);
+    let trip = window.read_with(cx, |w, _| w.library().store.find_by_path(&f.home.join("Trip notes.md").to_string_lossy()).map(|n| n.body.clone()));
+    assert_eq!(trip.as_deref(), Some("pack the tent\n"), "the note the save brought in is in the library");
+    assert_eq!(toast(cx, &window).as_deref(), Some("Brought in the changes to Trip notes from another computer."));
+    window.update(cx, |w, cx| w.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(toast(cx, &window), Some(format!("Synced with {}", remote.to_string_lossy())), "the next sync does not announce it again");
+}
+
+#[gpui_kit::test]
+fn background_sync_waits_while_the_open_note_has_unsaved_typing(cx: &mut TestAppContext) {
+    let f = Fixture::new(true);
+    let remote = bare(f.data.parent().expect("a parent"));
+    f.sync_with(&remote.to_string_lossy());
+    f.put("Plan.md", "plan\n");
+    f.rescan();
+    let (cx, window) = window_on(cx, f.writable());
+    let plan = window.read_with(cx, |w, _| w.library().store.find_by_path(&f.home.join("Plan.md").to_string_lossy()).map(|n| n.id.clone())).expect("the note");
+    window.update_in(cx, |w, window, cx| w.open_note(&plan, false, window, cx));
+    cx.run_until_parked();
+    let live = window.read_with(cx, |w, cx| w.note_view().read(cx).live_note().cloned()).expect("the note opens to edit");
+    live.update(cx, |live, cx| live.type_text(" more", cx));
+    assert!(window.read_with(cx, |w, cx| w.note_view().read(cx).has_unsaved()));
+    window.update(cx, |w, cx| w.sync_in_background(0, cx));
+    cx.run_until_parked();
+    assert_eq!(on_remote(&remote), None, "half-typed text is not sent");
+    window.update(cx, |w, cx| w.note_view().update(cx, |view, cx| view.flush(cx)));
+    window.update(cx, |w, cx| w.sync_in_background(0, cx));
+    cx.run_until_parked();
+    assert_eq!(on_remote(&remote).as_deref(), Some("1"), "once saved, the background sync runs");
+}
+
+#[gpui_kit::test]
+fn a_pull_shows_in_the_open_note_unless_it_has_typing_which_is_kept_with_a_warning(cx: &mut TestAppContext) {
+    let f = Fixture::new(true);
+    let root = f.data.parent().expect("a parent").to_path_buf();
+    let remote = bare(&root);
+    f.sync_with(&remote.to_string_lossy());
+    f.put("Plan.md", "plan\n");
+    f.rescan();
+    let (cx, window) = window_on(cx, f.writable());
+    window.update(cx, |w, cx| w.sync_now(cx));
+    cx.run_until_parked();
+    let plan = window.read_with(cx, |w, _| w.library().store.find_by_path(&f.home.join("Plan.md").to_string_lossy()).map(|n| n.id.clone())).expect("the note");
+    window.update_in(cx, |w, window, cx| w.open_note(&plan, false, window, cx));
+    cx.run_until_parked();
+    let shown = |cx: &mut VisualTestContext| window.read_with(cx, |w, cx| w.note_view().read(cx).live_note().map(|l| l.read(cx).text().to_owned()));
+    push_elsewhere(&root, &remote, "Plan.md", "plan from the other computer\n");
+    window.update(cx, |w, cx| w.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(shown(cx).as_deref(), Some("plan from the other computer\n"), "a clean open note shows the text that came in");
+    push_elsewhere(&root, &remote, "Plan.md", "plan, third version\n");
+    let live = window.read_with(cx, |w, cx| w.note_view().read(cx).live_note().cloned()).expect("the note is open");
+    live.update(cx, |live, cx| live.type_text("!", cx));
+    let d = dialog(cx, &window);
+    d.update(cx, |d, cx| d.sync_now(cx));
+    cx.run_until_parked();
+    assert!(shown(cx).is_some_and(|t| t.contains('!')), "the typing stays on screen");
+    assert_eq!(toast(cx, &window), Some(kept_typing_notice("Plan")));
+    assert_eq!(toast_action(cx, &window).as_deref(), Some("Details"));
 }
