@@ -17,6 +17,7 @@ pub mod live_marks;
 pub mod locale;
 pub mod markdown;
 pub mod math;
+pub mod math_engine;
 pub mod menu_commands;
 pub mod model;
 pub mod note_index;

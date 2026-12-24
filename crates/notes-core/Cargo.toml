@@ -27,6 +27,7 @@ keyring.workspace = true
 ureq.workspace = true
 markdown-it.workspace = true
 unicode-segmentation.workspace = true
+rquickjs.workspace = true
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 trash.workspace = true
@@ -42,3 +43,4 @@ tempfile.workspace = true
 serde.workspace = true
 jiff = { workspace = true, features = ["tzdb-bundle-always"] }
 proptest.workspace = true
+sha2.workspace = true

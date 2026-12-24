@@ -6,6 +6,8 @@ const os = require('os');
 const path = require('path');
 const { writeFixture, seeded } = require('./source.cjs');
 
+const vmGlobal = (engine) => engine.layout.constructor('return globalThis')();
+
 test('a fixture goes to the output path it is given and leaves the committed fixture alone', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parity-out-'));
   try {
@@ -85,4 +87,41 @@ test('the palette generator repeats for a seed, covers every query shape and onl
   assert.equal(bodyMatch({ locked: true, body: 'the plan' }, 'plan'), false);
   assert.equal(bodyMatch({ locked: false, body: 'The PLAN' }, 'plan'), true);
   assert.equal(calls.length, 900, "rank runs once per case");
+});
+
+test('the math generator walks a note the way notes-app does, skipping code spans and escaped dollars', () => {
+  const { sampleFormulas, noteBodies } = require('./make-math-fixtures.cjs');
+  const mathAt = (src, pos) => {
+    const end = src.indexOf('$', pos + 1);
+    return end > pos + 1 ? { end: end + 1, latex: src.slice(pos + 1, end), display: false } : null;
+  };
+  const { found, kept } = sampleFormulas('Use $a  b$ here, not `$c$` or \\$d, then $e$.', mathAt);
+  assert.deepEqual(found, [['a  b', false], ['e', false]]);
+  assert.equal(kept, 'Use a b here, not `$c$` or $d, then e.');
+  assert.deepEqual(sampleFormulas('no math here', mathAt), { found: [], kept: 'no math here' });
+  const shots = "n('n-a', 'A', String.raw`$x$`, {}),\n  n('n-b', 'B', 'plain', {}),\n  file('x.tex', String.raw`$y$`)";
+  assert.deepEqual(noteBodies(shots), ['$x$']);
+});
+
+test('the math tree names every kind of KaTeX node it can meet', () => {
+  const { loadEngine } = require('./make-math-fixtures.cjs');
+  const katexFile = path.join(__dirname, '..', '..', 'crates', 'notes-core', 'assets', 'katex', 'katex.min.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parity-math-'));
+  try {
+    const grab = path.join(dir, 'grab.js');
+    fs.writeFileSync(grab, 'globalThis.domTree = katex.__domTree;');
+    const engine = loadEngine([katexFile, grab]);
+    const { kindOf } = engine;
+    const tree = vmGlobal(engine).domTree;
+    assert.equal(kindOf(new tree.Span([], [])), 'span');
+    assert.equal(kindOf(new tree.SymbolNode('x')), 'symbol');
+    assert.equal(kindOf(new tree.SvgNode([])), 'svg');
+    assert.equal(kindOf(new tree.PathNode('sqrtMain')), 'path');
+    assert.equal(kindOf(new tree.LineNode({})), 'line');
+    assert.equal(kindOf({ href: 'https://example.com', classes: [], attributes: {}, children: [], style: {} }), 'anchor');
+    assert.equal(kindOf({ src: 'a.png', alt: 'a', classes: [], style: {} }), 'img');
+    assert.equal(kindOf({ classes: [], children: [], height: 0 }), 'fragment');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
