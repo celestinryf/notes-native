@@ -24,7 +24,9 @@ pub const MEMORY_LIMIT: usize = 64 << 20;
 pub const JS_STACK: usize = 8 << 20;
 pub const THREAD_STACK: usize = 16 << 20;
 pub const ENGINE_GONE: &str = "The formula engine stopped.";
-pub const TOO_SLOW: &str = "This formula took too long to lay out.";
+pub const TOO_SLOW: &str = "This formula took too long.";
+pub const TOO_BIG: &str = "This formula needs too much memory.";
+pub const BUSY: &str = "The formula engine is busy.";
 pub const BAD_TREE: &str = "The formula engine gave a tree it could not read.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -142,6 +144,7 @@ pub type Layout = Result<Arc<MathNode>, String>;
 enum Fault {
     Thrown(String),
     Slow,
+    Late,
     Gone(String),
 }
 
@@ -150,11 +153,12 @@ impl Fault {
         match self {
             Self::Thrown(text) | Self::Gone(text) => text.clone(),
             Self::Slow => TOO_SLOW.to_owned(),
+            Self::Late => BUSY.to_owned(),
         }
     }
 
     fn repeats(&self) -> bool {
-        !matches!(self, Self::Gone(_))
+        !matches!(self, Self::Gone(_) | Self::Late)
     }
 }
 
@@ -175,6 +179,10 @@ struct Cache<K, V> {
 impl<K: Hash + Eq + Clone, V: Clone> Cache<K, V> {
     fn new() -> Self {
         Self { found: HashMap::new(), order: VecDeque::new() }
+    }
+
+    fn peek(&self, key: &K) -> Option<V> {
+        self.found.get(key).cloned()
     }
 
     fn get(&mut self, key: &K) -> Option<V> {
@@ -206,11 +214,12 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Limits {
     pub time: Duration,
     pub memory: usize,
+    pub grace: Duration,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { time: TIME_LIMIT, memory: MEMORY_LIMIT }
+        Self { time: TIME_LIMIT, memory: MEMORY_LIMIT, grace: REPLY_GRACE }
     }
 }
 
@@ -259,6 +268,9 @@ impl MathEngine {
         if let Some(found) = locked(&self.trees).get(&key) {
             return found.map_err(|fault| fault.text());
         }
+        if self.was_slow(&key.0) {
+            return Err(TOO_SLOW.to_owned());
+        }
         self.calls.fetch_add(1, Ordering::SeqCst);
         let (reply, answer) = mpsc::channel();
         let laid = self.ask(Job::Layout { tex: key.0.clone(), display, reply }, &answer);
@@ -274,7 +286,8 @@ impl MathEngine {
         if source.is_empty() {
             return None;
         }
-        let checked = locked(&self.checks).get(&source.to_owned());
+        let remembered = locked(&self.checks).get(&source.to_owned());
+        let checked = remembered.or_else(|| self.was_slow(source).then_some(Err(Fault::Slow)));
         let checked = checked.unwrap_or_else(|| {
             self.calls.fetch_add(1, Ordering::SeqCst);
             let (reply, answer) = mpsc::channel();
@@ -286,7 +299,7 @@ impl MathEngine {
         });
         match checked {
             Ok(message) => message,
-            Err(Fault::Gone(_)) => None,
+            Err(Fault::Gone(_) | Fault::Late) => None,
             Err(fault) => Some(fault.text()),
         }
     }
@@ -295,12 +308,17 @@ impl MathEngine {
         self.message(tex).map(|message| formula_error_text(&message))
     }
 
+    fn was_slow(&self, source: &str) -> bool {
+        let slow_tree = |display| matches!(locked(&self.trees).peek(&(source.to_owned(), display)), Some(Err(Fault::Slow)));
+        slow_tree(false) || slow_tree(true) || matches!(locked(&self.checks).peek(&source.to_owned()), Some(Err(Fault::Slow)))
+    }
+
     fn ask<T>(&self, job: Job, answer: &Receiver<Result<T, Fault>>) -> Result<T, Fault> {
         let sender = self.jobs.get_or_init(|| start(self.limits)).as_ref().ok_or_else(|| Fault::Gone(ENGINE_GONE.to_owned()))?;
         sender.send(job).map_err(|_| Fault::Gone(ENGINE_GONE.to_owned()))?;
-        match answer.recv_timeout(self.limits.time.saturating_add(REPLY_GRACE)) {
+        match answer.recv_timeout(self.limits.time.saturating_add(self.limits.grace)) {
             Ok(result) => result,
-            Err(RecvTimeoutError::Timeout) => Err(Fault::Slow),
+            Err(RecvTimeoutError::Timeout) => Err(Fault::Late),
             Err(RecvTimeoutError::Disconnected) => Err(Fault::Gone(ENGINE_GONE.to_owned())),
         }
     }
@@ -317,7 +335,10 @@ fn thrown(ctx: &Ctx<'_>, err: &rquickjs::Error) -> String {
         return err.to_string();
     }
     let caught: Value<'_> = ctx.catch();
-    caught.as_exception().and_then(rquickjs::Exception::message).or_else(|| caught.as_string().and_then(|s| s.to_string().ok())).unwrap_or_else(|| err.to_string())
+    if caught.is_null() {
+        return TOO_BIG.to_owned();
+    }
+    caught.as_exception().and_then(rquickjs::Exception::message).unwrap_or_else(|| err.to_string())
 }
 
 struct Engine {

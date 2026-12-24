@@ -1,8 +1,9 @@
 use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use notes_core::math::formula_error_text;
-use notes_core::math_engine::{CACHE_SIZE, KATEX, KATEX_VERSION, Limits, MEMORY_LIMIT, MHCHEM, MathEngine, MathNode, NodeKind, OPTIONS, TIME_LIMIT, TOO_SLOW};
+use notes_core::math_engine::{BUSY, CACHE_SIZE, KATEX, KATEX_VERSION, Limits, MEMORY_LIMIT, MHCHEM, MathEngine, MathNode, NodeKind, OPTIONS, TOO_BIG, TOO_SLOW};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -162,19 +163,66 @@ fn braces_nested_a_thousand_deep_lay_out_and_far_deeper_stop_with_an_error() {
     let thousand = "{".repeat(1000) + "x" + &"}".repeat(1000);
     assert!(engine.layout(&thousand, false).is_ok(), "notes-app lays out 1000 nested braces too");
     let deeper = "{".repeat(20_000) + "x" + &"}".repeat(20_000);
-    assert!(engine.layout(&deeper, false).is_err(), "QuickJS runs out of stack and says so, as V8 does at 2000");
+    let overflow = "Maximum call stack size exceeded";
+    assert_eq!(engine.layout(&deeper, false).err().as_deref(), Some(overflow), "QuickJS runs out of stack and says so, as V8 does at 2000");
+    assert_eq!(engine.error(&deeper).as_deref(), Some(overflow), "in V8's words");
     assert!(engine.layout("x", false).is_ok(), "the engine carries on");
 }
 
 #[test]
 fn an_engine_that_cannot_load_katex_reports_no_mistakes_and_lays_nothing_out() {
-    let engine = MathEngine::with_limits(Limits { time: TIME_LIMIT, memory: 256 << 10 });
+    let engine = MathEngine::with_limits(Limits { memory: 256 << 10, ..Limits::default() });
     assert!(engine.layout("x", false).is_err());
     assert_eq!(engine.error(r"\fracc{1}{2}"), None, "an engine failure is not shown as a mistake in the formula");
     assert!(engine.is_started(), "the engine thread runs");
     let calls = engine.calls();
     assert!(engine.layout("x", false).is_err());
     assert_eq!(engine.calls(), calls + 1, "an engine failure is not cached");
+}
+
+#[test]
+fn a_formula_whose_check_ran_too_long_is_not_laid_out_again() {
+    let engine = MathEngine::with_limits(Limits { time: Duration::from_millis(20), ..Limits::default() });
+    let huge: String = (0..4000).map(|n| format!(r"\sqrt{{\frac{{a_{{{n}}}}}{{b}}}} + ")).collect::<String>() + "1";
+    assert_eq!(engine.error(&huge).as_deref(), Some(TOO_SLOW));
+    let calls = engine.calls();
+    assert_eq!(engine.layout(&huge, true).err().as_deref(), Some(TOO_SLOW));
+    assert_eq!(engine.calls(), calls, "the layout takes the check's verdict");
+    assert!(engine.layout("y", true).is_ok(), "a fast formula still lays out");
+}
+
+#[test]
+fn a_reply_that_waits_behind_slow_formulas_is_not_remembered_as_slow() {
+    let engine = Arc::new(MathEngine::with_limits(Limits { time: Duration::from_millis(200), memory: MEMORY_LIMIT, grace: Duration::from_millis(100) }));
+    let slow: Vec<_> = (0..3)
+        .map(|k| {
+            let engine = Arc::clone(&engine);
+            let huge: String = (0..4000).map(|n| format!(r"\frac{{x_{{{k}{n}}}}}{{\sqrt{{y}}}} + ")).collect::<String>() + "1";
+            thread::spawn(move || engine.layout(&huge, true).err())
+        })
+        .collect();
+    thread::sleep(Duration::from_millis(150));
+    assert_eq!(engine.layout("x", false).err().as_deref(), Some(BUSY), "the engine was still busy with the slow formulas");
+    assert_eq!(engine.error("x"), None, "a busy engine is not a mistake in the formula");
+    for waiter in slow {
+        assert!(waiter.join().expect("the slow layout returns").is_some());
+    }
+    let calls = engine.calls();
+    assert!(engine.layout("x", false).is_ok(), "the formula lays out once the engine is free");
+    assert_eq!(engine.calls(), calls + 1, "the busy reply was not kept");
+}
+
+#[test]
+fn a_formula_that_needs_too_much_memory_is_stopped_and_the_engine_carries_on() {
+    let engine = MathEngine::with_limits(Limits { memory: 8 << 20, ..Limits::default() });
+    let big: String = (0..4000).map(|n| format!(r"\frac{{x_{{{n}}}}}{{y}} + ")).collect::<String>() + "1";
+    assert_eq!(engine.layout(&big, true).err().as_deref(), Some(TOO_BIG));
+    assert_eq!(engine.error(&big).as_deref(), Some(TOO_BIG));
+    let calls = engine.calls();
+    assert_eq!(engine.layout(&big, true).err().as_deref(), Some(TOO_BIG));
+    assert_eq!(engine.calls(), calls, "the same formula fails the same way, so it is kept");
+    let fresh = MathEngine::new().layout(r"\frac{a}{b}", false).expect("a tree");
+    assert_eq!(*engine.layout(r"\frac{a}{b}", false).expect("the engine carries on"), *fresh);
 }
 
 #[test]
@@ -260,6 +308,10 @@ fn a_tree_that_cannot_be_read_is_refused() {
     assert!(MathNode::from_json(r#"{"nodes":[{"kind":"span","children":[0]}]}"#).is_err(), "a node cannot hold itself");
     assert!(MathNode::from_json(r#"{"nodes":[{"kind":"span","children":[]},{"kind":"span","children":[]}]}"#).is_err(), "every node belongs to the tree");
     assert!(MathNode::from_json(r#"{"nodes":[{"kind":"span","children":[],"extra":1}]}"#).is_err(), "unknown fields are refused");
+    assert!(MathNode::from_json("{}").is_err(), "a reply needs nodes or a throw");
+    assert!(MathNode::from_json(r#"{"nodes":[{"kind":"span","children":[5]}]}"#).is_err(), "a child past the end is refused");
+    assert!(MathNode::from_json(r#"{"nodes":[{"kind":"span","children":[1,1]},{"kind":"span","children":[]}]}"#).is_err(), "a child cannot be used twice");
+    assert!(MathNode::from_json(r#"{"nodes":[{"kind":"span","children":[1]},{"kind":"span","children":[0]}]}"#).is_err(), "a child cannot point back up the tree");
     assert_eq!(MathNode::from_json(r#"{"threw":"boom"}"#), Err("boom".to_owned()));
 }
 
@@ -291,17 +343,16 @@ fn error_text_is_the_ported_formula_error_text() {
 
 #[test]
 fn a_formula_that_runs_too_long_is_stopped_once_and_remembered() {
-    let engine = MathEngine::with_limits(Limits { time: Duration::from_millis(20), memory: MEMORY_LIMIT });
+    let engine = MathEngine::with_limits(Limits { time: Duration::from_millis(20), ..Limits::default() });
     let huge: String = (0..4000).map(|n| format!(r"\frac{{x_{{{n}}}}}{{\sqrt{{y_{{{n}}}}}}} + ")).collect::<String>() + "1";
     let first = engine.layout(&huge, true);
     assert_eq!(first.as_deref().err().map(String::as_str), Some(TOO_SLOW));
     let calls = engine.calls();
     assert_eq!(engine.layout(&huge, true).err().as_deref(), Some(TOO_SLOW));
     assert_eq!(engine.calls(), calls, "the slow formula is not laid out again on every repaint");
-    assert_eq!(engine.error(&huge).as_deref(), Some(TOO_SLOW), "the check is stopped too");
-    let calls = engine.calls();
-    assert_eq!(engine.error(&huge).as_deref(), Some(TOO_SLOW));
-    assert_eq!(engine.calls(), calls, "and not checked again");
+    assert_eq!(engine.error(&huge).as_deref(), Some(TOO_SLOW), "the check takes the layout's verdict");
+    assert_eq!(engine.layout(&huge, false).err().as_deref(), Some(TOO_SLOW), "and so does the inline layout");
+    assert_eq!(engine.calls(), calls, "without running the formula again");
     let fresh = MathEngine::new().layout("x", false).expect("a tree");
     assert_eq!(*engine.layout("x", false).expect("the engine carries on"), *fresh);
 }

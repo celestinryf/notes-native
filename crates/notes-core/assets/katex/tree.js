@@ -42,6 +42,7 @@ globalThis.notesMath = (function () {
     try {
       return JSON.stringify({ nodes: flat(katex.__renderToDomTree(tex, Object.assign({}, options, { displayMode: display, output: 'html' }))) });
     } catch (err) {
+      if (err === null) throw err;
       return JSON.stringify({ threw: thrown(err) });
     }
   };
@@ -50,6 +51,7 @@ globalThis.notesMath = (function () {
       katex.renderToString(tex, Object.assign({}, options, { throwOnError: true }));
       return null;
     } catch (err) {
+      if (err === null) throw err;
       return thrown(err);
     }
   };
