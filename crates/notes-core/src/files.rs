@@ -134,17 +134,11 @@ const TEXT_EXT: [&str; 69] = [
 const SNIFF_BYTES: usize = 8192;
 const HTML_PAGE_EXT: [&str; 2] = ["html", "htm"];
 
+pub const IMAGE_EXT: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif"];
+const IMAGE_MIME: [&str; IMAGE_EXT.len()] = ["image/png", "image/jpeg", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/x-icon", "image/avif"];
+
 pub fn image_mime(ext: &str) -> Option<&'static str> {
-    Some(match ext {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "bmp" => "image/bmp",
-        "ico" => "image/x-icon",
-        "avif" => "image/avif",
-        _ => return None,
-    })
+    IMAGE_EXT.iter().position(|known| *known == ext).map(|at| IMAGE_MIME[at])
 }
 
 pub fn file_name_of(file_path: &str) -> &str {

@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use url::Url;
 
+pub use crate::files::IMAGE_EXT;
 use crate::files::ext_of;
 use crate::js::js_regex;
 
-pub const IMAGE_EXT: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif"];
 pub const MAX_PICTURES: usize = 20_000;
 pub const FRESH_MS: i64 = 30_000;
 pub const RELIST_ON_MISS_MS: i64 = 2_000;

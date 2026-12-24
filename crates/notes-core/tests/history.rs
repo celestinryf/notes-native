@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use notes_core::git::Git;
-use notes_core::history::{BlobBefore, CommitResult, FileCommit, History, HistoryOptions, Hooks, KeptOut, parse_version};
+use notes_core::history::{BlobBefore, CommitResult, FileCommit, History, HistoryOptions, Hooks, KeptOut, MAX_PICTURE_BYTES, parse_version, tree_exclude};
 use notes_core::version_timing::{DEFAULT_TIMING, VersionTiming, uniform_timing};
 
 const T0: i64 = 1_700_000_000_000;
@@ -203,9 +203,9 @@ fn history_of_the_notes_folder_survives_a_nested_repository_a_stale_lock_and_a_c
         write(&at.join("inside.md"), "their repo\n");
     }
     write(&tree.path().join("case.md"), "case one\n");
-    fs::write(tree.path().join("photo.png"), [0_u8; 64]).expect("write");
+    fs::write(tree.path().join("data.bin"), [0_u8; 64]).expect("write");
     assert_eq!(h.commit(T0, None), CommitResult::Committed);
-    assert_eq!(git(h.dir(), &["ls-tree", "-r", "--name-only", "HEAD"]), "case.md", "the image and the nested repository stay out");
+    assert_eq!(git(h.dir(), &["ls-tree", "-r", "--name-only", "HEAD"]), "case.md", "a file that is neither a note nor a picture, and the nested repository, stay out");
     let lock = h.git_dir().join("index.lock");
     write(&lock, "");
     age(&lock, 60);
@@ -826,4 +826,113 @@ fn parse_version_reads_a_name_status_chunk_like_notes_app() {
     assert_eq!(v.at, 1_700_000_000_000);
     assert_eq!(v.files.iter().map(|f| (f.status, f.path.as_str())).collect::<Vec<_>>(), [('M', "a.md"), ('R', "new.md"), ('D', "gone.md")]);
     assert_eq!(parse_version("abc\u{1f}5\0M").files, []);
+}
+
+const NOTES_APP_TREE_EXCLUDE: &str = "*\n!*/\n!*.md\n!*.markdown\n!*.mdx\n!*.txt\n!*.text\n!*.tex\n!*.latex\n!*.bib\n!*.org\n!*.rst\n!*.html\n!*.htm\n!*.url\n!*.mdlock\n!*.[pP][nN][gG]\n!*.[jJ][pP][gG]\n!*.[jJ][pP][eE][gG]\n!*.[gG][iI][fF]\n!*.[wW][eE][bB][pP]\n!*.[bB][mM][pP]\n!*.[iI][cC][oO]\n!*.[aA][vV][iI][fF]\n.trash/\n.obsidian/\n";
+
+#[test]
+fn the_tree_exclude_file_is_notes_apps_line_for_line() {
+    let ours: Vec<String> = tree_exclude().lines().map(str::to_owned).collect();
+    let theirs: Vec<&str> = NOTES_APP_TREE_EXCLUDE.lines().collect();
+    assert_eq!(ours, theirs);
+    assert_eq!(tree_exclude(), NOTES_APP_TREE_EXCLUDE);
+}
+
+#[test]
+fn history_commits_the_pictures_in_the_notes_folder_in_any_case_but_not_those_in_trash_or_obsidian() {
+    let dir = tmp();
+    let tree = tmp();
+    let mut h = history_with(dir.path(), uniform_timing(10), tree_hooks(tree.path()));
+    h.configure(true, "");
+    for rel in ["Trip/IMG_0001.JPG", "Trip/ridge.png", "Trip/sky.WebP", ".trash/old.png", ".obsidian/icon.png"] {
+        let at = tree.path().join(rel);
+        fs::create_dir_all(at.parent().expect("a folder")).expect("mkdir");
+        fs::write(&at, [7_u8; 128]).expect("write");
+    }
+    write(&tree.path().join("Trip").join("Notes.md"), "the trip\n");
+    fs::write(tree.path().join("Trip").join("clip.mov"), [1_u8; 16]).expect("write");
+    assert_eq!(h.commit(T0, None), CommitResult::Committed);
+    assert_eq!(
+        tracked(&h),
+        ["Trip/IMG_0001.JPG", "Trip/Notes.md", "Trip/ridge.png", "Trip/sky.WebP"],
+        "pictures go in whatever their case, but not from the trash or .obsidian, and other files stay out"
+    );
+    assert_eq!(git(h.dir(), &["rev-parse", "HEAD:Trip/ridge.png"]), git(tree.path(), &["hash-object", "Trip/ridge.png"]), "the picture is stored byte for byte");
+}
+
+fn sized(path: &Path, bytes: u64, fill: u8) {
+    let mut data = vec![fill; 4096];
+    data.truncate(bytes.min(4096) as usize);
+    fs::write(path, &data).expect("write");
+    fs::OpenOptions::new().write(true).open(path).expect("open").set_len(bytes).expect("size");
+}
+
+#[test]
+fn a_picture_over_the_cap_is_not_staged_and_one_that_grows_over_it_keeps_its_committed_version_while_notes_still_commit() {
+    let dir = tmp();
+    let tree = tmp();
+    let mut h = history_with(dir.path(), uniform_timing(10), tree_hooks(tree.path()));
+    h.configure(true, "");
+    sized(&tree.path().join("huge.png"), MAX_PICTURE_BYTES + 1, 3);
+    sized(&tree.path().join("edge.png"), MAX_PICTURE_BYTES, 4);
+    sized(&tree.path().join("small.jpg"), 2048, 5);
+    write(&tree.path().join("Note.md"), "one\n");
+    assert_eq!(h.commit(T0, None), CommitResult::Committed);
+    assert_eq!(tracked(&h), ["Note.md", "edge.png", "small.jpg"], "a picture of exactly the cap goes in, one byte more stays out");
+    let committed = git(h.dir(), &["rev-parse", "HEAD:small.jpg"]);
+    sized(&tree.path().join("small.jpg"), MAX_PICTURE_BYTES + 10, 6);
+    write(&tree.path().join("Note.md"), "two\n");
+    write(&tree.path().join("New.md"), "new\n");
+    assert_eq!(h.commit(T0 + 60_000, None), CommitResult::Committed, "the note change still commits");
+    assert_eq!(git(h.dir(), &["show", "HEAD:Note.md"]), "two");
+    assert_eq!(git(h.dir(), &["show", "HEAD:New.md"]), "new");
+    assert_eq!(git(h.dir(), &["rev-parse", "HEAD:small.jpg"]), committed, "the grown picture keeps the version it had");
+    assert_eq!(tracked(&h), ["New.md", "Note.md", "edge.png", "small.jpg"]);
+}
+
+#[test]
+fn a_big_picture_whose_name_looks_like_a_pattern_leaves_out_only_itself() {
+    let dir = tmp();
+    let tree = tmp();
+    let mut h = history_with(dir.path(), uniform_timing(10), tree_hooks(tree.path()));
+    h.configure(true, "");
+    sized(&tree.path().join("[ab].png"), MAX_PICTURE_BYTES + 1, 2);
+    sized(&tree.path().join("a.png"), 512, 3);
+    sized(&tree.path().join("b.png"), 512, 5);
+    assert_eq!(h.commit(T0, None), CommitResult::Committed);
+    assert_eq!(tracked(&h), ["a.png", "b.png"], "the big picture's name is taken literally, not as a pattern");
+}
+
+#[test]
+fn a_committed_picture_that_is_deleted_leaves_the_next_version() {
+    let dir = tmp();
+    let tree = tmp();
+    let mut h = history_with(dir.path(), uniform_timing(10), tree_hooks(tree.path()));
+    h.configure(true, "");
+    sized(&tree.path().join("gone.png"), 512, 1);
+    write(&tree.path().join("Note.md"), "one\n");
+    assert_eq!(h.commit(T0, None), CommitResult::Committed);
+    fs::remove_file(tree.path().join("gone.png")).expect("delete the picture");
+    assert_eq!(h.commit(T0 + 60_000, None), CommitResult::Committed);
+    assert_eq!(tracked(&h), ["Note.md"], "a picture that cannot be measured any more is not held back");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_picture_listing_that_fails_stops_the_version_so_no_picture_over_the_cap_slips_in() {
+    let dir = tmp();
+    let tree = tmp();
+    let flag = dir.path().join("fail");
+    let options =
+        HistoryOptions { timing: uniform_timing(10), git: failing_git(dir.path(), &flag, "--exclude-standard"), hooks: tree_hooks(tree.path()), ..HistoryOptions::default() };
+    let mut h = History::new(dir.path(), options);
+    h.configure(true, "");
+    write(&tree.path().join("note.md"), "note\n");
+    sized(&tree.path().join("huge.png"), MAX_PICTURE_BYTES + 1, 9);
+    write(&flag, "");
+    assert_eq!(h.commit(T0, None), CommitResult::Failed("boom".to_owned()));
+    assert_eq!(h.status().commits, 0);
+    fs::remove_file(&flag).expect("remove the flag");
+    assert_eq!(h.commit(T0, None), CommitResult::Committed);
+    assert_eq!(tracked(&h), ["note.md"], "once the listing works the big picture stays out");
 }

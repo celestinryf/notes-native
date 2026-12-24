@@ -1061,3 +1061,35 @@ fn recording_a_version_saves_it_here_and_leaves_the_push_to_the_next_sync() {
     h.configure(false, "https://github.com/me/notes.git");
     assert_eq!(h.record(T0), CommitResult::Disabled);
 }
+
+#[test]
+fn a_picture_committed_and_pushed_on_one_computer_arrives_in_the_other_notes_folder() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    let bytes: Vec<u8> = (0..=255_u8).cycle().take(5000).collect();
+    fs::create_dir_all(a.at("Trip")).expect("mkdir");
+    fs::write(a.at("Trip/IMG_0002.JPG"), &bytes).expect("write");
+    a.put("Trip/Notes.md", "see the picture\n");
+    assert_eq!(a.sync(T0), SyncResult::Done);
+    assert_eq!(b.sync(T0 + 1000), SyncResult::Done);
+    assert_eq!(fs::read(b.at("Trip/IMG_0002.JPG")).expect("the picture arrived"), bytes, "the bytes arrive unchanged");
+    assert_eq!(b.text("Trip/Notes.md"), "see the picture\n");
+}
+
+#[test]
+fn a_picture_changed_on_both_computers_keeps_both_versions_one_as_the_conflict_copy() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let mut b = Computer::new(remote.path());
+    fs::write(a.at("ridge.png"), [1_u8; 300]).expect("write");
+    assert_eq!(a.sync(T0), SyncResult::Done);
+    assert_eq!(b.sync(T0), SyncResult::Done);
+    fs::write(a.at("ridge.png"), [2_u8; 400]).expect("write");
+    fs::write(b.at("ridge.png"), [3_u8; 500]).expect("write");
+    assert_eq!(a.sync(T0 + 1000), SyncResult::Done);
+    assert_eq!(b.sync(T0 + 2000), SyncResult::Done);
+    assert_eq!(fs::read(b.at("ridge.png")).expect("read"), vec![3_u8; 500], "this computer keeps its own picture");
+    assert_eq!(fs::read(b.at(&copy_name("ridge.png", T0 + 2000, 1))).expect("the conflict copy"), vec![2_u8; 400], "the other computer's picture is the copy");
+    assert_eq!(b.files().iter().filter(|f| f.ends_with(".png")).count(), 2, "the picture and its conflict copy: {:?}", b.files());
+}

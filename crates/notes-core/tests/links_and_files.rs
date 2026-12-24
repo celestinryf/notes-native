@@ -1,7 +1,7 @@
 use notes_core::books::{Book, Page, heading_title, split_at_headings};
 use notes_core::files::{
-    FileKind, FileRef, ext_of, file_stamp, has_own_view, image_base_for, image_mime, is_html_page_file, is_linked_file, is_ooxml_word_file, is_page_file, is_recycle_bin_path,
-    is_table_file, is_tex_file, is_web_link_file, is_windows_bin_path, iso_time, size_text,
+    FileKind, FileRef, IMAGE_EXT, ext_of, file_stamp, has_own_view, image_base_for, image_mime, is_html_page_file, is_linked_file, is_ooxml_word_file, is_page_file,
+    is_recycle_bin_path, is_table_file, is_tex_file, is_web_link_file, is_windows_bin_path, iso_time, size_text,
 };
 use notes_core::github::{
     GithubStatus, account_sentence, git_error_text, github_button_label, is_auth_failure, is_github_https, is_linked_notice, repo_name_problem, valid_repo_name,
@@ -326,4 +326,19 @@ fn a_book_with_no_headings_has_no_pages_and_a_name() {
     assert_eq!(split_at_headings("just text", ""), Book { name: "Book".to_owned(), level: 0, pages: vec![] });
     assert_eq!(split_at_headings("# Only title\ntext", "F"), Book { name: "Only title".to_owned(), level: 0, pages: vec![] });
     assert_eq!(split_at_headings("## \n## #\nx", "F").pages, vec![page("Untitled", ""), page("Untitled", "x")]);
+}
+
+#[test]
+fn every_picture_extension_has_its_type_and_nothing_else_reads_as_a_picture() {
+    assert_eq!(IMAGE_EXT, ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif"], "notes-app's IMAGE_EXT, in its order");
+    assert!(IMAGE_EXT.iter().all(|ext| image_mime(ext).is_some_and(|mime| mime.starts_with("image/"))));
+    for other in ["svg", "tiff", "heic", "md", "", "PNG"] {
+        assert_eq!(image_mime(other), None, "{other}");
+    }
+    for rel in ["a.png", "Trip/IMG_0001.JPG", "x.jpeg", "x.gif", "x.webp", "x.bmp", "x.ico", "x.avif"] {
+        assert!(notes_core::history::is_picture_path(rel), "{rel}");
+    }
+    for rel in ["Note.md", "png", "Trip/png.md", "x.mdlock", "x.png.md", "Trip.png/notes"] {
+        assert!(!notes_core::history::is_picture_path(rel), "{rel}");
+    }
 }
