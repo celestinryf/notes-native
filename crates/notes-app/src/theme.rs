@@ -386,6 +386,8 @@ pub const CONTROL_H: Pixels = px(28.0);
 pub const ROW_H: Pixels = px(32.0);
 pub const TAB_MIN: Pixels = px(120.0);
 pub const BAND_H: Pixels = px(40.0);
+pub const BAND_BUTTON_W: Pixels = px(32.0);
+pub const BAND_CONTROL_H: Pixels = px(27.0);
 
 fn linear(channel: u8) -> f64 {
     let c = f64::from(channel) / 255.0;

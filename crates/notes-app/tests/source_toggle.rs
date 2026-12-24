@@ -149,7 +149,7 @@ fn the_band_button_switches_and_shows_pressed_while_the_source_shows(cx: &mut Te
     let view = show(cx, &window, "n1");
     let button = cx.debug_bounds("source-button").expect("the source button is drawn");
     let band = cx.debug_bounds("band").expect("the band");
-    assert_eq!((button.top(), button.size.height), (band.top(), px(39.0)), "a full-height cell in the band's top row");
+    assert_eq!((button.top(), button.size.height), (band.top() + px(6.0), px(27.0)), "a rounded button 6px down in the band's top row");
     cx.simulate_click(button.center(), Modifiers::default());
     cx.run_until_parked();
     assert!(in_source(cx, &view));

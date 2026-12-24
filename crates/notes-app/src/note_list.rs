@@ -440,7 +440,7 @@ impl NoteList {
             .relative()
             .flex_1()
             .min_w_0()
-            .h(crate::window::band_control_h())
+            .h(crate::theme::BAND_CONTROL_H)
             .flex()
             .flex_row()
             .items_center()

@@ -46,7 +46,7 @@ use crate::settings_dialog::{SettingsDialog, SettingsEvent};
 use crate::sidebar::{self, OpenPalette, OpenSettings, Sidebar, View};
 use crate::system_settings::System;
 use crate::tabs::{Show, Tabs};
-use crate::theme::{self, BAND_H, CONTROL_H, Color, FONT_SANS, R_MD, R_SM, S1, S2, S3, S6, T_MD, T_SM, T_XS, TAB_MIN, Theme};
+use crate::theme::{self, BAND_BUTTON_W, BAND_CONTROL_H, BAND_H, Color, FONT_SANS, R_MD, R_SM, S1, S2, S3, S6, T_MD, T_SM, T_XS, TAB_MIN, Theme};
 use crate::toast::{Action, Toast};
 
 pub const TITLE: &str = "Notes";
@@ -124,12 +124,8 @@ pub fn tip(text: impl Into<SharedString>, theme: &'static Theme) -> impl Fn(&mut
     move |_, cx| cx.new(|_| Tip { text: text.clone(), theme }).into()
 }
 
-pub fn band_control_h() -> Pixels {
-    CONTROL_H.min(BAND_H - S2)
-}
-
-pub fn cell_w(captions: bool) -> Pixels {
-    if captions { CAPTION_CELL_W.max(CONTROL_H) } else { CONTROL_H }
+pub fn band_button_top() -> Pixels {
+    (CAPTION_H - BAND_CONTROL_H) / 2.0
 }
 
 pub fn strip_min_w() -> Pixels {
@@ -1234,6 +1230,18 @@ fn drag_area() -> Div {
     div().window_control_area(WindowControlArea::Drag)
 }
 
+fn spacer(drags: bool) -> Div {
+    if drags { drag_area() } else { div() }
+}
+
+fn band_slot(button: impl IntoElement, drags: bool) -> Div {
+    div().flex_none().h_full().flex().flex_col().child(spacer(drags).flex_none().w_full().h(band_button_top())).child(button).child(spacer(drags).flex_1().w_full())
+}
+
+fn band_gap(width: Pixels, drags: bool) -> Div {
+    spacer(drags).flex_none().w(width).h_full()
+}
+
 impl NotesWindow {
     fn run(&self, call: WindowCall, window: &mut Window) {
         (self.calls)(call, window);
@@ -1309,7 +1317,7 @@ impl NotesWindow {
             .gap(S1)
             .min_w(TAB_MIN)
             .max_w(TAB_MAX)
-            .h(band_control_h())
+            .h(BAND_CONTROL_H)
             .pl(S3)
             .pr(TAB_PAD_RIGHT)
             .rounded(R_SM)
@@ -1335,7 +1343,7 @@ impl NotesWindow {
             .into_any_element()
     }
 
-    fn tab_bar(&self, captions: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn tab_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.tabs.solo() {
             return None;
         }
@@ -1391,31 +1399,34 @@ impl NotesWindow {
                         .when(edges.fade_start, |strip| strip.child(fade("start", 90.0).left_0()))
                         .when(edges.fade_end, |strip| strip.child(fade("end", 270.0).right_0())),
                 )
-                .child(
+                .child(band_slot(
                     div()
                         .id("tab-add")
                         .debug_selector(|| "tab-add".into())
                         .role(Role::Button)
                         .aria_label(NEW_TAB)
                         .flex_none()
-                        .w(cell_w(captions))
-                        .h_full()
+                        .w(BAND_BUTTON_W)
+                        .h(BAND_CONTROL_H)
                         .flex()
                         .items_center()
                         .justify_center()
+                        .rounded(R_SM)
                         .text_color(t.fg_2)
                         .hover(move |style| style.bg(t.hover).text_color(t.fg))
+                        .active(move |style| style.bg(t.pressed))
                         .child(svg().path("icons/plus.svg").size(PLUS_ICON).flex_none().text_color(t.fg_2).group_hover("tab-add", move |style| style.text_color(t.fg)))
                         .group("tab-add")
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.new_tab(window, cx))),
-                )
+                    true,
+                ))
                 .into_any_element(),
         )
     }
 
-    fn toggle_cell(&self, id: &'static str, icon: &'static str, label: &'static str, title: String, captions: bool, rounded: bool) -> Stateful<Div> {
+    fn toggle_cell(&self, id: &'static str, icon: &'static str, label: &'static str, title: String, rounded: bool) -> Stateful<Div> {
         let t = self.theme;
         div()
             .id(id)
@@ -1424,11 +1435,12 @@ impl NotesWindow {
             .aria_label(label)
             .group(id)
             .flex_none()
-            .w(cell_w(captions))
-            .h_full()
+            .w(BAND_BUTTON_W)
+            .h(BAND_CONTROL_H)
             .flex()
             .items_center()
             .justify_center()
+            .rounded(R_SM)
             .text_color(t.fg_2)
             .when(rounded, |cell| cell.rounded_tl(R_MD - FLOAT_LINE))
             .hover(move |style| style.bg(t.hover).text_color(t.fg))
@@ -1439,7 +1451,7 @@ impl NotesWindow {
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
     }
 
-    fn bar_toggles(&self, captions: bool, floating: bool, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn bar_toggles(&self, floating: bool, window: &Window, cx: &mut Context<Self>) -> Div {
         let title = self.panes.sidebar_toggle_title(viewport_width(window), self.os);
         div()
             .debug_selector(|| "bar-toggles".into())
@@ -1447,19 +1459,22 @@ impl NotesWindow {
             .h_full()
             .flex()
             .flex_row()
-            .child(
-                self.toggle_cell("toggle-sidebar", "icons/panel-left.svg", TOGGLE_SIDEBAR_LABEL, title, captions, floating)
+            .child(band_slot(
+                self.toggle_cell("toggle-sidebar", "icons/panel-left.svg", TOGGLE_SIDEBAR_LABEL, title, floating)
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_sidebar(window, cx)))
                     .test_support(),
-            )
-            .child(
-                self.toggle_cell("toggle-list", "icons/list.svg", TOGGLE_LIST_LABEL, key_text(TOGGLE_LIST_TITLE, self.os), captions, false)
+                !floating,
+            ))
+            .child(band_gap(S1, !floating))
+            .child(band_slot(
+                self.toggle_cell("toggle-list", "icons/list.svg", TOGGLE_LIST_LABEL, key_text(TOGGLE_LIST_TITLE, self.os), false)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_list(cx)))
                     .test_support(),
-            )
+                !floating,
+            ))
     }
 
-    fn sidebar_header(&self, captions: bool, floating: bool, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn sidebar_header(&self, floating: bool, window: &Window, cx: &mut Context<Self>) -> Div {
         let traffic_lights = self.os.traffic_lights_room();
         div()
             .flex_none()
@@ -1467,10 +1482,10 @@ impl NotesWindow {
             .flex()
             .flex_row()
             .when(traffic_lights > px(0.0), |this| this.child(div().debug_selector(|| "traffic-lights".into()).flex_none().w(traffic_lights).h_full()))
-            .child(self.bar_toggles(captions, floating, window, cx))
+            .child(self.bar_toggles(floating, window, cx))
     }
 
-    fn source_cell(&self, captions: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn source_cell(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let view = self.note_view.read(cx);
         if !view.switches_view() {
             return None;
@@ -1480,30 +1495,34 @@ impl NotesWindow {
         let what = if pressed { SHOW_RENDERED } else { SHOW_SOURCE };
         let fg = if pressed { t.fg } else { t.fg_2 };
         Some(
-            div()
-                .id("source-button")
-                .debug_selector(|| "source-button".into())
-                .role(Role::Button)
-                .aria_label(what)
-                .aria_toggled(if pressed { Toggled::True } else { Toggled::False })
-                .group("source-button")
-                .flex_none()
-                .w(cell_w(captions))
-                .h_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(pressed, |cell| cell.bg(t.pressed))
-                .text_color(fg)
-                .hover(move |style| style.bg(if pressed { t.pressed } else { t.hover }).text_color(t.fg))
-                .active(move |style| style.bg(t.pressed))
-                .child(svg().path("icons/code-xml.svg").size(TOGGLE_ICON).flex_none().text_color(fg).group_hover("source-button", move |style| style.text_color(t.fg)))
-                .tooltip(tip(key_text(&format!("{what} (Ctrl+E)"), self.os), t))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.switch_view(window, cx)))
-                .test_support()
-                .into_any_element(),
+            band_slot(
+                div()
+                    .id("source-button")
+                    .debug_selector(|| "source-button".into())
+                    .role(Role::Button)
+                    .aria_label(what)
+                    .aria_toggled(if pressed { Toggled::True } else { Toggled::False })
+                    .group("source-button")
+                    .flex_none()
+                    .w(BAND_BUTTON_W)
+                    .h(BAND_CONTROL_H)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(R_SM)
+                    .when(pressed, |cell| cell.bg(t.pressed))
+                    .text_color(fg)
+                    .hover(move |style| style.bg(if pressed { t.pressed } else { t.hover }).text_color(t.fg))
+                    .active(move |style| style.bg(t.pressed))
+                    .child(svg().path("icons/code-xml.svg").size(TOGGLE_ICON).flex_none().text_color(fg).group_hover("source-button", move |style| style.text_color(t.fg)))
+                    .tooltip(tip(key_text(&format!("{what} (Ctrl+E)"), self.os), t))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.switch_view(window, cx)))
+                    .test_support(),
+                true,
+            )
+            .into_any_element(),
         )
     }
 
@@ -1516,8 +1535,8 @@ impl NotesWindow {
             .aria_label(HIDE_LIST_LABEL)
             .group("hide-list")
             .flex_none()
-            .w(CONTROL_H)
-            .h(band_control_h())
+            .w(BAND_BUTTON_W)
+            .h(BAND_CONTROL_H)
             .flex()
             .items_center()
             .justify_center()
@@ -1554,12 +1573,14 @@ impl NotesWindow {
                         .flex_none()
                         .w(width)
                         .h_full()
+                        .relative()
+                        .overflow_hidden()
                         .bg(t.chrome)
                         .flex()
                         .flex_row()
-                        .child(self.sidebar_header(captions, false, window, cx))
-                        .child(drag_area().flex_1().h_full())
-                        .child(hairline(t.line)),
+                        .child(self.sidebar_header(false, window, cx))
+                        .child(drag_area().debug_selector(|| "sidebar-head-drag".into()).flex_1().min_w(S6).h_full())
+                        .child(hairline(t.line).debug_selector(|| "band-sidebar-line".into()).absolute().top_0().right_0()),
                 )
             })
             .when_some(list, |band, width| {
@@ -1588,13 +1609,13 @@ impl NotesWindow {
                                         .h_full()
                                         .flex()
                                         .flex_col()
-                                        .child(drag_area().flex_1().w_full())
+                                        .child(drag_area().flex_none().w_full().h(band_button_top()))
                                         .child(div().flex_none().w_full().flex().child(filter))
                                         .child(drag_area().flex_1().w_full()),
                                 )
                                 .child(drag_area().flex_none().w(S1).h_full()),
                         )
-                        .child(div().flex_none().h_full().flex().items_center().child(self.hide_list_cell(cx)))
+                        .child(band_slot(self.hide_list_cell(cx), true))
                         .child(drag_area().flex_none().w(S2).h_full())
                         .child(hairline(t.line)),
                 )
@@ -1615,9 +1636,9 @@ impl NotesWindow {
                             .h(CAPTION_H)
                             .flex()
                             .flex_row()
-                            .children(self.tab_bar(captions, cx))
-                            .child(drag_area().debug_selector(|| "band-drag".into()).flex_1().min_w_0().h_full())
-                            .children(self.source_cell(captions, cx))
+                            .children(self.tab_bar(cx))
+                            .child(drag_area().debug_selector(|| "band-drag".into()).flex_1().min_w(S6).h_full())
+                            .children(self.source_cell(cx).map(|source| div().flex_none().h_full().flex().flex_row().child(source).child(band_gap(S2, true))))
                             .when(captions, |this| this.children(Caption::ALL.map(|caption| self.caption_cell(caption, maximized, cx)))),
                     )
                     .child(drag_area().debug_selector(|| "band-line".into()).flex_none().w_full().h(LINE_H).bg(t.line)),
@@ -1704,7 +1725,7 @@ impl NotesWindow {
             }))
     }
 
-    fn floating_sidebar(&self, bounds: Bounds<Pixels>, captions: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn floating_sidebar(&self, bounds: Bounds<Pixels>, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         div()
             .id("sidebar-float")
@@ -1722,7 +1743,7 @@ impl NotesWindow {
             .shadow(t.float_shadows())
             .flex()
             .flex_col()
-            .child(self.sidebar_header(captions, true, window, cx))
+            .child(self.sidebar_header(true, window, cx))
             .child(div().debug_selector(|| "sidebar".into()).flex_1().min_h_0().w_full().child(self.sidebar.clone()))
     }
 
@@ -1769,7 +1790,6 @@ impl Render for NotesWindow {
         let editor = editor_width(viewport.width, sidebar, list);
         self.note_view.update(cx, |view, _| view.set_width(editor));
         let floating = self.floating(viewport);
-        let captions = self.os.draws_captions(window.window_decorations());
         div()
             .debug_selector(|| "notes-window".into())
             .track_focus(&self.focus)
@@ -1838,7 +1858,7 @@ impl Render for NotesWindow {
                 root.child(div().debug_selector(|| "sidebar-edge".into()).absolute().left_0().top_0().w(PEEK_EDGE_STRIP).h_full().occlude())
             })
             .when_some(floating, |root, bounds| {
-                root.child(self.floating_sidebar(bounds, captions, window, cx)).child(self.resizer(Pane::Sidebar, point(bounds.right(), bounds.top()), bounds.size.height, cx))
+                root.child(self.floating_sidebar(bounds, window, cx)).child(self.resizer(Pane::Sidebar, point(bounds.right(), bounds.top()), bounds.size.height, cx))
             })
             .child(self.pointer_watch(cx))
             .child(self.toast.clone())
