@@ -20,6 +20,8 @@ use crate::sorting::{SortKey, Sortable, TextOrder, TitleOrder, sort_notes};
 use crate::text::{derive_title, markdown_to_note, note_to_markdown, snippet};
 use crate::value::{finite, object_like};
 
+mod attachments;
+pub use attachments::InsertedPicture;
 mod file_steps;
 mod linked;
 pub(crate) mod move_home;

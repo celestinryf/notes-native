@@ -52,6 +52,7 @@ pub enum BlockItem {
     Table,
     Divider,
     Formula,
+    Picture,
     Date,
     Link,
 }
@@ -69,7 +70,7 @@ const fn slash(item: BlockItem, title: &'static str, icon: &'static str, keys: &
     SlashItem { item, title, icon, keys, words }
 }
 
-pub const SLASH_ITEMS: [SlashItem; 14] = [
+pub const SLASH_ITEMS: [SlashItem; 15] = [
     slash(BlockItem::Heading1, "Heading 1", "type", "# ", "title big"),
     slash(BlockItem::Heading2, "Heading 2", "type", "## ", "subtitle section"),
     slash(BlockItem::Heading3, "Heading 3", "type", "### ", "small heading"),
@@ -82,6 +83,7 @@ pub const SLASH_ITEMS: [SlashItem; 14] = [
     slash(BlockItem::Table, "Table", "layout-grid", "", "grid rows columns"),
     slash(BlockItem::Divider, "Divider", "minus", "---", "rule line separator hr"),
     slash(BlockItem::Formula, "Formula", "sigma", "$$ ", "math equation latex tex katex"),
+    slash(BlockItem::Picture, "Picture", "image", "", "image photo screenshot attachment"),
     slash(BlockItem::Date, "Today's date", "bell", "", "now day time"),
     slash(BlockItem::Link, "Link to a note", "link", "[[", "note reference wiki"),
 ];
@@ -249,6 +251,9 @@ pub fn apply_item(text: &str, trigger: &Range<usize>, item: BlockItem, today: &s
     }
     if item == BlockItem::Link {
         return insert("[[");
+    }
+    if item == BlockItem::Picture {
+        return insert("");
     }
     let line = line_at(&removed, at);
     if let Some(marker) = marker_for(item) {

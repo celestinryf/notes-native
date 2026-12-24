@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub trait Disk: Send + Sync {
     fn read(&self, file: &Path) -> io::Result<Option<String>>;
     fn write_atomic(&self, file: &Path, text: &str) -> io::Result<()>;
+    fn write_bytes_atomic(&self, file: &Path, bytes: &[u8]) -> io::Result<()>;
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
     fn copy(&self, from: &Path, to: &Path) -> io::Result<()>;
     fn remove(&self, file: &Path) -> io::Result<()>;
@@ -221,8 +222,12 @@ impl Disk for RealDisk {
     }
 
     fn write_atomic(&self, file: &Path, text: &str) -> io::Result<()> {
+        self.write_bytes_atomic(file, text.as_bytes())
+    }
+
+    fn write_bytes_atomic(&self, file: &Path, bytes: &[u8]) -> io::Result<()> {
         let tmp = temp_path(file);
-        if let Err(err) = write_synced(&tmp, text.as_bytes()) {
+        if let Err(err) = write_synced(&tmp, bytes) {
             let _ = fs::remove_file(&tmp);
             return Err(err);
         }

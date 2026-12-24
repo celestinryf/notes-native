@@ -83,6 +83,7 @@ fn an_empty_query_keeps_notes_app_menu_order() {
             "Table",
             "Divider",
             "Formula",
+            "Picture",
             "Today's date",
             "Link to a note"
         ]

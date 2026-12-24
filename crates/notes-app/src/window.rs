@@ -289,6 +289,7 @@ impl NotesWindow {
             LiveRequest::Follow(target) => this.follow_link(target.clone(), window, cx),
             LiveRequest::Notice(message) => this.show_toast(*message, None, cx),
             LiveRequest::Toast(message) => this.show_toast(message.clone(), None, cx),
+            LiveRequest::Picture(_) | LiveRequest::PickPicture => {}
             LiveRequest::Created(message) => {
                 this.note_list.update(cx, |list, cx| list.refresh(cx));
                 this.note_view.update(cx, |view, cx| view.refresh_links(cx));

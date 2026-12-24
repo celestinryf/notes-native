@@ -10,6 +10,7 @@ use gpui_kit::{
     ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Role, Subscription, Task, UTF16Selection, Window, anchored, canvas, deferred, div,
     list, point, px, relative, svg,
 };
+use notes_core::attachments::PictureSource;
 use notes_core::dates::{DateStyle, Dates};
 use notes_core::inline_menu::{BlockItem, PickerNote, TriggerKind, apply_item, detect_trigger, formula_block, link_edit, note_link};
 use notes_core::link_dialog::{link_around, link_range, remove_link, set_link};
@@ -29,7 +30,7 @@ use crate::math_popover::{MathPopover, MathPopoverEvent};
 use crate::math_view::Formulas;
 use crate::note_list::{MENU_LINE, MENU_MAX_H, key_text};
 use crate::palette::ICON;
-use crate::pictures::Pictures;
+use crate::pictures::{Pictures, clipboard_picture};
 use crate::rendered::{FormulaBoxes, FormulaFn, Hit, LinkTarget, LiveLook, Look, TaskFn, block_row, gap_row, link_at, rendered_list, row_gaps, unresolved_names};
 use crate::theme::{FONT_MONO, FONT_SANS, R_MD, R_SM, S1, S2, S4, T_SM, T_XS, Theme};
 
@@ -44,6 +45,8 @@ pub enum LiveRequest {
     Notice(&'static str),
     Toast(String),
     Created(String),
+    Picture(PictureSource),
+    PickPicture,
 }
 
 pub const NO_LINK_AT_CARET: &str = "Put the caret on a link to open it.";
@@ -562,6 +565,10 @@ impl LiveNote {
         }
         match item.choice.clone() {
             Choice::Block(BlockItem::Formula) => self.insert_formula(range, window, cx),
+            Choice::Block(BlockItem::Picture) => {
+                self.apply(apply_item(&self.text, &range, BlockItem::Picture, ""), true, cx);
+                cx.emit(LiveRequest::PickPicture);
+            }
             Choice::Block(block) => {
                 let today = {
                     let dates = self.dates();
@@ -1110,7 +1117,10 @@ impl LiveNote {
     }
 
     fn paste(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+        let Some(item) = cx.read_from_clipboard() else { return };
+        if let Some(picture) = clipboard_picture(&item) {
+            cx.emit(LiveRequest::Picture(picture));
+        } else if let Some(text) = item.text() {
             self.type_text(&text, cx);
         }
     }

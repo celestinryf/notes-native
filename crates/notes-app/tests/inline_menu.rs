@@ -121,7 +121,7 @@ fn a_slash_opens_the_menu_and_down_down_enter_makes_a_heading_3(cx: &mut TestApp
     let (cx, window) = window_on(cx, writable(dir.path()));
     let live = open_menu_at_end(cx, &window, "/");
     let shown = titles(cx, &live).expect("the block menu opens");
-    assert_eq!(shown.len(), 14);
+    assert_eq!(shown.len(), 15);
     assert_eq!(shown[0], "Heading 1");
     assert!(cx.debug_bounds("inline-menu").is_some(), "the menu is drawn");
     assert!(cx.debug_bounds("inline-item-0").is_some());

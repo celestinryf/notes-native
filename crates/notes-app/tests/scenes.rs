@@ -121,6 +121,7 @@ mod scenes {
         Shot { name: "related-vault", library: Library::Vault, size: FULL, scene: related_vault, pointer: None, switch_view: false },
         Shot { name: "slash", library: Library::Writable, size: FULL, scene: slash_menu, pointer: None, switch_view: false },
         Shot { name: "slash-query", library: Library::Writable, size: FULL, scene: slash_query, pointer: None, switch_view: false },
+        Shot { name: "slash-picture", library: Library::Writable, size: FULL, scene: slash_picture, pointer: None, switch_view: false },
         Shot { name: "wikilink", library: Library::Writable, size: FULL, scene: wikilink_picker, pointer: None, switch_view: false },
         Shot { name: "link-dialog", library: Library::Writable, size: FULL, scene: link_dialog_empty, pointer: None, switch_view: false },
         Shot { name: "link-dialog-query", library: Library::Writable, size: FULL, scene: link_dialog_query, pointer: None, switch_view: false },
@@ -394,6 +395,10 @@ mod scenes {
 
     fn slash_query(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         type_at_end_of_ideas(view, "\n\n/che", window, cx);
+    }
+
+    fn slash_picture(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        type_at_end_of_ideas(view, "\n\n/pic", window, cx);
     }
 
     fn wikilink_picker(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {

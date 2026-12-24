@@ -7,6 +7,7 @@ use notes_core::disk::{Disk, Entry, EntryKind, RealDisk, Stamp};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Write {
     WriteAtomic,
+    WriteBytesAtomic,
     Rename,
     Copy,
     Remove,
@@ -42,6 +43,10 @@ impl Disk for ReadOnlyDisk {
 
     fn write_atomic(&self, file: &Path, _text: &str) -> io::Result<()> {
         Err(self.refuse(Write::WriteAtomic, file))
+    }
+
+    fn write_bytes_atomic(&self, file: &Path, _bytes: &[u8]) -> io::Result<()> {
+        Err(self.refuse(Write::WriteBytesAtomic, file))
     }
 
     fn rename(&self, from: &Path, _to: &Path) -> io::Result<()> {

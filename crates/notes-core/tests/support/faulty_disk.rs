@@ -73,6 +73,10 @@ impl Disk for FaultyDisk {
         if self.0.writes.load(Ordering::SeqCst) || self.0.refuses_writing(file) { Err(refused()) } else { RealDisk.write_atomic(file, text) }
     }
 
+    fn write_bytes_atomic(&self, file: &Path, bytes: &[u8]) -> io::Result<()> {
+        if self.0.file_writes.load(Ordering::SeqCst) || self.0.refuses_writing(file) { Err(refused()) } else { RealDisk.write_bytes_atomic(file, bytes) }
+    }
+
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         if self.0.refuses(to) { Err(refused()) } else { RealDisk.rename(from, to) }
     }
