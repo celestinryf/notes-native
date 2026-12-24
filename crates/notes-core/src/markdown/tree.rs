@@ -520,7 +520,7 @@ fn inline(node: &Node, range: Range<usize>, src: &str) -> Inline {
         return wrap(InlineKind::Html { html: h.content.clone() }, range, Vec::new(), Vec::new());
     }
     if let Some(s) = node.cast::<SpacedImage>() {
-        let label = range.start + 2 + s.alt.len();
+        let label = label_end(src, range.start + 2, range.end, &[]);
         let kind = InlineKind::Image { src: s.src.clone(), title: None, alt: s.alt.clone(), written: Some(s.written.clone()) };
         return wrap(kind, range.clone(), vec![range.start..range.start + 2, label..range.end], Vec::new());
     }
