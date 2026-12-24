@@ -135,8 +135,7 @@ pub fn parse(note: &str) -> Vec<Block> {
     let split = split_front_matter(note);
     let base = split.front.len();
     let body = normalize(without_blank_last_line(split.body));
-    let mut root = parser().parse(&body.text);
-    tree::place_escaped_pipes(&mut root, &body.text);
+    let root = parser().parse(&body.text);
     let mut blocks = tree::blocks(&root, &body.text);
     let place = |r: &mut Range<usize>| *r = base + body.original(r.start)..base + body.original(r.end);
     for b in &mut blocks {

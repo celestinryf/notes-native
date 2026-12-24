@@ -203,6 +203,26 @@ fn text_before_an_escaped_pipe_in_a_cell_ends_where_it_ends_in_the_note() {
 }
 
 #[test]
+fn bold_around_an_escaped_pipe_in_a_cell_marks_its_own_stars() {
+    let note = "| **\\|** | c |\n| --- | --- |\n";
+    let strong = &blocks(note)[0].children[0].children[0].children[0].inlines[0];
+    assert_eq!(strong.kind, InlineKind::Strong);
+    assert_eq!(&note[strong.range.clone()], "**\\|**");
+    assert_eq!(texts(note, &strong.marks), ["**", "**"]);
+    assert_eq!(&note[strong.children[0].range.clone()], "\\|");
+}
+
+#[test]
+fn a_spaced_picture_with_an_escaped_pipe_in_its_alt_text_marks_its_destination() {
+    let note = "| ![a\\|b](my pic.png) | c |\n| --- | --- |\n";
+    let image = &blocks(note)[0].children[0].children[0].children[0].inlines[0];
+    assert_eq!(texts(note, &image.marks), ["![", "](my pic.png)"]);
+    let note = "![a b](my pic.png)";
+    let image = &blocks(note)[0].inlines[0];
+    assert_eq!(texts(note, &image.marks), ["![", "](my pic.png)"], "outside a table nothing moves");
+}
+
+#[test]
 fn links_mark_the_brackets_and_the_destination_and_keep_href_and_title() {
     let note = "[a *b*](u \"t\")";
     let i = only_inline(note);

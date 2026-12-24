@@ -1,7 +1,6 @@
 use std::ops::Range;
 
 use markdown_it::Node;
-use markdown_it::common::sourcemap::SourcePos;
 use markdown_it::parser::inline::{Text, TextSpecial};
 use markdown_it::plugins::cmark::block::blockquote::Blockquote;
 use markdown_it::plugins::cmark::block::code::CodeBlock;
@@ -32,26 +31,6 @@ fn span(node: &Node) -> Range<usize> {
         let (a, b) = s.get_byte_offsets();
         a..b.max(a)
     })
-}
-
-fn before_escaped_pipe(src: &str, at: usize) -> usize {
-    let b = src.as_bytes();
-    if at > 0 && b.get(at) == Some(&b'|') && b[at - 1] == b'\\' { at - 1 } else { at }
-}
-
-pub(super) fn place_escaped_pipes(root: &mut Node, src: &str) {
-    root.walk_mut(|node, _| {
-        if node.is::<TableCell>() {
-            node.walk_mut(|inner, depth| {
-                if depth > 0
-                    && let Some(map) = inner.srcmap
-                {
-                    let (start, end) = map.get_byte_offsets();
-                    inner.srcmap = Some(SourcePos::new(before_escaped_pipe(src, start), before_escaped_pipe(src, end)));
-                }
-            });
-        }
-    });
 }
 
 fn is_text(node: &Node) -> bool {
@@ -541,7 +520,7 @@ fn inline(node: &Node, range: Range<usize>, src: &str) -> Inline {
         return wrap(InlineKind::Html { html: h.content.clone() }, range, Vec::new(), Vec::new());
     }
     if let Some(s) = node.cast::<SpacedImage>() {
-        let label = range.start + 2 + s.alt.len();
+        let label = label_end(src, range.start + 2, range.end, &[]);
         let kind = InlineKind::Image { src: s.src.clone(), title: None, alt: s.alt.clone(), written: Some(s.written.clone()) };
         return wrap(kind, range.clone(), vec![range.start..range.start + 2, label..range.end], Vec::new());
     }
