@@ -94,6 +94,9 @@ mod scenes {
         Shot { name: "list-view-small", library: Library::Sample, size: SMALL, scene: list_view, pointer: None, switch_view: false },
         Shot { name: "list-empty", library: Library::Sample, size: FULL, scene: list_empty, pointer: None, switch_view: false },
         Shot { name: "two-tabs", library: Library::Sample, size: FULL, scene: two_tabs, pointer: None, switch_view: false },
+        Shot { name: "band", library: Library::Sample, size: FULL, scene: main, pointer: None, switch_view: false },
+        Shot { name: "band-tabs", library: Library::Sample, size: FULL, scene: two_tabs, pointer: None, switch_view: false },
+        Shot { name: "band-narrow", library: Library::Sample, size: NARROW, scene: many_tabs, pointer: None, switch_view: false },
         Shot { name: "empty", library: Library::Sample, size: FULL, scene: empty, pointer: None, switch_view: false },
         Shot { name: "long-note", library: Library::Sample, size: FULL, scene: long_note, pointer: None, switch_view: false },
         Shot { name: "sidebar-hidden", library: Library::Sample, size: FULL, scene: sidebar_hidden, pointer: None, switch_view: false },
@@ -603,6 +606,13 @@ mod scenes {
         open_q4_planning(view, window, cx);
         view.open_note("n-groceries", true, window, cx);
         view.sidebar().update(cx, |sidebar, cx| sidebar.choose_folder("f-home", cx));
+    }
+
+    fn many_tabs(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_q4_planning(view, window, cx);
+        for id in ["n-groceries", "n-ideas", "n-reading", "n-retro", "n-1on1", "n-long", "n-math", "n-quick"] {
+            view.open_note(id, true, window, cx);
+        }
     }
 
     fn short_note(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {

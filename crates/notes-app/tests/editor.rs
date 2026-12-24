@@ -145,7 +145,7 @@ fn one_open_note_shows_no_pills_and_a_second_tab_shows_both(cx: &mut TestAppCont
     let second = bounds(cx, "tab-1");
     assert!(first.right() <= second.left());
     assert!(first.size.width >= TAB_MIN && second.size.width >= TAB_MIN);
-    assert_eq!(first.size.height, px(28.0));
+    assert_eq!(first.size.height, px(27.0));
     assert!(drawn(cx, "tab-add").is_some());
     assert_eq!(window.read_with(cx, |w, _| (w.tab_title(0), w.tab_title(1))), (Some("Q4 planning".to_owned()), Some("Reading list".to_owned())));
 }

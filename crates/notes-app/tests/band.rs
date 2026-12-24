@@ -6,8 +6,8 @@ use gpui_kit::{
     Bounds, Decorations, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, Role, TestAppContext, Tiling, VisualTestContext, WindowControlArea, point, px, size,
 };
 use notes_app::band::{CAPTION_CELL_W, CAPTION_H, Caption, LINE_H, Os, SEGOE_FLUENT_ICONS, SEGOE_MDL2_ASSETS, TRAFFIC_LIGHTS, TRAFFIC_LIGHTS_ROOM, WindowCall, segoe_caption_font};
-use notes_app::library::{open_read_only, write_sample_library};
-use notes_app::theme::BAND_H;
+use notes_app::library::{LIBRARY_FILE, open_read_only, write_sample_library};
+use notes_app::theme::{BAND_BUTTON_W, BAND_CONTROL_H, BAND_H};
 use notes_app::window::{MIN_SIZE, NotesWindow, window_options};
 
 const NOW: i64 = 1_797_724_800_000;
@@ -326,15 +326,126 @@ fn on_an_app_decorated_linux_window_the_tab_bar_never_moves_maximizes_or_opens_t
 }
 
 #[gpui_kit::test]
-fn the_new_tab_button_is_a_caption_cell_wide_next_to_drawn_captions_and_28_wide_otherwise(cx: &mut TestAppContext) {
-    for (os, decorated, width) in [
-        (Os::Windows, Decorated::ByTheSystem, CAPTION_CELL_W),
-        (Os::Linux, Decorated::ByTheApp, CAPTION_CELL_W),
-        (Os::Linux, Decorated::ByTheSystem, px(28.0)),
-        (Os::MacOs, Decorated::ByTheSystem, px(28.0)),
-    ] {
+fn the_new_tab_button_is_a_rounded_32_by_27_button_on_every_system(cx: &mut TestAppContext) {
+    for (os, decorated) in [(Os::Windows, Decorated::ByTheSystem), (Os::Linux, Decorated::ByTheApp), (Os::Linux, Decorated::ByTheSystem), (Os::MacOs, Decorated::ByTheSystem)] {
         let (cx, _calls, _dir) = open(cx, os, decorated);
         let plus = bounds(cx, "tab-add");
-        assert_eq!((plus.size.width, plus.size.height), (width, CAPTION_H), "{os:?} {decorated:?}");
+        assert_eq!((plus.size.width, plus.size.height), (BAND_BUTTON_W, BAND_CONTROL_H), "{os:?} {decorated:?}");
+        assert_eq!(plus.top(), px(6.0), "{os:?} {decorated:?}");
     }
+}
+
+fn open_view(cx: &mut TestAppContext, os: Os, decorated: Decorated, width: f32) -> (&mut VisualTestContext, gpui_kit::Entity<NotesWindow>, Calls, tempfile::TempDir) {
+    open_view_of(cx, os, decorated, width, |dir| write_sample_library(dir, NOW).expect("written"))
+}
+
+fn twenty_notes(dir: &std::path::Path) {
+    let notes: Vec<serde_json::Value> =
+        (0..20).map(|i| serde_json::json!({ "id": format!("n-{i}"), "title": format!("Note {i}"), "body": "", "tags": [], "folderId": null, "pinned": false, "createdAt": NOW, "updatedAt": NOW })).collect();
+    std::fs::write(dir.join(LIBRARY_FILE), serde_json::json!({ "schemaVersion": 1, "settings": {}, "folders": [], "vaults": [], "notes": notes }).to_string()).expect("written");
+}
+
+fn open_view_of(
+    cx: &mut TestAppContext,
+    os: Os,
+    decorated: Decorated,
+    width: f32,
+    write: impl FnOnce(&std::path::Path),
+) -> (&mut VisualTestContext, gpui_kit::Entity<NotesWindow>, Calls, tempfile::TempDir) {
+    cx.update(gpui_kit::init);
+    let dir = tempfile::tempdir().expect("a scratch folder");
+    write(dir.path());
+    let calls = Calls::default();
+    let record = calls.clone();
+    let library = open_read_only(dir.path());
+    let (view, cx) = cx.add_window_view(move |window, cx| NotesWindow::new(library, window, cx).for_os(os).with_window_calls(move |call, _| record.borrow_mut().push(call)));
+    if let Decorated::ByTheApp = decorated {
+        let handle = cx.update(|window, _| window.window_handle());
+        cx.simulate_window_decorations_change(handle, Decorations::Client { tiling: Tiling::default() });
+    }
+    cx.simulate_resize(size(px(width), px(HEIGHT)));
+    cx.run_until_parked();
+    (cx, view, calls, dir)
+}
+
+fn open_tabs(cx: &mut VisualTestContext, view: &gpui_kit::Entity<NotesWindow>, ids: &[&str]) {
+    for (i, id) in ids.iter().enumerate() {
+        view.update_in(cx, |w, window, cx| w.open_note(id, i > 0, window, cx));
+        cx.run_until_parked();
+    }
+}
+
+const BAND_BUTTONS: [&str; 5] = ["toggle-sidebar", "toggle-list", "hide-list", "tab-add", "source-button"];
+
+#[gpui_kit::test]
+fn every_band_button_is_32_by_27_with_6_above_and_below_in_the_row(cx: &mut TestAppContext) {
+    for (os, decorated) in [(Os::Windows, Decorated::ByTheSystem), (Os::Linux, Decorated::ByTheApp), (Os::MacOs, Decorated::ByTheSystem)] {
+        let (cx, view, _calls, _dir) = open_view(cx, os, decorated, WIDTH);
+        open_tabs(cx, &view, &["n-plan", "n-ideas"]);
+        for button in BAND_BUTTONS {
+            let b = bounds(cx, button);
+            assert_eq!((b.size.width, b.size.height), (BAND_BUTTON_W, BAND_CONTROL_H), "{os:?} {button}");
+            assert_eq!((b.top(), CAPTION_H - b.bottom()), (px(6.0), px(6.0)), "{os:?} {button}");
+        }
+        for tab in ["tab-0", "tab-1"] {
+            let b = bounds(cx, tab);
+            assert_eq!((b.size.height, b.top(), CAPTION_H - b.bottom()), (BAND_CONTROL_H, px(6.0), px(6.0)), "{os:?} {tab}");
+        }
+        assert_eq!(bounds(cx, "toggle-list").left() - bounds(cx, "toggle-sidebar").right(), px(4.0), "{os:?}: the pane toggles sit 4 apart");
+        assert!(bounds(cx, "sidebar-head-drag").size.width >= px(32.0), "{os:?}");
+        assert_eq!(bounds(cx, "list-filter").top(), px(6.0), "{os:?}: the filter field lines up with the buttons");
+    }
+}
+
+#[gpui_kit::test]
+fn with_drawn_captions_the_toolbar_ends_8_before_minimize(cx: &mut TestAppContext) {
+    for (os, decorated) in DRAWN_CAPTIONS {
+        let (cx, view, _calls, _dir) = open_view(cx, os, decorated, WIDTH);
+        open_tabs(cx, &view, &["n-plan"]);
+        assert_eq!(bounds(cx, "caption-minimize").left() - bounds(cx, "source-button").right(), px(8.0), "{os:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn twenty_open_tabs_in_a_narrow_window_leave_a_drag_gap_of_at_least_32(cx: &mut TestAppContext) {
+    for (os, decorated) in [(Os::Windows, Decorated::ByTheSystem), (Os::Linux, Decorated::ByTheApp), (Os::MacOs, Decorated::ByTheSystem)] {
+        let (cx, view, _calls, _dir) = open_view_of(cx, os, decorated, MIN_SIZE.0, twenty_notes);
+        let ids: Vec<String> = (0..20).map(|i| format!("n-{i}")).collect();
+        open_tabs(cx, &view, &ids.iter().map(String::as_str).collect::<Vec<_>>());
+        assert!(view.read_with(cx, |w, _| w.tab_title(19).is_some() && w.tab_title(20).is_none()), "{os:?}: twenty tabs are open");
+        assert!(bounds(cx, "band-drag").size.width >= px(32.0), "{os:?}: {:?}", bounds(cx, "band-drag"));
+        assert!(cx.debug_bounds("sidebar-head-drag").is_none_or(|b| b.size.width >= px(32.0)), "{os:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_press_just_outside_a_band_button_drags_the_window_and_one_on_it_does_not(cx: &mut TestAppContext) {
+    let (cx, view, calls, _dir) = open_view(cx, Os::Linux, Decorated::ByTheApp, WIDTH);
+    open_tabs(cx, &view, &["n-plan", "n-ideas"]);
+    for button in BAND_BUTTONS {
+        let b = bounds(cx, button);
+        for at in [point(b.center().x, b.top() - px(2.0)), point(b.center().x, b.bottom() + px(2.0)), point(b.right() + px(2.0), b.center().y)] {
+            drag(cx, at);
+            assert_eq!(*calls.borrow(), [WindowCall::Move], "{button}: a drag 2px outside at {at:?} moves the window");
+            calls.borrow_mut().clear();
+        }
+        drag(cx, b.center());
+        assert!(!calls.borrow().contains(&WindowCall::Move), "{button}: a drag on the button never moves the window");
+        calls.borrow_mut().clear();
+    }
+}
+
+#[gpui_kit::test]
+fn on_macos_a_160_wide_sidebar_keeps_its_band_line_at_its_edge(cx: &mut TestAppContext) {
+    let (cx, _view, _calls, _dir) = open_view_of(cx, Os::MacOs, Decorated::ByTheSystem, WIDTH, |dir| {
+        write_sample_library(dir, NOW).expect("written");
+        let file = dir.join(LIBRARY_FILE);
+        let mut library: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).expect("read")).expect("json");
+        library["settings"]["sidebarWidth"] = serde_json::json!(160);
+        std::fs::write(&file, library.to_string()).expect("written");
+    });
+    let sidebar = bounds(cx, "band-sidebar");
+    assert_eq!(sidebar.size.width, px(160.0));
+    assert_eq!(bounds(cx, "band-sidebar-line").right(), sidebar.right(), "the line stays at the sidebar's edge");
+    assert!(bounds(cx, "toggle-list").right() <= sidebar.right(), "the toggles fit");
 }

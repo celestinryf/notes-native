@@ -336,7 +336,7 @@ fn ctrl_backslash_hides_the_sidebar_and_the_left_edge_floats_it_back(cx: &mut Te
     assert_eq!(float.origin, point(px(8.0), px(8.0)), "an 8px margin from the window");
     assert_eq!(float.size, size(px(232.0), px(WIDE.1 - 16.0)));
     let header = bounds(cx, "toggle-sidebar");
-    assert!(float.contains(&header.origin) && header.top() == px(9.0), "the same header, inside the float's 1px line");
+    assert!(float.contains(&header.origin) && header.top() == px(15.0), "the same header, inside the float's 1px line, its toggle 6px down");
     assert!(drawn(cx, "toggle-list").is_some() && drawn(cx, "view-all").is_some(), "the same sidebar, with its header and its rows");
     assert_eq!(width(cx, "editor"), WIDE.0 - 300.0, "it floats over the page and moves nothing");
 
@@ -352,7 +352,7 @@ fn ctrl_backslash_hides_the_sidebar_and_the_left_edge_floats_it_back(cx: &mut Te
     assert!(!floating(cx));
     assert!(!panes(cx, &view).sidebar_collapsed(), "its toggle in the floating header docks it again");
     assert_eq!(width(cx, "sidebar"), 232.0);
-    assert_eq!(bounds(cx, "toggle-sidebar").origin, point(px(0.0), px(0.0)));
+    assert_eq!(bounds(cx, "toggle-sidebar").origin, point(px(0.0), px(6.0)));
 }
 
 #[gpui_kit::test]
@@ -528,13 +528,13 @@ fn the_cells_sit_top_left_in_the_band_and_the_hide_list_cell_at_the_list_heads_r
     let (cx, _view, _dir) = open(cx, WIDE);
     let sidebar = bounds(cx, "toggle-sidebar");
     let list = bounds(cx, "toggle-list");
-    assert_eq!(sidebar.origin, point(px(0.0), px(0.0)));
-    assert_eq!(sidebar.size, size(px(28.0), px(40.0)), "a cell as tall as the band");
-    assert_eq!(list.left(), sidebar.right());
+    assert_eq!(sidebar.origin, point(px(0.0), px(6.0)));
+    assert_eq!(sidebar.size, size(px(32.0), px(27.0)), "a rounded button 6px down in the band");
+    assert_eq!(list.left(), sidebar.right() + px(4.0));
     let hide = bounds(cx, "hide-list");
-    assert_eq!(hide.size, size(px(28.0), px(28.0)));
+    assert_eq!(hide.size, size(px(32.0), px(27.0)));
     assert_eq!(hide.right(), px(232.0 + 300.0 - 1.0 - 8.0), "8px in from the list's hairline");
-    assert_eq!(hide.center().y, px(20.0));
+    assert_eq!(hide.top(), px(6.0));
 }
 
 #[gpui_kit::test]
