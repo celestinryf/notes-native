@@ -18,6 +18,10 @@ mod long_folder;
 mod sample_png;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "support/measure.rs"]
+mod measure;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "support/github.rs"]
 mod github;
 
@@ -30,8 +34,8 @@ mod scenes {
     use std::sync::Arc;
 
     use gpui_kit::{
-        Bounds, Context, Focusable as _, HeadlessAppContext, KeyDownEvent, Keystroke, Modifiers, MouseMoveEvent, PlatformInput, Window, WindowAppearance, WindowBounds,
-        WindowOptions, point, px, size,
+        AppContext as _, Bounds, Context, Focusable as _, HeadlessAppContext, KeyDownEvent, Keystroke, Modifiers, MouseMoveEvent, PlatformInput, TestAppContext, TestDispatcher,
+        VisualTestContext, Window, WindowAppearance, WindowBounds, WindowOptions, point, px, size,
     };
     use notes_app::assets::{Assets, load_fonts};
     use notes_app::library::{OpenLibrary, open, sample_library, write_sample_library};
@@ -45,6 +49,7 @@ mod scenes {
     use super::github;
     use super::libraries::{open_at, write};
     use super::long_folder::with_long_folder;
+    use super::measure::{MEASURE_VAR, Output, candidates, library_words, measure, measuring, names, outputs, scan, write_measures};
     use super::sample_png::write_sample_png;
     use notes_core::git::Git;
     use notes_core::github::{DryMode, GitHubSession};
@@ -764,8 +769,61 @@ mod scenes {
         }
     }
 
-    fn render(shot: &Shot, theme: &str, appearance: WindowAppearance, library: &Path, out: &Path) {
-        let (width, height) = shot.size;
+    fn is_writable(shot: &Shot) -> bool {
+        matches!(shot.library, Library::Spelling | Library::Source | Library::Vault | Library::RemoteVault | Library::Writable | Library::History)
+    }
+
+    fn measure_at(shot: &Shot, theme: &str, appearance: WindowAppearance, library: &Path, file: &Path, (width, height): (f32, f32), candidates: &[&'static str]) {
+        let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, gpui_kit::platform::current_platform(true).text_system());
+        let session = session_for(shot.name);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            load_fonts(cx).expect("the bundled fonts load");
+            cx.set_global(WordSource(Rc::new(|| Some(Rc::new(SceneWords) as Rc<dyn Words>))));
+            cx.set_global(GithubSource(Rc::new(move || Arc::clone(&session))));
+        });
+        let fresh = tempfile::tempdir().expect("a scratch folder");
+        if is_writable(shot) {
+            copy_dir(library, fresh.path());
+        }
+        let opening = cx.update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.0), px(0.0)), size: size(px(width), px(height)) })),
+                focus: false,
+                show: false,
+                ..window::window_options(cx)
+            };
+            let opened = if is_writable(shot) { writable_at(fresh.path(), SCENE_NOW) } else { open_at(library, SCENE_NOW) };
+            window::open(opened, options, cx)
+        });
+        cx.run_until_parked();
+        let (handle, view) = cx.foreground_executor().block_test(opening).expect("the window opens");
+        cx.simulate_window_scale_factor_change(handle, 1.0);
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.follow_appearance(appearance, cx);
+                (shot.scene)(view, window, cx);
+            })
+        })
+        .expect("the window takes the scene");
+        cx.run_until_parked();
+        if shot.switch_view {
+            let keystroke = Keystroke::parse(if cfg!(target_os = "macos") { "cmd-e" } else { "ctrl-e" }).expect("a keystroke");
+            let event = PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false });
+            cx.update_window(handle, |_, window, cx| window.dispatch_event(event, cx)).expect("the window takes the key");
+            cx.run_until_parked();
+        }
+        let (x, y) = shot.pointer.unwrap_or((width + AWAY, -AWAY));
+        let event = PlatformInput::MouseMove(MouseMoveEvent { position: point(px(x), px(y)), pressed_button: None, modifiers: Modifiers::default() });
+        cx.update_window(handle, |_, window, cx| window.dispatch_event(event, cx)).expect("the window takes the pointer");
+        cx.run_until_parked();
+        let visual = &mut VisualTestContext::from_window(handle, &cx);
+        let found = measure(visual, shot.name, theme, (width, height), candidates);
+        write_measures(file, &found).expect("the measures save");
+        println!("scenes: wrote {}", file.display());
+    }
+
+    fn render_at(shot: &Shot, appearance: WindowAppearance, library: &Path, file: &Path, (width, height): (f32, f32)) {
         let mut cx = HeadlessAppContext::with_platform(gpui_kit::platform::current_platform(true).text_system(), Arc::new(Assets), gpui_kit::platform::current_headless_renderer);
         let session = session_for(shot.name);
         cx.update(|cx| {
@@ -774,7 +832,7 @@ mod scenes {
             cx.set_global(WordSource(Rc::new(|| Some(Rc::new(SceneWords) as Rc<dyn Words>))));
             cx.set_global(GithubSource(Rc::new(move || Arc::clone(&session))));
         });
-        let writable = matches!(shot.library, Library::Spelling | Library::Source | Library::Vault | Library::RemoteVault | Library::Writable | Library::History);
+        let writable = is_writable(shot);
         let fresh = tempfile::tempdir().expect("a scratch folder");
         if writable {
             copy_dir(library, fresh.path());
@@ -812,8 +870,7 @@ mod scenes {
         cx.update_window(handle, |_, window, cx| window.dispatch_event(event, cx)).expect("the window takes the pointer");
         cx.run_until_parked();
         let image = cx.capture_screenshot(handle).expect("the headless renderer draws the window");
-        let file = out.join(format!("{}-{theme}.png", shot.name));
-        image.save(&file).expect("the scene saves");
+        image.save(file).expect("the scene saves");
         println!("scenes: wrote {} (the scene drawn in {} ms)", file.display(), started.elapsed().as_millis());
     }
 
@@ -848,6 +905,8 @@ mod scenes {
             "dark": { "background": "#141a21", "text": "#e3e9ef", "accent": "#5b9bd5" },
         } });
         Store::new(scheme.path()).load().set_settings(&custom).expect("the custom colours are saved");
+        let source = scan(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"));
+        let mut named: std::collections::HashMap<PathBuf, Vec<&'static str>> = std::collections::HashMap::new();
         for shot in SCENES {
             let library = match shot.library {
                 Library::Sample => sample.path(),
@@ -863,8 +922,26 @@ mod scenes {
                 Library::History => history.as_path(),
                 Library::SchemeCustom => scheme.path(),
             };
+            let var = std::env::var_os(MEASURE_VAR);
+            let selectors: &[&'static str] = if measuring(var.as_deref()) {
+                named.entry(library.to_path_buf()).or_insert_with(|| {
+                    let words = std::fs::read_to_string(library.join(notes_app::library::LIBRARY_FILE))
+                        .ok()
+                        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                        .map(|l| library_words(&l))
+                        .unwrap_or_default();
+                    names(candidates(&source, &words))
+                })
+            } else {
+                &[]
+            };
             for (theme, appearance) in THEMES {
-                render(shot, theme, appearance, library, &out);
+                for output in outputs(shot.name, theme, shot.size, var.as_deref()) {
+                    match output {
+                        Output::Picture { file, size } => render_at(shot, appearance, library, &out.join(file), size),
+                        Output::Measures { file, size } => measure_at(shot, theme, appearance, library, &out.join(file), size, selectors),
+                    }
+                }
             }
         }
     }
