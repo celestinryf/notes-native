@@ -4,10 +4,25 @@ use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 
-use gpui_kit::{App, AppContext as _, RenderImage, Window};
+use gpui_kit::{App, AppContext as _, ClipboardEntry, ClipboardItem, RenderImage, Window};
 use image::{Frame, RgbaImage};
+use notes_core::attachments::PictureSource;
+use notes_core::files::image_mime;
 use notes_core::markdown::{Block, Inline, InlineKind};
 use notes_core::pictures::{ImageSrc, VaultPictures, broken_picture_title, data_uri_bytes, embed_of, missing_picture_title, resolve_image_src};
+
+pub fn clipboard_picture(item: &ClipboardItem) -> Option<PictureSource> {
+    if item.text().is_some_and(|text| !text.is_empty()) {
+        return None;
+    }
+    item.entries().iter().find_map(|entry| match entry {
+        ClipboardEntry::Image(image) => {
+            let ext = image.format.extension();
+            image_mime(ext).map(|_| PictureSource::Pasted { bytes: image.bytes.clone(), ext: ext.to_owned() })
+        }
+        _ => None,
+    })
+}
 
 pub const PICTURE_MAX_PX: u32 = 1600;
 pub const PIXEL_DENSITY: u32 = 2;

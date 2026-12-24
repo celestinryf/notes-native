@@ -1,4 +1,5 @@
 pub mod accelerator;
+pub mod attachments;
 pub mod books;
 pub mod dates;
 pub mod disk;

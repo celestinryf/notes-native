@@ -109,6 +109,12 @@ impl FileSteps {
         mtime_of(&*self.disk, file).ok_or_else(|| io::Error::new(ErrorKind::NotFound, "the new file vanished"))
     }
 
+    pub fn create_bytes(&mut self, file: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.disk.create_new(file, bytes)?;
+        self.undo.push(Undo::Created(file.to_path_buf()));
+        Ok(())
+    }
+
     pub fn move_path(&mut self, from: &Path, to: &Path) -> io::Result<()> {
         move_path(&*self.disk, from, to)?;
         self.undo.push(Undo::Moved { from: from.to_path_buf(), to: to.to_path_buf() });

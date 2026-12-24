@@ -5,17 +5,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::base::input::{
-    DiagnosticColors, Editor, EditorLineNumberRenderer, EditorState, InputEditorStyle, InputEvent, SpellChecker, TextDecoration, TextDecorationCollection, Textarea, TextareaState,
-    WrappingIndent,
+    DiagnosticColors, Editor, EditorLineNumberRenderer, EditorState, InputEditorStyle, InputEvent, Paste, SpellChecker, TextDecoration, TextDecorationCollection, Textarea,
+    TextareaState, WrappingIndent,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Edges, Entity, EventEmitter, FontFeatures, FontStyle, FontWeight, Global, HighlightStyle, KeyBinding, ListState, Pixels, Render, Role, ShapedLine,
-    SharedString, Subscription, Task, TextRun, TextStyle, UnderlineStyle, Window, actions, div, px, relative, svg,
+    AnyElement, App, Context, Edges, Entity, EventEmitter, ExternalPaths, FontFeatures, FontStyle, FontWeight, Global, HighlightStyle, KeyBinding, ListState, PathPromptOptions,
+    Pixels, Render, Role, ShapedLine, SharedString, Subscription, Task, TextRun, TextStyle, UnderlineStyle, Window, actions, div, px, relative, svg,
 };
 use icu_decimal::DecimalFormatter;
 use icu_decimal::input::Decimal;
 use icu_locale_core::Locale;
+use notes_core::attachments::{NOT_A_PICTURE, NOT_BACKED_UP, NOT_SHOWN_IN_NOTE, PictureSource, TOO_LARGE_FOR_NOTE, is_picture_file};
 use notes_core::dates::Dates;
 use notes_core::files::{FileKind, FileRef, ext_of, is_plain_text_file, is_table_file, is_viewer_only_file};
 use notes_core::js;
@@ -23,7 +24,7 @@ use notes_core::link_dialog::NOTE_SCHEME;
 use notes_core::locale::system_locale;
 use notes_core::model::Note;
 use notes_core::source_edit::{self, Edit, front_matter_lines, position};
-use notes_core::store::NotePatch;
+use notes_core::store::{NotePatch, StoreError};
 use notes_core::text::{count_lines, count_words};
 
 use crate::highlight::{Syntax, grammar_for, highlighter_factory};
@@ -32,7 +33,7 @@ use crate::live::{LiveEdited, LiveNote, LiveRequest};
 use crate::math_view::{Formulas, formulas_for};
 use crate::note_list::SCROLL_GUTTER;
 use crate::note_rows::away_mark;
-use crate::pictures::{PictureContext, Pictures};
+use crate::pictures::{PictureContext, Pictures, clipboard_picture};
 use crate::related::{RelatedEvent, RelatedPanel};
 use crate::rendered::{FollowFn, LinkTarget, RenderedNote, rendered_list, rendered_view};
 use crate::spelling::{CHECK_BUDGET, Prose, Spelling, words_for};
@@ -273,6 +274,16 @@ pub struct NoteSaved {
     pub id: String,
 }
 
+pub const PICTURE_FAILED: &str = "Could not add the picture: ";
+
+pub fn picture_error_text(err: &StoreError) -> String {
+    if [TOO_LARGE_FOR_NOTE, NOT_SHOWN_IN_NOTE, NOT_A_PICTURE].contains(&err.message.as_str()) { err.message.clone() } else { format!("{PICTURE_FAILED}{}", err.message) }
+}
+
+fn has_picture(paths: &ExternalPaths) -> bool {
+    paths.paths().iter().any(|p| is_picture_file(p))
+}
+
 pub fn save_error_text(message: &str) -> String {
     format!("Could not save: {message}. Retrying.")
 }
@@ -385,6 +396,7 @@ pub struct NoteView {
     save_timer: Option<Task<()>>,
     retry_timer: Option<Task<()>>,
     counting: Option<Task<()>>,
+    picking: Option<Task<()>>,
     source_mode: Option<bool>,
     pictures: Rc<Pictures>,
     formulas: Rc<Formulas>,
@@ -478,6 +490,7 @@ impl NoteView {
             save_timer: None,
             retry_timer: None,
             counting: None,
+            picking: None,
             source_mode: None,
             pictures: Rc::new(Pictures::default()),
             formulas: Rc::new(formulas_for(cx)),
@@ -761,7 +774,13 @@ impl NoteView {
             let formulas = self.formulas.clone();
             let entity = cx.new(|cx| LiveNote::new(library, id, text.clone(), theme, cx).with_pictures(pictures).with_formulas(formulas));
             self._live_note = Some(cx.subscribe(&entity, |this: &mut Self, _, _: &LiveEdited, cx| this.edited(cx)));
-            self._live_requests = Some(cx.subscribe(&entity, |_: &mut Self, _, request: &LiveRequest, cx| cx.emit(request.clone())));
+            self._live_requests = Some(cx.subscribe(&entity, |this: &mut Self, _, request: &LiveRequest, cx| match request {
+                LiveRequest::Picture(picture) => {
+                    this.insert_live_picture(picture.clone(), None, cx);
+                }
+                LiveRequest::PickPicture => this.pick_picture(cx),
+                other => cx.emit(other.clone()),
+            }));
             self._live_caret = Some(cx.observe(&entity, |_: &mut Self, _, cx| cx.notify()));
             self.live_note = Some(entity);
             self.body.update(cx, |body, cx| body.set_value(String::new(), window, cx));
@@ -1073,6 +1092,98 @@ impl NoteView {
         true
     }
 
+    fn picture_edit(&mut self, picture: PictureSource, text: &str, at: Range<usize>, cx: &mut Context<Self>) -> Option<Edit> {
+        if !self.editable {
+            return None;
+        }
+        let id = self.note.as_ref()?.id.clone();
+        let inserted = self.library.borrow_mut().store.insert_picture(&id, picture, text, at);
+        match inserted {
+            Ok(Some(inserted)) => {
+                self.save_timer = None;
+                self.dirty = false;
+                self.save = SaveState::Saved;
+                self.error = None;
+                self.pending.remove(&id);
+                self.note = Some(inserted.note);
+                if inserted.not_backed_up {
+                    cx.emit(LiveRequest::Notice(NOT_BACKED_UP));
+                }
+                self.related.update(cx, |related, cx| related.soon(cx));
+                cx.emit(NoteSaved { id });
+                Some(inserted.edit)
+            }
+            Ok(None) => None,
+            Err(err) => {
+                cx.emit(LiveRequest::Toast(picture_error_text(&err)));
+                cx.notify();
+                None
+            }
+        }
+    }
+
+    pub fn insert_live_picture(&mut self, picture: PictureSource, at: Option<usize>, cx: &mut Context<Self>) -> bool {
+        let Some(live) = self.live_note.clone() else { return false };
+        let (text, selection) = live.update(cx, |live, cx| {
+            live.commit_open_edit(cx);
+            (live.text().to_owned(), live.selection())
+        });
+        let at = at.map_or_else(|| selection.start.min(selection.end)..selection.start.max(selection.end), |at| at..at);
+        let Some(edit) = self.picture_edit(picture, &text, at, cx) else { return false };
+        live.update(cx, |live, cx| live.apply(edit, true, cx));
+        cx.notify();
+        true
+    }
+
+    pub fn insert_picture(&mut self, picture: PictureSource, at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.live_note.is_some() {
+            return self.insert_live_picture(picture, at, cx);
+        }
+        if !self.editable || !self.shows_markdown_source() {
+            return false;
+        }
+        let (text, selection) = {
+            let source = self.source.read(cx);
+            (source.value(), source.selected_range())
+        };
+        let Some(edit) = self.picture_edit(picture, &text, selection, cx) else { return false };
+        self.edit_source(window, cx, |_, _| Some(edit))
+    }
+
+    pub fn pick_picture(&mut self, cx: &mut Context<Self>) {
+        let Some(asked_for) = self.note.as_ref().map(|n| n.id.clone()) else { return };
+        let chosen = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+        self.picking = Some(cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                this.picking = None;
+                if this.note.as_ref().is_some_and(|n| n.id == asked_for)
+                    && let Some(path) = paths.into_iter().next()
+                {
+                    this.insert_live_picture(PictureSource::File(path), None, cx);
+                }
+            });
+        }));
+    }
+
+    fn paste_picture(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editable || !self.shows_markdown_source() {
+            return;
+        }
+        let Some(picture) = cx.read_from_clipboard().as_ref().and_then(clipboard_picture) else { return };
+        self.insert_picture(picture, None, window, cx);
+        cx.stop_propagation();
+    }
+
+    fn drop_pictures(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        let mut at = self.live_note.as_ref().and_then(|live| live.read(cx).index_at(window.mouse_position()));
+        for path in paths.paths().iter().filter(|p| is_picture_file(p)) {
+            if !self.insert_picture(PictureSource::File(path.clone()), at.take(), window, cx) {
+                break;
+            }
+        }
+    }
+
     fn wrap(&mut self, before: &'static str, after: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let wraps = self.note.as_deref().is_some_and(wraps_selection);
         if !wraps || !self.edit_source(window, cx, |text, selection| Some(source_edit::wrap_selection(text, selection, before, after))) {
@@ -1244,6 +1355,7 @@ impl NoteView {
                 .on_action(cx.listener(Self::indent))
                 .on_action(cx.listener(Self::outdent))
                 .on_action(cx.listener(Self::continue_list))
+                .capture_action(cx.listener(Self::paste_picture))
                 .child(Editor::new(&self.source).with_line_number_renderer(Gutter::of(t)))
                 .into_any_element();
         }
@@ -1288,7 +1400,16 @@ impl NoteView {
                             .flex()
                             .flex_col()
                             .child(self.header(note, narrow))
-                            .child(div().debug_selector(|| "note-body".into()).flex_1().min_h_0().w_full().child(self.body_element(cx)))
+                            .child(
+                                div()
+                                    .debug_selector(|| "note-body".into())
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .can_drop(|value, _, _| value.downcast_ref::<ExternalPaths>().is_some_and(has_picture))
+                                    .on_drop(cx.listener(Self::drop_pictures))
+                                    .child(self.body_element(cx)),
+                            )
                             .child(self.related.clone()),
                     )
                     .when(align != "right", |row| row.child(div().flex_1())),

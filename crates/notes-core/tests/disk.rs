@@ -22,6 +22,26 @@ fn an_atomic_write_replaces_the_file_and_leaves_no_temp_file() {
 }
 
 #[test]
+fn an_atomic_byte_write_keeps_every_byte_and_leaves_no_temp_file() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let target = dir.path().join("picture.png");
+    let bytes: Vec<u8> = (0..=255u8).chain([0, 0xff, b'\n', b'\r']).collect();
+    RealDisk.write_bytes_atomic(&target, &bytes).expect("written");
+    assert_eq!(fs::read(&target).expect("read"), bytes);
+    RealDisk.write_bytes_atomic(&target, b"\x89PNG").expect("replaced");
+    assert_eq!(fs::read(&target).expect("read"), b"\x89PNG");
+    assert!(!temp_path(&target).exists());
+}
+
+#[test]
+fn an_atomic_byte_write_into_a_missing_folder_fails_and_writes_nothing() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let target = dir.path().join("missing").join("picture.png");
+    RealDisk.write_bytes_atomic(&target, b"bytes").expect_err("no folder");
+    assert!(!dir.path().join("missing").exists());
+}
+
+#[test]
 fn reading_decodes_invalid_bytes_as_replacement_characters_like_node() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let file = dir.path().join("x.json");
