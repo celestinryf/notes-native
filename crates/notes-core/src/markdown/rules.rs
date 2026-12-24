@@ -11,7 +11,7 @@ use markdown_it::plugins::cmark::block::lheading::LHeadingScanner;
 use markdown_it::plugins::cmark::block::list::{BulletList, ListScanner, OrderedList};
 use markdown_it::plugins::cmark::block::paragraph::ParagraphScanner;
 use markdown_it::plugins::cmark::inline::escape::EscapeScanner;
-use markdown_it::plugins::extra::tables::TableScanner;
+use markdown_it::plugins::extra::tables::{TableCell, TableScanner};
 use markdown_it::{MarkdownIt, Node, NodeValue};
 
 use crate::files::{ext_of, image_mime};
@@ -58,6 +58,7 @@ impl NodeValue for MathBlock {}
 
 pub fn add(md: &mut MarkdownIt) {
     md.add_rule::<TabStops>().after::<BlockParserRule>().before::<InlineParserRule>();
+    md.add_rule::<EscapedPipes>().after::<TabStops>().before::<InlineParserRule>();
     md.inline.add_rule::<EscapedDollarScanner>().before::<EscapeScanner>();
     md.inline.add_rule::<MathInlineScanner>().before::<EscapeScanner>();
     md.inline.add_rule::<BackslashBeforeSpace>().before::<EscapeScanner>();
@@ -85,6 +86,38 @@ impl CoreRule for TabStops {
             }
         });
     }
+}
+
+struct EscapedPipes;
+
+impl CoreRule for EscapedPipes {
+    fn run(root: &mut Node, _: &MarkdownIt) {
+        let src = root.cast::<Root>().map(|r| r.content.clone()).unwrap_or_default();
+        root.walk_mut(|node, _| {
+            if !node.is::<TableCell>() {
+                return;
+            }
+            for child in &mut node.children {
+                if let Some(inline) = child.cast_mut::<InlineRoot>() {
+                    inline.mapping = around_escaped_pipes(&inline.mapping, &src);
+                }
+            }
+        });
+    }
+}
+
+fn around_escaped_pipes(mapping: &[(usize, usize)], src: &str) -> Vec<(usize, usize)> {
+    let b = src.as_bytes();
+    let mut out = Vec::with_capacity(mapping.len());
+    for &(at, from) in mapping {
+        if from > 0 && b.get(from) == Some(&b'|') && b[from - 1] == b'\\' {
+            out.push((at, from - 1));
+            out.push((at + 1, from + 1));
+        } else {
+            out.push((at, from));
+        }
+    }
+    out
 }
 
 fn with_tab_stops(content: &str, mapping: &[(usize, usize)], src: &str) -> Vec<(usize, usize)> {

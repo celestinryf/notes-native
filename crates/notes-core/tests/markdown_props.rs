@@ -162,6 +162,22 @@ fn check_note(note: &str) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+#[test]
+fn formatting_around_an_escaped_pipe_in_a_table_cell_fits_the_cell() {
+    for note in [
+        "planplan\u{1F389}**![[pic.png]]**\\| a | b |\n| --- | :-: |\n",
+        "| **\\|** | c |\n| --- | --- |\n",
+        "| ~~\\|~~ | c |\n| --- | --- |\n",
+        "| *\\|* | c |\n| --- | --- |\n",
+        "| \\|\\|**a** | c |\n| --- | --- |\n",
+        "| a\\\\| c |\n| --- | --- |\n",
+    ] {
+        if let Err(err) = check_note(note) {
+            panic!("{err}");
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 3000, ..ProptestConfig::default() })]
 
