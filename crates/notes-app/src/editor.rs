@@ -29,6 +29,7 @@ use notes_core::text::{count_lines, count_words};
 use crate::highlight::{Syntax, grammar_for, highlighter_factory};
 use crate::library::{OpenLibrary, SharedLibrary};
 use crate::live::{LiveEdited, LiveNote, LiveRequest};
+use crate::math_view::{Formulas, formulas_for};
 use crate::note_list::SCROLL_GUTTER;
 use crate::note_rows::away_mark;
 use crate::pictures::{PictureContext, Pictures};
@@ -386,6 +387,7 @@ pub struct NoteView {
     counting: Option<Task<()>>,
     source_mode: Option<bool>,
     pictures: Rc<Pictures>,
+    formulas: Rc<Formulas>,
     follow: FollowFn,
     _live_requests: Option<Subscription>,
     _live_caret: Option<Subscription>,
@@ -478,6 +480,7 @@ impl NoteView {
             counting: None,
             source_mode: None,
             pictures: Rc::new(Pictures::default()),
+            formulas: Rc::new(formulas_for(cx)),
             follow: {
                 let this = cx.weak_entity();
                 Rc::new(move |target, _: &mut Window, cx: &mut App| {
@@ -751,7 +754,8 @@ impl NoteView {
             let library = self.library.clone();
             let theme = self.theme;
             let pictures = self.pictures.clone();
-            let entity = cx.new(|cx| LiveNote::new(library, id, text.clone(), theme, cx).with_pictures(pictures));
+            let formulas = self.formulas.clone();
+            let entity = cx.new(|cx| LiveNote::new(library, id, text.clone(), theme, cx).with_pictures(pictures).with_formulas(formulas));
             self._live_note = Some(cx.subscribe(&entity, |this: &mut Self, _, _: &LiveEdited, cx| this.edited(cx)));
             self._live_requests = Some(cx.subscribe(&entity, |_: &mut Self, _, request: &LiveRequest, cx| cx.emit(request.clone())));
             self._live_caret = Some(cx.observe(&entity, |_: &mut Self, _, cx| cx.notify()));
@@ -1218,7 +1222,7 @@ impl NoteView {
             return div().size_full().child(live).into_any_element();
         }
         if let Some(rendered) = self.rendered.clone() {
-            return rendered_view(rendered, self.rendered_list.clone(), t, Some(self.pictures.clone()), Some(self.follow.clone()));
+            return rendered_view(rendered, self.rendered_list.clone(), t, Some(self.pictures.clone()), Some(self.formulas.clone()), Some(self.follow.clone()));
         }
         if self.shows_source {
             return div()

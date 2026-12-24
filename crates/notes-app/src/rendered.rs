@@ -12,10 +12,12 @@ use gpui_kit::{
 use notes_core::links::{wiki_link_label, wiki_link_name};
 use notes_core::live_marks::{Shown, shows_whole_source};
 use notes_core::markdown::{Align, Block, BlockKind, Inline, InlineKind, parse};
+use notes_core::math_engine::MathNode;
 
 use crate::editor::{BODY_LINE_HEIGHT, EDITOR_FONT, caret_color, selection_color, source_features};
+use crate::math_view::{DISPLAY_SPACE, EMPTY_DISPLAY, EMPTY_INLINE, EMPTY_SIZE, ERROR_UNDERLINE, Formula, Formulas, MathColors, MathElement, Placement, source_of};
 use crate::pictures::{Pictures, Slot};
-use crate::theme::{Color, FONT_DISPLAY, FONT_MONO, FONT_SANS, Mode, R_MD, R_XS, S1, S3, S4, S5, Theme};
+use crate::theme::{Color, FONT_DISPLAY, FONT_MONO, FONT_SANS, Mode, R_MD, R_SM, R_XS, S1, S2, S3, S4, S5, Theme};
 
 pub const PARAGRAPH_AFTER: f32 = 0.75;
 pub const HEADING_BEFORE: f32 = 1.5;
@@ -122,6 +124,7 @@ pub struct Look<'a> {
     pub pictures: Option<&'a Pictures>,
     pub on_task: Option<&'a TaskFn>,
     pub follow: Option<&'a FollowFn>,
+    pub math: Option<&'a Rc<Formulas>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -311,6 +314,7 @@ const QUIET: u16 = 128;
 const MONO: u16 = 256;
 const MARK: u16 = 512;
 const SELECTED: u16 = 1024;
+const FAILED: u16 = 2048;
 
 fn spans_of(inlines: &[Inline], look: &Look, out: &mut Vec<(Range<usize>, u16)>, breaks: &mut Vec<Range<usize>>) {
     for i in inlines {
@@ -322,7 +326,8 @@ fn spans_of(inlines: &[Inline], look: &Look, out: &mut Vec<(Range<usize>, u16)>,
             InlineKind::Link { .. } => LINK,
             InlineKind::WikiLink { raw, embed: false } => WIKI | if look.is_unresolved(raw) { UNRESOLVED } else { 0 },
             InlineKind::WikiLink { embed: true, .. } | InlineKind::Image { .. } => QUIET,
-            InlineKind::Math { .. } | InlineKind::Html { .. } => MONO,
+            InlineKind::Math { latex, display } => MONO | if look.has_failed(latex, *display) { FAILED } else { 0 },
+            InlineKind::Html { .. } => MONO,
             InlineKind::HardBreak => {
                 breaks.push(i.range.clone());
                 0
@@ -364,6 +369,9 @@ fn live_style(flags: u16, look: &Look, base: HighlightStyle) -> HighlightStyle {
     if on(MARK) {
         style.color = Some(t.fg_3.into());
         style.underline = None;
+    }
+    if on(FAILED) {
+        style = over(style, look.failed_style());
     }
     if on(SELECTED) {
         style.background_color = Some(selection_color(t).into());
@@ -427,9 +435,17 @@ fn live_element(range: &Range<usize>, inlines: &[Inline], look: &Look, live: &Li
 }
 
 fn live_box(range: &Range<usize>, inlines: &[Inline], look: &Look, live: &LiveLook, base: HighlightStyle, code: bool) -> gpui_kit::Div {
+    live_piece(range, inlines, look, live, base, code, true)
+}
+
+fn live_word(range: &Range<usize>, inlines: &[Inline], look: &Look, live: &LiveLook, base: HighlightStyle, last: bool) -> gpui_kit::Div {
+    live_piece(range, inlines, look, live, base, false, last)
+}
+
+fn live_piece(range: &Range<usize>, inlines: &[Inline], look: &Look, live: &LiveLook, base: HighlightStyle, code: bool, claim_end: bool) -> gpui_kit::Div {
     let (d, map) = live_drawn(range, inlines, look, live, base, code);
     let caret_color: gpui_kit::Hsla = caret_color(look.theme).into();
-    let caret = live.caret.filter(|c| map.claims(*c)).map(|c| map.to_display(c));
+    let caret = live.caret.filter(|c| map.claims(*c) && (claim_end || *c < range.end)).map(|c| map.to_display(c));
     let map = Rc::new(map);
     let mono: Vec<(Range<usize>, SharedString)> = d.mono.into_iter().map(|r| (r, SharedString::from(FONT_MONO))).collect();
     let text = if d.text.is_empty() { " ".to_owned() } else { d.text };
@@ -456,7 +472,24 @@ fn live_box(range: &Range<usize>, inlines: &[Inline], look: &Look, live: &LiveLo
     )
 }
 
-impl Look<'_> {
+impl<'a> Look<'a> {
+    pub fn with_math(self, math: Option<&'a Rc<Formulas>>) -> Self {
+        Self { math, ..self }
+    }
+
+    fn formula(&self, tex: &str, display: bool) -> Option<Formula> {
+        self.math.and_then(|m| m.formula(tex, display))
+    }
+
+    fn has_failed(&self, tex: &str, display: bool) -> bool {
+        matches!(self.formula(tex, display), Some(Formula::Failed(_)))
+    }
+
+    fn failed_style(&self) -> HighlightStyle {
+        let danger: gpui_kit::Hsla = self.theme.danger.into();
+        HighlightStyle { color: Some(danger), underline: Some(UnderlineStyle { thickness: ERROR_UNDERLINE, color: Some(danger), wavy: true }), ..HighlightStyle::default() }
+    }
+
     fn colored(&self, color: Color) -> HighlightStyle {
         HighlightStyle { color: Some(color.into()), ..HighlightStyle::default() }
     }
@@ -518,6 +551,7 @@ fn draw_inline(inline: &Inline, look: &Look, style: HighlightStyle, out: &mut Dr
             out.push(&wiki_link_label(raw), over(style, link), false);
             out.links.push((start..out.text.len(), LinkTarget::Wiki(raw.clone())));
         }
+        InlineKind::Math { latex, display } if look.has_failed(latex, *display) => out.push(look.source(&inline.range), over(style, look.failed_style()), true),
         InlineKind::Math { .. } => out.push(look.source(&inline.range), style, true),
         InlineKind::EscapedDollar => out.push("$", style, false),
         InlineKind::Html { html } => out.push(html, style, true),
@@ -671,8 +705,8 @@ fn base_style(ctx: Ctx, look: &Look) -> HighlightStyle {
 }
 
 fn inline_text(block: &Block, look: &Look, base: HighlightStyle) -> AnyElement {
-    if let Some(parts) = picture_parts(&block.range, &block.inlines, look) {
-        return parts_element(parts, look, base);
+    if let Some((parts, math)) = inline_parts(&block.range, &block.inlines, look) {
+        return parts_element(parts, math, look, base);
     }
     match look.live {
         Some(live) => live_element(&block.range, &block.inlines, look, live, base, false),
@@ -684,27 +718,46 @@ enum Part {
     Text(Range<usize>, Vec<Inline>),
     Picture(Arc<RenderImage>, f32, f32),
     Missing(usize, String, String),
+    Math { tex: String, display: bool, tree: Arc<MathNode> },
+    Empty { display: bool },
 }
 
-fn picture_parts(range: &Range<usize>, inlines: &[Inline], look: &Look) -> Option<Vec<Part>> {
-    let pictures = look.pictures?;
+fn math_part(inline: &Inline, look: &Look) -> Option<Part> {
+    let InlineKind::Math { latex, display } = &inline.kind else { return None };
+    look.math?;
+    if source_of(latex).is_empty() {
+        return Some(Part::Empty { display: *display });
+    }
+    match look.formula(latex, *display) {
+        Some(Formula::Ready(tree)) => Some(Part::Math { tex: latex.clone(), display: *display, tree }),
+        _ => None,
+    }
+}
+
+fn inline_parts(range: &Range<usize>, inlines: &[Inline], look: &Look) -> Option<(Vec<Part>, bool)> {
     let mut parts = Vec::new();
     let mut texts: Vec<Inline> = Vec::new();
     let mut from = range.start;
     let mut any = false;
+    let mut math = false;
     for inline in inlines {
         let shown = look.live.is_some_and(|live| inline.marks.iter().any(|m| live.shows_mark(m)));
-        let part = match pictures.slot(inline) {
-            Some(Slot::Ready { image, width, height }) if !shown => Some(Part::Picture(image, width, height)),
-            Some(Slot::Missing(title)) if !shown => match &inline.kind {
-                InlineKind::WikiLink { raw, .. } => Some(Part::Missing(inline.range.start, wiki_link_label(raw), title)),
-                _ => None,
-            },
-            _ => None,
+        let part = if shown {
+            None
+        } else {
+            match look.pictures.and_then(|p| p.slot(inline)) {
+                Some(Slot::Ready { image, width, height }) => Some(Part::Picture(image, width, height)),
+                Some(Slot::Missing(title)) => match &inline.kind {
+                    InlineKind::WikiLink { raw, .. } => Some(Part::Missing(inline.range.start, wiki_link_label(raw), title)),
+                    _ => None,
+                },
+                _ => math_part(inline, look),
+            }
         };
         match part {
             Some(part) => {
                 any = true;
+                math |= matches!(part, Part::Math { .. } | Part::Empty { .. });
                 if from < inline.range.start {
                     parts.push(Part::Text(from..inline.range.start, std::mem::take(&mut texts)));
                 }
@@ -721,13 +774,136 @@ fn picture_parts(range: &Range<usize>, inlines: &[Inline], look: &Look) -> Optio
     if from < range.end {
         parts.push(Part::Text(from..range.end, texts));
     }
-    Some(parts)
+    Some((parts, math))
 }
 
-fn parts_element(parts: Vec<Part>, look: &Look, base: HighlightStyle) -> AnyElement {
+fn line_break() -> AnyElement {
+    div().w_full().h(px(0.0)).into_any_element()
+}
+
+pub fn cut(d: &Drawn, range: Range<usize>) -> Drawn {
+    let clip = |r: &Range<usize>| (r.start.max(range.start) < r.end.min(range.end)).then(|| r.start.max(range.start) - range.start..r.end.min(range.end) - range.start);
+    Drawn {
+        text: d.text.get(range.clone()).unwrap_or("").to_owned(),
+        runs: d.runs.iter().filter_map(|(r, style)| clip(r).map(|r| (r, *style))).collect(),
+        mono: d.mono.iter().filter_map(clip).collect(),
+        links: d.links.iter().filter_map(|(r, target)| clip(r).map(|r| (r, target.clone()))).collect(),
+    }
+}
+
+pub fn words_of(text: &str) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut spaced = false;
+    for (at, c) in text.char_indices() {
+        if c == '\n' {
+            if at > start {
+                out.push(start..at);
+            }
+            out.push(at..at + 1);
+            start = at + 1;
+            spaced = false;
+        } else if c.is_whitespace() {
+            spaced = true;
+        } else if spaced {
+            if at > start {
+                out.push(start..at);
+            }
+            start = at;
+            spaced = false;
+        }
+    }
+    if text.len() > start {
+        out.push(start..text.len());
+    }
+    out
+}
+
+fn word_box(word: AnyElement) -> AnyElement {
+    div().debug_selector(|| "rendered-math-word".into()).flex().min_w_0().child(word).into_any_element()
+}
+
+pub fn ends_line(text: &str, words: &[Range<usize>], i: usize) -> bool {
+    i + 1 >= words.len() || words.get(i + 1).and_then(|next| text.get(next.clone())) == Some("\n")
+}
+
+pub fn formula_shown(inline: &Inline, look: &Look) -> bool {
+    matches!(math_part(inline, look), Some(Part::Math { .. }))
+}
+
+fn word_parts(range: &Range<usize>, inlines: &[Inline], look: &Look, base: HighlightStyle, row: gpui_kit::Div) -> gpui_kit::Div {
+    let mut row = row;
+    match look.live {
+        Some(live) => {
+            let (d, map) = live_drawn(range, inlines, look, live, base, false);
+            let words = words_of(&d.text);
+            let last = words.len().saturating_sub(1);
+            for (i, word) in words.iter().enumerate() {
+                if &d.text[word.clone()] == "\n" {
+                    row = row.child(line_break());
+                    continue;
+                }
+                let start = map.to_source(word.start);
+                let end = if i == last { range.end } else { map.to_source(word.end) };
+                let ends_line = ends_line(&d.text, &words, i);
+                row = row.child(word_box(live_word(&(start..end), inlines, look, live, base, ends_line).into_any_element()));
+            }
+        }
+        None => {
+            let d = drawn(inlines, look, base);
+            for word in words_of(&d.text) {
+                if &d.text[word.clone()] == "\n" {
+                    row = row.child(line_break());
+                    continue;
+                }
+                row = row.child(word_box(linked_text(cut(&d, word.clone()), range.start + word.start, look)));
+            }
+        }
+    }
+    row
+}
+
+fn math_colors(look: &Look) -> MathColors {
+    MathColors::of(look.theme, FONT_SANS)
+}
+
+fn empty_math(display: bool, look: &Look) -> AnyElement {
+    let mut d = Drawn::default();
+    let style = HighlightStyle { color: Some(look.theme.fg_3.into()), font_style: Some(FontStyle::Italic), ..HighlightStyle::default() };
+    d.push(if display { EMPTY_DISPLAY } else { EMPTY_INLINE }, style, false);
+    div().debug_selector(|| "rendered-math-empty".into()).flex().px(crate::math_view::INLINE_PAD).text_size(em(EMPTY_SIZE)).child(text_element(d)).into_any_element()
+}
+
+fn formula_element(look: &Look, tex: &str, display: bool, tree: Arc<MathNode>, placement: Placement) -> Option<MathElement> {
+    let formulas = look.math?;
+    Some(MathElement::new(Rc::clone(formulas), tex, display, tree, placement, math_colors(look)))
+}
+
+fn formula_box(element: MathElement) -> AnyElement {
+    div().debug_selector(|| "rendered-math-formula".into()).flex().flex_none().child(element).into_any_element()
+}
+
+fn math_inline(look: &Look, tex: &str, display: bool, tree: Arc<MathNode>) -> AnyElement {
+    let Some(element) = formula_element(look, tex, display, tree.clone(), if display { Placement::Display } else { Placement::Inline }) else { return div().into_any_element() };
+    if display {
+        div().debug_selector(|| "rendered-math-display".into()).w_full().flex().justify_center().my(em(DISPLAY_SPACE)).child(formula_box(element)).into_any_element()
+    } else {
+        div().debug_selector(|| "rendered-math-inline".into()).flex().flex_none().child(element).into_any_element()
+    }
+}
+
+fn parts_element(parts: Vec<Part>, math: bool, look: &Look, base: HighlightStyle) -> AnyElement {
     let t = look.theme;
-    let mut row = div().debug_selector(|| "rendered-picture-line".into()).w_full().flex().flex_row().flex_wrap().items_center();
+    let mut row = if math {
+        div().debug_selector(|| "rendered-math-line".into()).w_full().flex().flex_row().flex_wrap().items_baseline()
+    } else {
+        div().debug_selector(|| "rendered-picture-line".into()).w_full().flex().flex_row().flex_wrap().items_center()
+    };
     for part in parts {
+        if math && let Part::Text(range, inlines) = &part {
+            row = word_parts(range, inlines, look, base, row);
+            continue;
+        }
         row = row.child(match part {
             Part::Text(range, inlines) => match look.live {
                 Some(live) => live_box(&range, &inlines, look, live, base, false).min_w_0().into_any_element(),
@@ -736,6 +912,7 @@ fn parts_element(parts: Vec<Part>, look: &Look, base: HighlightStyle) -> AnyElem
             Part::Picture(image, width, height) => img(ImageSource::Render(image))
                 .debug_selector(|| "rendered-picture".into())
                 .flex_none()
+                .self_center()
                 .w(px(width))
                 .h(px(height))
                 .max_w_full()
@@ -754,9 +931,40 @@ fn parts_element(parts: Vec<Part>, look: &Look, base: HighlightStyle) -> AnyElem
                     .tooltip(crate::window::tip(title, t))
                     .into_any_element()
             }
+            Part::Math { tex, display, tree } => math_inline(look, &tex, display, tree),
+            Part::Empty { display } => empty_math(display, look),
         });
     }
     row.into_any_element()
+}
+
+fn math_block_element(block: &Block, latex: &str, look: &Look) -> AnyElement {
+    let shell = div().debug_selector(|| "rendered-math-block".into()).w_full().rounded(R_SM).py(S2).px(S3);
+    if source_of(latex).is_empty() && look.math.is_some() {
+        return shell.flex().justify_center().child(empty_math(true, look)).into_any_element();
+    }
+    match look.formula(latex, true) {
+        Some(Formula::Ready(tree)) => match formula_element(look, latex, true, tree, Placement::Display) {
+            Some(element) => shell
+                .child(
+                    div()
+                        .id(("rendered-math-block", block.range.start))
+                        .w_full()
+                        .overflow_x_scroll()
+                        .flex()
+                        .flex_row()
+                        .child(div().flex_none().min_w_full().flex().justify_center().child(formula_box(element))),
+                )
+                .into_any_element(),
+            None => mono_element(look.source(&block.range)),
+        },
+        Some(Formula::Failed(_)) => {
+            let mut d = Drawn::default();
+            d.push(look.source(&block.range), look.failed_style(), true);
+            div().w_full().font_features(source_features()).child(text_element(d)).into_any_element()
+        }
+        _ => mono_element(look.source(&block.range)),
+    }
 }
 
 fn source_block(block: &Block, look: &Look, live: &LiveLook) -> AnyElement {
@@ -796,7 +1004,7 @@ fn block_element(block: &Block, look: &Look, ctx: Ctx) -> AnyElement {
         BlockKind::ListItem { .. } => stacked(&block.children, look, Ctx { place: Place::Item, ..ctx }),
         BlockKind::CodeFence { .. } | BlockKind::IndentedCode { .. } if look.live.is_some() => live_code_element(block, look),
         BlockKind::CodeFence { code, .. } | BlockKind::IndentedCode { code } => code_element(code.strip_suffix('\n').unwrap_or(code), block.range.start, look),
-        BlockKind::MathBlock { .. } => mono_element(look.source(&block.range)),
+        BlockKind::MathBlock { latex } => math_block_element(block, latex, look),
         BlockKind::Html { html } => mono_element(html.strip_suffix('\n').unwrap_or(html)),
         BlockKind::Rule => div().w_full().h(px(1.0)).bg(t.line_2).into_any_element(),
         BlockKind::Table => table_element(block, look, ctx),
@@ -1027,7 +1235,7 @@ impl RenderedNote {
     }
 
     pub fn look<'a>(&'a self, theme: &'static Theme, pictures: Option<&'a Pictures>, follow: Option<&'a FollowFn>) -> Look<'a> {
-        Look { theme, note: &self.text, unresolved: &self.unresolved, live: None, pictures, on_task: None, follow }
+        Look { theme, note: &self.text, unresolved: &self.unresolved, live: None, pictures, on_task: None, follow, math: None }
     }
 
     pub fn row(&self, ix: usize, theme: &'static Theme) -> AnyElement {
@@ -1067,7 +1275,14 @@ pub fn rendered_list() -> ListState {
     ListState::new(0, ListAlignment::Top, LIST_OVERDRAW)
 }
 
-pub fn rendered_view(note: Rc<RenderedNote>, state: ListState, theme: &'static Theme, pictures: Option<Rc<Pictures>>, follow: Option<FollowFn>) -> AnyElement {
+pub fn rendered_view(
+    note: Rc<RenderedNote>,
+    state: ListState,
+    theme: &'static Theme,
+    pictures: Option<Rc<Pictures>>,
+    formulas: Option<Rc<Formulas>>,
+    follow: Option<FollowFn>,
+) -> AnyElement {
     div()
         .debug_selector(|| "rendered-view".into())
         .size_full()
@@ -1080,7 +1295,10 @@ pub fn rendered_view(note: Rc<RenderedNote>, state: ListState, theme: &'static T
                 if let (Some(pictures), Some(block)) = (&pictures, note.blocks.get(ix)) {
                     pictures.want_block(block, window, cx);
                 }
-                block_row(&note.blocks, &note.gaps, ix, &note.look(theme, pictures.as_deref(), follow.as_ref()))
+                if let (Some(formulas), Some(block)) = (&formulas, note.blocks.get(ix)) {
+                    formulas.want_block(block, window, cx);
+                }
+                block_row(&note.blocks, &note.gaps, ix, &note.look(theme, pictures.as_deref(), follow.as_ref()).with_math(formulas.as_ref()))
             })
             .size_full(),
         )

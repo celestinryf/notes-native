@@ -29,6 +29,10 @@ globalThis.notesMath = (function () {
       if (n.attributes) out.attributes = strings(n.attributes);
       for (const key of NUMBERS) if (typeof n[key] === 'number') out[key] = n[key];
       for (const key of TEXTS) if (typeof n[key] === 'string') out[key] = well(n[key]);
+      if (out.kind === 'path' && typeof n.toMarkup === 'function') {
+        const found = /\sd="([^"]*)"/.exec(n.toMarkup());
+        if (found) out.data = well(found[1]);
+      }
       out.children = [];
       nodes.push(out);
       if (parent >= 0) nodes[parent].children.push(at);

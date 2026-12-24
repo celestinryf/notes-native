@@ -68,6 +68,7 @@ mod scenes {
         Source,
         Spelling,
         Table,
+        ManyFormulas,
         Vault,
         RemoteVault,
         Writable,
@@ -103,6 +104,9 @@ mod scenes {
         Shot { name: "spelling", library: Library::Spelling, size: FULL, scene: spelling, pointer: None, switch_view: false },
         Shot { name: "short-note", library: Library::Sample, size: FULL, scene: short_note, pointer: None, switch_view: false },
         Shot { name: "table-aligned", library: Library::Table, size: FULL, scene: short_note, pointer: None, switch_view: false },
+        Shot { name: "math", library: Library::Sample, size: FULL, scene: physics_note, pointer: None, switch_view: false },
+        Shot { name: "math-live", library: Library::Writable, size: FULL, scene: physics_note, pointer: None, switch_view: false },
+        Shot { name: "math-many", library: Library::ManyFormulas, size: FULL, scene: short_note, pointer: None, switch_view: false },
         Shot { name: "search", library: Library::Sample, size: FULL, scene: search, pointer: None, switch_view: false },
         Shot { name: "list-search", library: Library::Sample, size: FULL, scene: list_search, pointer: None, switch_view: false },
         Shot { name: "palette", library: Library::Sample, size: FULL, scene: palette, pointer: None, switch_view: false },
@@ -203,6 +207,19 @@ mod scenes {
         if let Some(notes) = library["notes"].as_array_mut() {
             for note in notes.iter_mut().filter(|n| n["id"] == "n-groceries") {
                 note["body"] = json!(ALIGNED_TABLE);
+            }
+        }
+        library
+    }
+
+    const MANY_FORMULAS: usize = 500;
+
+    fn with_many_formulas(now: i64) -> Value {
+        let body: String = (0..MANY_FORMULAS).map(|i| format!("Step {i}: $x_{{{i}}} = \\frac{{{i}}}{{2}} + \\sqrt{{{i}}}$\n\n")).collect();
+        let mut library = sample_library(now);
+        if let Some(notes) = library["notes"].as_array_mut() {
+            for note in notes.iter_mut().filter(|n| n["id"] == "n-groceries") {
+                note["body"] = json!(body);
             }
         }
         library
@@ -586,6 +603,10 @@ mod scenes {
         view.open_note("n-groceries", false, window, cx);
     }
 
+    fn physics_note(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-math", false, window, cx);
+    }
+
     fn type_filter(view: &mut NotesWindow, text: &str, window: &mut Window, cx: &mut Context<NotesWindow>) {
         let list = view.note_list().clone();
         let filter = list.read(cx).filter().clone();
@@ -731,6 +752,7 @@ mod scenes {
         cx.run_until_parked();
         let (handle, view) = cx.foreground_executor().block_test(opening).expect("the window opens");
         cx.simulate_window_scale_factor_change(handle, 1.0);
+        let started = std::time::Instant::now();
         cx.update_window(handle, |_, window, cx| {
             view.update(cx, |view, cx| {
                 view.follow_appearance(appearance, cx);
@@ -752,7 +774,7 @@ mod scenes {
         let image = cx.capture_screenshot(handle).expect("the headless renderer draws the window");
         let file = out.join(format!("{}-{theme}.png", shot.name));
         image.save(&file).expect("the scene saves");
-        println!("scenes: wrote {}", file.display());
+        println!("scenes: wrote {} (the scene drawn in {} ms)", file.display(), started.elapsed().as_millis());
     }
 
     pub fn run() {
@@ -769,6 +791,8 @@ mod scenes {
         write(trip.path(), &with_trip_notes(SCENE_NOW));
         let table = tempfile::tempdir().expect("a scratch folder");
         write(table.path(), &with_aligned_table(SCENE_NOW));
+        let many = tempfile::tempdir().expect("a scratch folder");
+        write(many.path(), &with_many_formulas(SCENE_NOW));
         let writable = tempfile::tempdir().expect("a scratch folder");
         write_sample_library(writable.path(), SCENE_NOW).expect("the sample library is written");
         let garden = tempfile::tempdir().expect("a scratch folder");
@@ -792,6 +816,7 @@ mod scenes {
                 Library::Source => files.path(),
                 Library::Spelling => trip.path(),
                 Library::Table => table.path(),
+                Library::ManyFormulas => many.path(),
                 Library::Vault => garden.path(),
                 Library::RemoteVault => remote_vault.path(),
                 Library::Writable => writable.path(),
