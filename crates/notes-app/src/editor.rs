@@ -584,6 +584,10 @@ impl NoteView {
         }
     }
 
+    pub fn formulas(&self) -> &Rc<Formulas> {
+        &self.formulas
+    }
+
     pub fn rendered(&self) -> Option<&Rc<RenderedNote>> {
         self.rendered.as_ref()
     }
@@ -920,6 +924,7 @@ impl NoteView {
         }
         if let Some(live) = self.live_note.clone() {
             live.update(cx, |live, cx| {
+                live.commit_open_edit(cx);
                 let all = 0..live.text().len();
                 live.apply(Edit { range: all, text: text.to_owned(), selection: 0..0 }, true, cx);
             });

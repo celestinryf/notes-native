@@ -66,13 +66,28 @@ fn double_brackets_open_the_note_picker_up_to_sixty_characters() {
 }
 
 #[test]
-fn an_empty_query_keeps_the_menu_order_without_formula() {
+fn an_empty_query_keeps_notes_app_menu_order() {
     let titles: Vec<&str> = slash_items("").iter().map(|i| i.title).collect();
     assert_eq!(
         titles,
-        ["Heading 1", "Heading 2", "Heading 3", "Text", "Checklist", "Bulleted list", "Numbered list", "Quote", "Code block", "Table", "Divider", "Today's date", "Link to a note"]
+        [
+            "Heading 1",
+            "Heading 2",
+            "Heading 3",
+            "Text",
+            "Checklist",
+            "Bulleted list",
+            "Numbered list",
+            "Quote",
+            "Code block",
+            "Table",
+            "Divider",
+            "Formula",
+            "Today's date",
+            "Link to a note"
+        ]
     );
-    assert!(SLASH_ITEMS.iter().all(|i| i.title != "Formula"));
+    assert_eq!(SLASH_ITEMS.iter().filter(|i| i.title == "Formula").count(), 1);
 }
 
 #[test]

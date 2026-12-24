@@ -4,6 +4,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::markdown::{Block, BlockKind, Inline, InlineKind};
+use crate::math_edit::EMPTY_BLOCK;
 use crate::search::fuzzy_score;
 use crate::source_edit::Edit;
 
@@ -50,6 +51,7 @@ pub enum BlockItem {
     Code,
     Table,
     Divider,
+    Formula,
     Date,
     Link,
 }
@@ -67,7 +69,7 @@ const fn slash(item: BlockItem, title: &'static str, icon: &'static str, keys: &
     SlashItem { item, title, icon, keys, words }
 }
 
-pub const SLASH_ITEMS: [SlashItem; 13] = [
+pub const SLASH_ITEMS: [SlashItem; 14] = [
     slash(BlockItem::Heading1, "Heading 1", "type", "# ", "title big"),
     slash(BlockItem::Heading2, "Heading 2", "type", "## ", "subtitle section"),
     slash(BlockItem::Heading3, "Heading 3", "type", "### ", "small heading"),
@@ -79,6 +81,7 @@ pub const SLASH_ITEMS: [SlashItem; 13] = [
     slash(BlockItem::Code, "Code block", "code-xml", "```", "snippet pre monospace"),
     slash(BlockItem::Table, "Table", "layout-grid", "", "grid rows columns"),
     slash(BlockItem::Divider, "Divider", "minus", "---", "rule line separator hr"),
+    slash(BlockItem::Formula, "Formula", "sigma", "$$ ", "math equation latex tex katex"),
     slash(BlockItem::Date, "Today's date", "bell", "", "now day time"),
     slash(BlockItem::Link, "Link to a note", "link", "[[", "note reference wiki"),
 ];
@@ -222,6 +225,11 @@ fn own_block(text: &str, line: &Line<'_>, at: usize, block: &str, caret_in_block
     Edit { range: line.start..line.end, text: out, selection: caret..caret }
 }
 
+pub fn formula_block(text: &str, at: usize) -> Edit {
+    let line = line_at(text, at);
+    own_block(text, &line, at.max(line.content), EMPTY_BLOCK, 0)
+}
+
 pub fn apply_item(text: &str, trigger: &Range<usize>, item: BlockItem, today: &str) -> Edit {
     let removed = Edit { range: trigger.clone(), text: String::new(), selection: trigger.start..trigger.start }.apply(text);
     let at = trigger.start;
@@ -268,6 +276,7 @@ pub fn apply_item(text: &str, trigger: &Range<usize>, item: BlockItem, today: &s
             Edit { range: line.start..line.end, text: out, selection: caret..caret }
         }
         BlockItem::Table => own_block(&removed, &line, at.max(line.content), TABLE, TABLE_FIRST_CELL),
+        BlockItem::Formula => formula_block(&removed, at),
         _ => own_block(&removed, &line, at.max(line.content), RULE, usize::MAX),
     };
     compose(inner)

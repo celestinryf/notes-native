@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, FontStyle, FontWeight, HighlightStyle, ImageSource, InteractiveText, ListAlignment, ListState, MouseButton, ObjectFit, Pixels, RenderImage, SharedString,
-    StrikethroughStyle, StyledText, TextLayout, UnderlineStyle, Window, canvas, div, fill, img, list, point, px, relative, size, svg,
+    AnyElement, App, Bounds, FontStyle, FontWeight, HighlightStyle, ImageSource, InteractiveText, ListAlignment, ListState, MouseButton, MouseDownEvent, ObjectFit, Pixels,
+    RenderImage, SharedString, StrikethroughStyle, StyledText, TextLayout, UnderlineStyle, Window, canvas, div, fill, img, list, point, px, relative, size, svg,
 };
 use notes_core::links::{wiki_link_label, wiki_link_name};
 use notes_core::live_marks::{Shown, shows_whole_source};
@@ -206,18 +206,41 @@ pub struct Hit {
     pub layout: TextLayout,
 }
 
+pub type FormulaFn = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+pub type FormulaBoxes = Rc<RefCell<Vec<(usize, Bounds<Pixels>)>>>;
+
 pub struct LiveLook {
     pub shown: Shown,
     pub selection: Range<usize>,
     pub caret: Option<usize>,
     pub hits: Rc<RefCell<Vec<Hit>>>,
+    pub on_formula: Option<FormulaFn>,
+    pub boxes: FormulaBoxes,
+    pub editing: Option<usize>,
     hidden: RefCell<Vec<Range<usize>>>,
     covered: RefCell<Vec<usize>>,
 }
 
 impl LiveLook {
     pub fn new(shown: Shown, selection: Range<usize>, caret: Option<usize>, hits: Rc<RefCell<Vec<Hit>>>) -> Self {
-        Self { shown, selection, caret, hits, hidden: RefCell::new(Vec::new()), covered: RefCell::new(Vec::new()) }
+        Self {
+            shown,
+            selection,
+            caret,
+            hits,
+            on_formula: None,
+            boxes: Rc::new(RefCell::new(Vec::new())),
+            editing: None,
+            hidden: RefCell::new(Vec::new()),
+            covered: RefCell::new(Vec::new()),
+        }
+    }
+
+    pub fn with_formulas(mut self, on_formula: FormulaFn, boxes: FormulaBoxes, editing: Option<usize>) -> Self {
+        self.on_formula = Some(on_formula);
+        self.boxes = boxes;
+        self.editing = editing;
+        self
     }
 
     pub fn cover(&self, text: &str, block: &Block) {
@@ -718,18 +741,18 @@ enum Part {
     Text(Range<usize>, Vec<Inline>),
     Picture(Arc<RenderImage>, f32, f32),
     Missing(usize, String, String),
-    Math { tex: String, display: bool, tree: Arc<MathNode> },
-    Empty { display: bool },
+    Math { at: usize, tex: String, display: bool, tree: Arc<MathNode> },
+    Empty { at: usize, display: bool },
 }
 
 fn math_part(inline: &Inline, look: &Look) -> Option<Part> {
     let InlineKind::Math { latex, display } = &inline.kind else { return None };
     look.math?;
     if source_of(latex).is_empty() {
-        return Some(Part::Empty { display: *display });
+        return Some(Part::Empty { at: inline.range.start, display: *display });
     }
     match look.formula(latex, *display) {
-        Some(Formula::Ready(tree)) => Some(Part::Math { tex: latex.clone(), display: *display, tree }),
+        Some(Formula::Ready(tree)) => Some(Part::Math { at: inline.range.start, tex: latex.clone(), display: *display, tree }),
         _ => None,
     }
 }
@@ -931,14 +954,49 @@ fn parts_element(parts: Vec<Part>, math: bool, look: &Look, base: HighlightStyle
                     .tooltip(crate::window::tip(title, t))
                     .into_any_element()
             }
-            Part::Math { tex, display, tree } => math_inline(look, &tex, display, tree),
-            Part::Empty { display } => empty_math(display, look),
+            Part::Math { at, tex, display, tree } => editable(math_inline(look, &tex, display, tree), at, display, look),
+            Part::Empty { at, display } => editable(empty_math(display, look), at, display, look),
         });
     }
     row.into_any_element()
 }
 
+fn editable(formula: AnyElement, at: usize, full: bool, look: &Look) -> AnyElement {
+    let Some(live) = look.live else { return formula };
+    let Some(on_formula) = live.on_formula.clone() else { return formula };
+    let t = look.theme;
+    let boxes = Rc::clone(&live.boxes);
+    let editing = live.editing == Some(at);
+    div()
+        .debug_selector(move || format!("rendered-formula-{at}"))
+        .when(full, |d| d.w_full())
+        .when(!full, |d| d.flex().flex_none())
+        .rounded(if full { R_SM } else { R_XS })
+        .cursor_pointer()
+        .when(editing, |d| d.bg(t.selected))
+        .when(!editing, |d| d.hover(move |s| s.bg(t.hover)))
+        .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, window, cx| {
+            let mods = &event.modifiers;
+            if mods.control || mods.platform || mods.shift || mods.alt {
+                return;
+            }
+            cx.stop_propagation();
+            on_formula(at, window, cx);
+        })
+        .on_children_prepainted(move |bounds, _, _| {
+            if let Some(found) = bounds.first() {
+                boxes.borrow_mut().push((at, *found));
+            }
+        })
+        .child(formula)
+        .into_any_element()
+}
+
 fn math_block_element(block: &Block, latex: &str, look: &Look) -> AnyElement {
+    editable(math_block_shell(block, latex, look), block.range.start, true, look)
+}
+
+fn math_block_shell(block: &Block, latex: &str, look: &Look) -> AnyElement {
     let shell = div().debug_selector(|| "rendered-math-block".into()).w_full().rounded(R_SM).py(S2).px(S3);
     if source_of(latex).is_empty() && look.math.is_some() {
         return shell.flex().justify_center().child(empty_math(true, look)).into_any_element();
