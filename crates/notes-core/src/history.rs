@@ -13,14 +13,17 @@ pub mod views;
 pub use pull::{PullFailure, Pulled, StageEntry, TreeChange, conflict_name, parse_diff_tree, parse_merge_tree, stamp_of};
 
 use crate::disk::{Disk, RealDisk};
+use crate::files::IMAGE_EXT;
 use crate::git::{AUTHOR, Git, GitCode, GitRun, RunOptions};
 use crate::github::is_auth_failure;
 use crate::js::{js_regex, len16};
+use crate::pictures::is_picture_name;
 use crate::vault_files::{MAX_TEXT_BYTES, NOTE_FILE_EXT};
 use crate::version_timing::{DEFAULT_TIMING, VersionClock, VersionTiming};
 
 const COPY_RETRIES: u32 = 8;
 pub const LINKED_DIR: &str = ".linked";
+pub const MAX_PICTURE_BYTES: u64 = 25 * 1024 * 1024;
 const STALE_LOCK_MS: u128 = 10_000;
 const COMMIT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const LONG_TIMEOUT: Duration = Duration::from_secs(120);
@@ -37,9 +40,18 @@ pub fn note_exts() -> Vec<&'static str> {
     NOTE_FILE_EXT.iter().copied().chain(["mdlock"]).collect()
 }
 
+fn any_case(ext: &str) -> String {
+    ext.chars().map(|c| if c.is_ascii_lowercase() { format!("[{c}{}]", c.to_ascii_uppercase()) } else { c.to_string() }).collect()
+}
+
+pub fn is_picture_path(rel: &str) -> bool {
+    is_picture_name(rel.rsplit('/').next().unwrap_or(rel))
+}
+
 pub fn tree_exclude() -> String {
     let mut lines = vec!["*".to_owned(), "!*/".to_owned()];
     lines.extend(note_exts().iter().map(|ext| format!("!*.{ext}")));
+    lines.extend(IMAGE_EXT.iter().map(|ext| format!("!*.{}", any_case(ext))));
     lines.extend([".trash/".to_owned(), ".obsidian/".to_owned()]);
     lines.join("\n") + "\n"
 }
@@ -650,11 +662,27 @@ impl History {
         if moves.is_empty() { tracked } else { self.in_tree(tree, &["update-index", "-z", "--index-info"], Some(LONG_TIMEOUT), Some(&moves)) }
     }
 
-    fn add_tree(&self, tree: &Path) -> GitRun {
-        let exclude_linked = format!(":(exclude){LINKED_DIR}");
+    fn pictures_over_cap(&self, tree: &Path) -> Result<Vec<String>, GitRun> {
+        let listed = self.in_tree(tree, &["ls-files", "-z", "-c", "-o", "--exclude-standard"], Some(LONG_TIMEOUT), None);
+        if !listed.ok() {
+            return Err(listed);
+        }
+        Ok(listed
+            .stdout
+            .split('\0')
+            .filter(|rel| !rel.is_empty() && is_picture_path(rel) && rel.split('/').next() != Some(LINKED_DIR))
+            .filter(|rel| fs::metadata(rel.split('/').fold(tree.to_path_buf(), |at, part| at.join(part))).map_or(0, |m| m.len()) > MAX_PICTURE_BYTES)
+            .map(str::to_owned)
+            .collect())
+    }
+
+    fn add_tree(&self, tree: &Path, left_out: &[String]) -> GitRun {
+        let mut pathspecs = vec![".".to_owned(), format!(":(exclude){LINKED_DIR}")];
+        pathspecs.extend(left_out.iter().map(|rel| format!(":(exclude,literal){rel}")));
+        let pathspecs = pathspecs.join("\0");
         let mut pass = 0;
         loop {
-            let added = self.in_tree(tree, &["add", "-A", "--", ".", &exclude_linked], Some(LONG_TIMEOUT), None);
+            let added = self.in_tree(tree, &["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], Some(LONG_TIMEOUT), Some(&pathspecs));
             let file = self.tree_exclude_file();
             let have = fs::read_to_string(&file).unwrap_or_default();
             let known: Vec<&str> = have.split('\n').collect();
@@ -705,7 +733,11 @@ impl History {
         if !respelled.ok() {
             return Ok(Some(respelled));
         }
-        let added = self.add_tree(&tree);
+        let big = match self.pictures_over_cap(&tree) {
+            Ok(big) => big,
+            Err(failed) => return Ok(Some(failed)),
+        };
+        let added = self.add_tree(&tree, &big);
         if !added.ok() {
             return Ok(Some(added));
         }
