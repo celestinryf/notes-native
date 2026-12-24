@@ -161,7 +161,8 @@ fn deep_formulas_lay_out_like_any_other() {
 fn braces_nested_a_thousand_deep_lay_out_and_far_deeper_stop_with_an_error() {
     let engine = MathEngine::new();
     let thousand = "{".repeat(1000) + "x" + &"}".repeat(1000);
-    assert!(engine.layout(&thousand, false).is_ok(), "notes-app lays out 1000 nested braces too");
+    let laid = engine.layout(&thousand, false);
+    assert!(laid.is_ok(), "notes-app lays out 1000 nested braces too: {:?}", laid.err());
     let deeper = "{".repeat(20_000) + "x" + &"}".repeat(20_000);
     let overflow = "Maximum call stack size exceeded";
     assert_eq!(engine.layout(&deeper, false).err().as_deref(), Some(overflow), "QuickJS runs out of stack and says so, as V8 does at 2000");
