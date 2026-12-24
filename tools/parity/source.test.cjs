@@ -125,3 +125,14 @@ test('the math tree names every kind of KaTeX node it can meet', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('the math generator lists every class and style key its trees use, once each and sorted', () => {
+  const { inventory } = require('./make-math-fixtures.cjs');
+  const listed = inventory([
+    { nodes: [{ classes: ['mord', ''], style: { height: '1em' } }, { classes: ['katex', 'mord'], style: {} }] },
+    { threw: 'boom' },
+    { nodes: [{ style: { top: '0' } }] },
+  ]);
+  assert.deepEqual(listed, { classes: ['katex', 'mord'], styles: ['height', 'top'] });
+  assert.deepEqual(inventory([]), { classes: [], styles: [] });
+});
