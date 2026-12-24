@@ -245,15 +245,7 @@ impl NotesWindow {
                 this.refresh_theme(cx);
                 this.apply_system(window, cx);
                 this.note_list.update(cx, |list, cx| list.refresh(cx));
-                let warning = match this.note_view.update(cx, |view, cx| view.reload(window, cx)) {
-                    Reloaded::Kept(title) => Some(kept_typing_notice(&title)),
-                    Reloaded::Removed(title) => Some(removed_while_typing_notice(&title)),
-                    Reloaded::Same | Reloaded::Shown | Reloaded::Gone => None,
-                };
-                if let Some(warning) = warning {
-                    let action = this.then_action(Then::Details, cx);
-                    this.show_toast(warning, Some(action), cx);
-                }
+                this.warn_if_typed_over(window, cx);
             }
             LibraryEvent::SignInRejected => {
                 this.refresh_github_status(cx);
@@ -500,10 +492,47 @@ impl NotesWindow {
         cx.notify();
     }
 
+    fn reload_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let library = self.library.clone();
+        self.sidebar.update(cx, |sidebar, cx| sidebar.reload(&library.borrow().store, cx));
+        self.note_list.update(cx, |list, cx| list.refresh(cx));
+        self.warn_if_typed_over(window, cx);
+    }
+
+    fn warn_if_typed_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let warning = match self.note_view.update(cx, |view, cx| view.reload(window, cx)) {
+            Reloaded::Kept(title) => Some(kept_typing_notice(&title)),
+            Reloaded::Removed(title) => Some(removed_while_typing_notice(&title)),
+            Reloaded::Same | Reloaded::Shown | Reloaded::Gone => None,
+        };
+        if let Some(warning) = warning {
+            let action = self.then_action(Then::Details, cx);
+            self.show_toast(warning, Some(action), cx);
+        }
+    }
+
     fn settings_event(&mut self, event: &SettingsEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             SettingsEvent::OpenGithub => {
                 self.open_github(window, cx);
+                return;
+            }
+            SettingsEvent::Toast(text) => {
+                self.show_toast(text.clone(), None, cx);
+                return;
+            }
+            SettingsEvent::FlushNotes => {
+                self.note_view.update(cx, |view, cx| view.flush(cx));
+                return;
+            }
+            SettingsEvent::VaultsChanged => {
+                self.reload_notes(window, cx);
+                cx.notify();
+                return;
+            }
+            SettingsEvent::ShowFolder(id) => {
+                self.sidebar.update(cx, |sidebar, cx| sidebar.choose_folder(id, cx));
+                cx.notify();
                 return;
             }
             SettingsEvent::Preview(settings) => {

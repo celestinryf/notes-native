@@ -69,6 +69,7 @@ mod scenes {
         Spelling,
         Table,
         Vault,
+        RemoteVault,
         Writable,
         History,
         SchemeCustom,
@@ -139,6 +140,7 @@ mod scenes {
         Shot { name: "settings-unsaved", library: Library::Writable, size: FULL, scene: settings_unsaved, pointer: None, switch_view: false },
         Shot { name: "settings-save-prompt", library: Library::Writable, size: FULL, scene: settings_save_prompt, pointer: None, switch_view: false },
         Shot { name: "settings-history", library: Library::Writable, size: FULL, scene: settings_history, pointer: None, switch_view: false },
+        Shot { name: "settings-vaults", library: Library::RemoteVault, size: FULL, scene: settings_vaults, pointer: None, switch_view: false },
         Shot { name: "github-code", library: Library::Writable, size: FULL, scene: github_code, pointer: None, switch_view: false },
         Shot { name: "github-repo", library: Library::Writable, size: FULL, scene: github_repo, pointer: None, switch_view: false },
     ];
@@ -211,6 +213,26 @@ mod scenes {
     const GARDEN_IDEAS: &str = "# Garden ideas\n\nA rain barrel by the shed.\n";
     const PLANTING_LOG: &str = "# Planting log\n\nGarlic went in on the north bed.\n";
     const BED_PLAN: &str = "# Bed plan\n\nFour beds, one fallow each year.\n";
+
+    const GARDEN_REMOTE: &str = "https://github.com/you/garden.git";
+
+    fn scene_git(dir: &Path, args: &[&str]) {
+        let all: Vec<&str> = ["-c", "user.name=Notes", "-c", "user.email=notes@localhost", "-c", "commit.gpgsign=false"].iter().copied().chain(args.iter().copied()).collect();
+        let out = std::process::Command::new("git").args(&all).current_dir(dir).output().expect("git runs");
+        assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    fn with_remote_vault(dir: &Path, now: i64) -> Value {
+        let mut library = with_garden_vault(dir, now);
+        let root = dir.join("Garden vault");
+        scene_git(&root, &["init", "-q", "-b", "main"]);
+        scene_git(&root, &["add", "-A"]);
+        scene_git(&root, &["commit", "-q", "-m", "garden"]);
+        scene_git(&root, &["remote", "add", "origin", GARDEN_REMOTE]);
+        library["vaults"][0]["remote"] = json!(GARDEN_REMOTE);
+        library["vaults"][0]["autoSync"] = json!(true);
+        library
+    }
 
     fn with_garden_vault(dir: &Path, now: i64) -> Value {
         let root = dir.join("Garden vault");
@@ -622,6 +644,11 @@ mod scenes {
         view.settings_dialog().update(cx, |dialog, cx| dialog.jump_to(3, window, cx));
     }
 
+    fn settings_vaults(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        settings(view, window, cx);
+        view.settings_dialog().update(cx, |dialog, cx| dialog.jump_to(4, window, cx));
+    }
+
     fn github_code(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         view.open_note("n-plan", false, window, cx);
         view.open_github(window, cx);
@@ -686,7 +713,7 @@ mod scenes {
             cx.set_global(WordSource(Rc::new(|| Some(Rc::new(SceneWords) as Rc<dyn Words>))));
             cx.set_global(GithubSource(Rc::new(move || Arc::clone(&session))));
         });
-        let writable = matches!(shot.library, Library::Spelling | Library::Source | Library::Vault | Library::Writable | Library::History);
+        let writable = matches!(shot.library, Library::Spelling | Library::Source | Library::Vault | Library::RemoteVault | Library::Writable | Library::History);
         let fresh = tempfile::tempdir().expect("a scratch folder");
         if writable {
             copy_dir(library, fresh.path());
@@ -746,6 +773,8 @@ mod scenes {
         write_sample_library(writable.path(), SCENE_NOW).expect("the sample library is written");
         let garden = tempfile::tempdir().expect("a scratch folder");
         write(garden.path(), &with_garden_vault(garden.path(), SCENE_NOW));
+        let remote_vault = tempfile::tempdir().expect("a scratch folder");
+        write(remote_vault.path(), &with_remote_vault(remote_vault.path(), SCENE_NOW));
         let history_root = tempfile::tempdir().expect("a scratch folder");
         let history = with_history(history_root.path(), SCENE_NOW);
         let scheme = tempfile::tempdir().expect("a scratch folder");
@@ -764,6 +793,7 @@ mod scenes {
                 Library::Spelling => trip.path(),
                 Library::Table => table.path(),
                 Library::Vault => garden.path(),
+                Library::RemoteVault => remote_vault.path(),
                 Library::Writable => writable.path(),
                 Library::History => history.as_path(),
                 Library::SchemeCustom => scheme.path(),

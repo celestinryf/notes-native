@@ -280,6 +280,21 @@ impl Sidebar {
         cx.notify();
     }
 
+    pub fn reload(&mut self, store: &Store, cx: &mut Context<Self>) {
+        self.counts = store.counts();
+        self.tags = store.tags();
+        self.tree.replace(store.folder_tree());
+        let gone = match &self.view {
+            View::Folder(id) => self.tree.find(id).is_none(),
+            View::Tag(tag) => !self.tags.iter().any(|t| t.tag == *tag),
+            _ => false,
+        };
+        if gone {
+            self.set_view(View::All, cx);
+        }
+        cx.notify();
+    }
+
     pub fn choose_folder(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.tree.find(id).is_none() {
             return;
