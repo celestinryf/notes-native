@@ -11,11 +11,12 @@ use gpui_kit::{
     list, point, px, relative, svg,
 };
 use notes_core::dates::{DateStyle, Dates};
-use notes_core::inline_menu::{PickerNote, TriggerKind, apply_item, detect_trigger, link_edit, note_link};
+use notes_core::inline_menu::{BlockItem, PickerNote, TriggerKind, apply_item, detect_trigger, formula_block, link_edit, note_link};
 use notes_core::link_dialog::{link_around, link_range, remove_link, set_link};
 use notes_core::live_edit::{self, History, shift, shift_range};
 use notes_core::live_marks::{line_around, ordered, shown};
 use notes_core::markdown::{Block, BlockKind, parse};
+use notes_core::math_edit::{FormulaSpot, formula_at, formula_edit, is_empty_formula, preview_edit, restore_edit};
 use notes_core::source_edit::{self, Edit};
 use notes_core::store::NoteInput;
 use notes_core::text::truncate;
@@ -24,11 +25,12 @@ use crate::editor::{BODY_LINE_HEIGHT, EDITOR_FONT};
 use crate::inline_menu::{Choice, INLINE_MENU_GAP, INLINE_MENU_MAX_W, INLINE_MENU_MIN_W, INLINE_ROW_H, InlineMenu, picker_menu, picker_rows, slash_menu};
 use crate::library::SharedLibrary;
 use crate::link_dialog::{LinkDialog, LinkDialogEvent, ONE_BLOCK, SELECT_FIRST};
+use crate::math_popover::{MathPopover, MathPopoverEvent};
 use crate::math_view::Formulas;
 use crate::note_list::{MENU_LINE, MENU_MAX_H, key_text};
 use crate::palette::ICON;
 use crate::pictures::Pictures;
-use crate::rendered::{Hit, LinkTarget, LiveLook, Look, TaskFn, block_row, gap_row, link_at, rendered_list, row_gaps, unresolved_names};
+use crate::rendered::{FormulaBoxes, FormulaFn, Hit, LinkTarget, LiveLook, Look, TaskFn, block_row, gap_row, link_at, rendered_list, row_gaps, unresolved_names};
 use crate::theme::{FONT_MONO, FONT_SANS, R_MD, R_SM, S1, S2, S4, T_SM, T_XS, Theme};
 
 pub const MOVE_LIMIT: usize = 256;
@@ -82,6 +84,30 @@ fn kind_tag(kind: &BlockKind) -> u8 {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct Editing {
+    pub spot: FormulaSpot,
+    pub original: String,
+    pub current: Range<usize>,
+    pub fresh: bool,
+    inserted: Option<Edit>,
+    version: u64,
+    retries: u8,
+}
+
+pub fn map_through(old: &str, new: &str, at: usize) -> Option<usize> {
+    let same_start = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
+    let room = old.len().min(new.len()) - same_start;
+    let same_end = old.bytes().rev().zip(new.bytes().rev()).take(room).take_while(|(a, b)| a == b).count();
+    if at <= same_start {
+        Some(at)
+    } else if at >= old.len() - same_end {
+        Some(at + new.len() - old.len())
+    } else {
+        None
+    }
+}
+
 pub fn rows_for(blocks: &[Block], caret: usize) -> Vec<Row> {
     let in_block = blocks.iter().any(|b| b.range.start <= caret && caret <= b.range.end);
     let mut rows = Vec::with_capacity(blocks.len() + 1);
@@ -130,6 +156,11 @@ pub struct LiveNote {
     link_dialog: Option<Entity<LinkDialog>>,
     link_version: u64,
     _link_events: Option<Subscription>,
+    math_popover: Option<Entity<MathPopover>>,
+    _math_events: Option<Subscription>,
+    editing: Option<Editing>,
+    on_formula: FormulaFn,
+    formula_boxes: FormulaBoxes,
 }
 
 impl EventEmitter<LiveEdited> for LiveNote {}
@@ -179,6 +210,16 @@ impl LiveNote {
             link_dialog: None,
             link_version: 0,
             _link_events: None,
+            math_popover: None,
+            _math_events: None,
+            editing: None,
+            on_formula: {
+                let this = cx.weak_entity();
+                Rc::new(move |at, window: &mut Window, cx: &mut App| {
+                    let _ = this.update(cx, |this, cx| this.edit_formula_at(at, window, cx));
+                })
+            },
+            formula_boxes: Rc::new(RefCell::new(Vec::new())),
             on_task: {
                 let this = cx.weak_entity();
                 Rc::new(move |at, _: &mut Window, cx: &mut App| {
@@ -198,7 +239,17 @@ impl LiveNote {
         self
     }
 
+    fn settled(&mut self, at: usize, cx: &mut Context<Self>) -> Option<usize> {
+        if self.editing.is_none() {
+            return Some(at);
+        }
+        let before = self.text.clone();
+        self.commit_open_edit(cx);
+        map_through(&before, &self.text, at)
+    }
+
     pub fn toggle_task(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some(at) = self.settled(at, cx) else { return };
         let next = match self.text.get(at..at + 1) {
             Some(" ") => "x",
             Some("x" | "X") => " ",
@@ -232,6 +283,7 @@ impl LiveNote {
     }
 
     pub fn open_link_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_open_edit(cx);
         if self.marked.is_some() {
             return;
         }
@@ -278,6 +330,138 @@ impl LiveNote {
         }
         self.focus.focus(window, cx);
         cx.notify();
+    }
+
+    pub fn math_popover(&self) -> Option<&Entity<MathPopover>> {
+        self.math_popover.as_ref()
+    }
+
+    pub fn editing(&self) -> Option<&Editing> {
+        self.editing.as_ref()
+    }
+
+    fn popover_open(&self, cx: &App) -> bool {
+        self.math_popover.as_ref().is_some_and(|p| p.read(cx).is_open())
+    }
+
+    pub fn commit_open_edit(&mut self, cx: &mut Context<Self>) {
+        let taken = self.math_popover.as_ref().and_then(|p| p.update(cx, |p, cx| p.take(cx)));
+        match taken {
+            Some(latex) => self.finish_edit(Some(&latex), cx),
+            None if self.editing.is_some() => self.finish_edit(None, cx),
+            None => {}
+        }
+    }
+
+    pub fn edit_formula_at(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.marked.is_some() {
+            return false;
+        }
+        let Some(at) = self.settled(at, cx) else { return false };
+        let spot = formula_at(&self.text, &self.current_blocks(), at);
+        match spot {
+            Some(spot) => {
+                self.start_edit(spot, None, window, cx);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn formula_anchor(&self, at: usize) -> Option<Bounds<Pixels>> {
+        let boxed = self.formula_boxes.borrow().iter().rev().find(|(start, _)| *start == at).map(|(_, b)| *b);
+        boxed.or_else(|| self.position_of(at).map(|(p, line, _)| Bounds { origin: p, size: gpui_kit::size(px(1.0), line) }))
+    }
+
+    fn start_edit(&mut self, spot: FormulaSpot, inserted: Option<Edit>, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        let original = self.text[spot.range.clone()].to_owned();
+        let anchor = self.formula_anchor(spot.range.start);
+        let field = spot.field_text();
+        let kind = spot.kind;
+        self.editing = Some(Editing { current: spot.range.clone(), spot, original, fresh: inserted.is_some(), inserted, version: self.version, retries: 0 });
+        let popover = match &self.math_popover {
+            Some(popover) => popover.clone(),
+            None => {
+                let theme = self.theme;
+                let popover = cx.new(|cx| MathPopover::new(theme, window, cx));
+                self._math_events = Some(cx.subscribe_in(&popover, window, Self::math_event));
+                self.math_popover = Some(popover.clone());
+                popover
+            }
+        };
+        popover.update(cx, |popover, cx| popover.open(&field, kind, anchor, window, cx));
+        cx.notify();
+    }
+
+    fn math_event(&mut self, _: &Entity<MathPopover>, event: &MathPopoverEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            MathPopoverEvent::Preview(latex) => {
+                self.preview(latex, cx);
+                return;
+            }
+            MathPopoverEvent::Done(latex) => self.finish_edit(Some(latex), cx),
+            MathPopoverEvent::Remove => self.finish_edit(Some(""), cx),
+            MathPopoverEvent::Cancel => self.finish_edit(None, cx),
+        }
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn preview(&mut self, latex: &str, cx: &mut Context<Self>) {
+        let Some(editing) = self.editing.as_ref().filter(|e| e.version == self.version) else { return };
+        let edit = preview_edit(&editing.spot, &editing.original, &editing.current, latex, &self.selection);
+        if self.text.get(edit.range.clone()) == Some(edit.text.as_str()) {
+            return;
+        }
+        let current = edit.range.start..edit.range.start + edit.text.len();
+        self.apply(edit, false, cx);
+        if let Some(editing) = self.editing.as_mut() {
+            editing.current = current;
+            editing.version = self.version;
+        }
+    }
+
+    fn finish_edit(&mut self, latex: Option<&str>, cx: &mut Context<Self>) {
+        let Some(editing) = self.editing.take() else { return };
+        if editing.version != self.version {
+            cx.notify();
+            return;
+        }
+        if self.text.get(editing.current.clone()) != Some(editing.original.as_str()) {
+            let restore = restore_edit(&editing.original, &editing.current, &self.selection);
+            self.apply(restore, false, cx);
+        }
+        if let Some(inserted) = editing.inserted {
+            self.finish_new_formula(&editing.spot, inserted, latex, cx);
+            return;
+        }
+        let Some(latex) = latex else {
+            cx.notify();
+            return;
+        };
+        let edit = formula_edit(&self.text, &editing.spot, latex, &self.selection);
+        if self.text.get(edit.range.clone()) == Some(edit.text.as_str()) {
+            self.select(edit.selection, cx);
+            return;
+        }
+        self.apply(edit, true, cx);
+    }
+
+    fn finish_new_formula(&mut self, spot: &FormulaSpot, inserted: Edit, latex: Option<&str>, cx: &mut Context<Self>) {
+        let latex = latex.filter(|latex| !is_empty_formula(spot.kind, latex));
+        let Some(latex) = latex else {
+            self.undo(cx);
+            return;
+        };
+        let end = spot.range.end;
+        let edit = formula_edit(&self.text, spot, latex, &(end..end));
+        let from = spot.range.start - inserted.range.start;
+        let to = from + spot.range.len();
+        let (Some(head), Some(tail)) = (inserted.text.get(..from), inserted.text.get(to..)) else { return };
+        let joined = Edit { range: inserted.range.clone(), text: format!("{head}{}{tail}", edit.text), selection: edit.selection };
+        self.undo(cx);
+        self.apply(joined, true, cx);
     }
 
     pub fn refresh_links(&mut self, cx: &mut Context<Self>) {
@@ -367,7 +551,8 @@ impl LiveNote {
         true
     }
 
-    pub fn choose(&mut self, at: usize, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn choose(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_open_edit(cx);
         let Some(menu) = self.menu.take() else { return };
         let Some(item) = menu.items.get(at) else { return };
         let range = menu.trigger.range.clone();
@@ -376,6 +561,7 @@ impl LiveNote {
             return;
         }
         match item.choice.clone() {
+            Choice::Block(BlockItem::Formula) => self.insert_formula(range, window, cx),
             Choice::Block(block) => {
                 let today = {
                     let dates = self.dates();
@@ -403,6 +589,17 @@ impl LiveNote {
                     }
                 }
             }
+        }
+    }
+
+    fn insert_formula(&mut self, trigger: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let at = trigger.start;
+        self.apply(Edit { range: trigger, text: String::new(), selection: at..at }, true, cx);
+        let edit = formula_block(&self.text, at);
+        let start = edit.selection.start;
+        self.apply(edit.clone(), true, cx);
+        if let Some(spot) = formula_at(&self.text, &self.current_blocks(), start) {
+            self.start_edit(spot, Some(edit), window, cx);
         }
     }
 
@@ -528,6 +725,9 @@ impl LiveNote {
             self.list.reset(self.rows.len());
             if let Some(dialog) = &self.link_dialog {
                 dialog.update(cx, |dialog, cx| dialog.set_theme(theme, cx));
+            }
+            if let Some(popover) = &self.math_popover {
+                popover.update(cx, |popover, cx| popover.set_theme(theme, cx));
             }
             cx.notify();
         }
@@ -826,36 +1026,43 @@ impl LiveNote {
     }
 
     pub fn type_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.commit_open_edit(cx);
         let edit = live_edit::replace(&self.selection, text);
         self.apply(edit, true, cx);
     }
 
     pub fn enter(&mut self, cx: &mut Context<Self>) {
+        self.commit_open_edit(cx);
         let edit = live_edit::enter(&self.text, &self.blocks, &self.selection);
         self.apply(edit, true, cx);
     }
 
     pub fn line_break(&mut self, cx: &mut Context<Self>) {
+        self.commit_open_edit(cx);
         let edit = live_edit::line_break(&self.blocks, &self.selection);
         self.apply(edit, true, cx);
     }
 
     pub fn backspace(&mut self, cx: &mut Context<Self>) {
+        self.commit_open_edit(cx);
         let edit = live_edit::backspace(&self.text, &self.blocks, &self.selection);
         self.edit(edit, cx);
     }
 
     pub fn delete(&mut self, cx: &mut Context<Self>) {
+        self.commit_open_edit(cx);
         let edit = live_edit::delete_forward(&self.text, &self.selection);
         self.edit(edit, cx);
     }
 
     pub fn wrap(&mut self, before: &str, after: &str, cx: &mut Context<Self>) {
+        self.commit_open_edit(cx);
         let edit = source_edit::wrap_selection(&self.text, &self.selection, before, after);
         self.apply(edit, true, cx);
     }
 
     fn tab(&mut self, lift: bool, cx: &mut Context<Self>) -> bool {
+        self.commit_open_edit(cx);
         let path = live_edit::path_at(&self.blocks, ordered(&self.selection).start);
         if path.iter().any(|b| b.kind == BlockKind::Table) {
             return false;
@@ -870,12 +1077,14 @@ impl LiveNote {
     }
 
     pub fn undo(&mut self, cx: &mut Context<Self>) {
+        self.commit_open_edit(cx);
         if let Some(edit) = self.history.undo() {
             self.apply(edit, false, cx);
         }
     }
 
     pub fn redo(&mut self, cx: &mut Context<Self>) {
+        self.commit_open_edit(cx);
         if let Some(edit) = self.history.redo() {
             self.apply(edit, false, cx);
         }
@@ -910,8 +1119,17 @@ impl LiveNote {
         self.select(0..self.text.len(), cx);
     }
 
+    fn formula_inside_caret(&self) -> Option<usize> {
+        let selection = ordered(&self.selection);
+        if !selection.is_empty() {
+            return None;
+        }
+        let at = selection.start;
+        formula_at(&self.text, &self.current_blocks(), at).filter(|spot| spot.range.start < at && at < spot.range.end).map(|spot| spot.range.start)
+    }
+
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.link_dialog.as_ref().is_some_and(|d| d.read(cx).is_open()) {
+        if self.link_dialog.as_ref().is_some_and(|d| d.read(cx).is_open()) || self.popover_open(cx) {
             return;
         }
         let mods = &event.keystroke.modifiers;
@@ -935,7 +1153,12 @@ impl LiveNote {
             ("end", false, shift, false) => self.line_edge(true, shift, cx),
             ("backspace", false, _, false) => self.backspace(cx),
             ("delete", false, _, false) => self.delete(cx),
-            ("enter", false, false, false) => self.enter(cx),
+            ("enter", false, false, false) => match self.formula_inside_caret() {
+                Some(at) => {
+                    self.edit_formula_at(at, window, cx);
+                }
+                None => self.enter(cx),
+            },
             ("enter", false, false, true) => self.open_link_at_caret(cx),
             ("enter", false, true, false) => self.line_break(cx),
             ("tab", false, lift, false) => {
@@ -995,8 +1218,13 @@ impl LiveNote {
     }
 
     fn frame(&self, focused: bool) -> Rc<LiveLook> {
-        let shown = shown(&self.text, &self.blocks, &self.selection);
-        Rc::new(LiveLook::new(shown, ordered(&self.selection), focused.then_some(self.selection.end), self.hits.clone()))
+        let editing = self.editing.as_ref().map(|e| e.current.start);
+        let beyond = self.text.len() + 1;
+        let selection = if editing.is_some() { beyond..beyond } else { self.selection.clone() };
+        let shown = shown(&self.text, &self.blocks, &selection);
+        let caret = (focused && editing.is_none()).then_some(self.selection.end);
+        let look = LiveLook::new(shown, ordered(&self.selection), caret, self.hits.clone()).with_formulas(Rc::clone(&self.on_formula), Rc::clone(&self.formula_boxes), editing);
+        Rc::new(look)
     }
 
     fn row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
@@ -1088,6 +1316,7 @@ impl EntityInputHandler for LiveNote {
     }
 
     fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        self.commit_open_edit(cx);
         let frame = self.frame_window();
         let target = range.map(|r| self.bytes_at_utf16(&frame, &r)).or_else(|| self.marked.clone()).unwrap_or_else(|| ordered(&self.selection));
         let edit = live_edit::replace(&target, text);
@@ -1095,6 +1324,7 @@ impl EntityInputHandler for LiveNote {
     }
 
     fn replace_and_mark_text_in_range(&mut self, range: Option<Range<usize>>, new_text: &str, new_selected: Option<Range<usize>>, _: &mut Window, cx: &mut Context<Self>) {
+        self.commit_open_edit(cx);
         let frame = self.frame_window();
         let target = range.map(|r| self.bytes_at_utf16(&frame, &r)).or_else(|| self.marked.clone()).unwrap_or_else(|| ordered(&self.selection));
         let mut edit = live_edit::replace(&target, new_text);
@@ -1145,6 +1375,19 @@ impl Render for LiveNote {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
         let menu = self.menu_element(cx);
+        if let (Some(at), Some(popover)) = (self.editing.as_ref().map(|e| e.current.start), self.math_popover.clone()) {
+            let found = self.formula_boxes.borrow().iter().rev().find(|(start, _)| *start == at).map(|(_, b)| *b);
+            match found {
+                Some(anchor) => popover.update(cx, |popover, cx| popover.set_anchor(anchor, cx)),
+                None => {
+                    if let Some(editing) = self.editing.as_mut().filter(|e| e.retries < MENU_RETRIES) {
+                        editing.retries += 1;
+                        cx.on_next_frame(window, |_, _, cx| cx.notify());
+                    }
+                }
+            }
+        }
+        self.formula_boxes.borrow_mut().clear();
         self.hits.borrow_mut().clear();
         self.frame = Some(self.frame(focused));
         let t = self.theme;
@@ -1180,5 +1423,6 @@ impl Render for LiveNote {
             )
             .children(menu)
             .children(self.link_dialog.clone())
+            .children(self.math_popover.clone())
     }
 }

@@ -16,6 +16,7 @@ pub mod library;
 pub mod library_dialog;
 pub mod link_dialog;
 pub mod live;
+pub mod math_popover;
 pub mod math_view;
 pub mod note_history;
 pub mod note_list;

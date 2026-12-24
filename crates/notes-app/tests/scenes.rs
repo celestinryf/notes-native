@@ -107,6 +107,8 @@ mod scenes {
         Shot { name: "math", library: Library::Sample, size: FULL, scene: physics_note, pointer: None, switch_view: false },
         Shot { name: "math-live", library: Library::Writable, size: FULL, scene: physics_note, pointer: None, switch_view: false },
         Shot { name: "math-many", library: Library::ManyFormulas, size: FULL, scene: short_note, pointer: None, switch_view: false },
+        Shot { name: "math-edit", library: Library::Writable, size: FULL, scene: math_edit, pointer: None, switch_view: false },
+        Shot { name: "math-error", library: Library::Writable, size: FULL, scene: math_error, pointer: None, switch_view: false },
         Shot { name: "search", library: Library::Sample, size: FULL, scene: search, pointer: None, switch_view: false },
         Shot { name: "list-search", library: Library::Sample, size: FULL, scene: list_search, pointer: None, switch_view: false },
         Shot { name: "palette", library: Library::Sample, size: FULL, scene: palette, pointer: None, switch_view: false },
@@ -605,6 +607,29 @@ mod scenes {
 
     fn physics_note(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         view.open_note("n-math", false, window, cx);
+    }
+
+    fn edit_physics_formula(view: &mut NotesWindow, find: &str, typed: Option<&str>, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        physics_note(view, window, cx);
+        let Some(live) = view.note_view().read(cx).live_note().cloned() else { return };
+        live.update(cx, |live, cx| {
+            let at = live.text().find(find).unwrap_or_default();
+            live.edit_formula_at(at, window, cx);
+            if let (Some(popover), Some(typed)) = (live.math_popover().cloned(), typed) {
+                popover.update(cx, |popover, cx| {
+                    let latex = format!("{}{typed}", popover.value(cx));
+                    popover.set_text(&latex, window, cx);
+                });
+            }
+        });
+    }
+
+    fn math_edit(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        edit_physics_formula(view, "$d", None, window, cx);
+    }
+
+    fn math_error(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        edit_physics_formula(view, "$$\n", Some(" \\fracc{1}{2}"), window, cx);
     }
 
     fn type_filter(view: &mut NotesWindow, text: &str, window: &mut Window, cx: &mut Context<NotesWindow>) {
