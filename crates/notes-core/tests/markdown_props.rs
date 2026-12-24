@@ -162,6 +162,14 @@ fn check_note(note: &str) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+#[test]
+fn a_wiki_picture_in_bold_before_an_escaped_pipe_in_a_table_head_fits_its_cell() {
+    let note = "planplan\u{1F389}**![[pic.png]]**\\| a | b |\n| --- | :-: |\n";
+    if let Err(err) = check_note(note) {
+        panic!("{err}");
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 3000, ..ProptestConfig::default() })]
 

@@ -187,6 +187,22 @@ fn a_table_marks_its_pipes_and_delimiter_row_and_reads_each_alignment() {
 }
 
 #[test]
+fn text_before_an_escaped_pipe_in_a_cell_ends_where_it_ends_in_the_note() {
+    let note = "| **x**\\| a | b |\n| --- | --- |\n";
+    let cell = &blocks(note)[0].children[0].children[0].children[0];
+    let strong = &cell.inlines[0];
+    assert_eq!(strong.kind, InlineKind::Strong);
+    assert_eq!(&note[strong.range.clone()], "**x**");
+    assert_eq!(texts(note, &strong.marks), ["**", "**"]);
+    assert_eq!(&note[strong.children[0].range.clone()], "x");
+    assert_eq!(&note[cell.inlines[1].range.clone()], "\\| a", "the escape starts the text it escapes");
+    let note = "| **x**\\a | b |\n| --- | --- |\n";
+    let cell = &blocks(note)[0].children[0].children[0].children[0];
+    assert_eq!(&note[cell.inlines[0].range.clone()], "**x**", "a backslash before anything else changes nothing");
+    assert_eq!(&note[cell.inlines[1].range.clone()], "\\a");
+}
+
+#[test]
 fn links_mark_the_brackets_and_the_destination_and_keep_href_and_title() {
     let note = "[a *b*](u \"t\")";
     let i = only_inline(note);
