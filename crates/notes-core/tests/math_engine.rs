@@ -194,23 +194,37 @@ fn a_formula_whose_check_ran_too_long_is_not_laid_out_again() {
 
 #[test]
 fn a_reply_that_waits_behind_slow_formulas_is_not_remembered_as_slow() {
-    let engine = Arc::new(MathEngine::with_limits(Limits { time: Duration::from_millis(200), memory: MEMORY_LIMIT, grace: Duration::from_millis(100) }));
-    let slow: Vec<_> = (0..3)
+    let time = Duration::from_millis(50);
+    let engine = Arc::new(MathEngine::with_limits(Limits { time, memory: MEMORY_LIMIT, grace: time / 2 }));
+    let slow: Vec<_> = (0..5)
         .map(|k| {
             let engine = Arc::clone(&engine);
-            let huge: String = (0..4000).map(|n| format!(r"\frac{{x_{{{k}{n}}}}}{{\sqrt{{y}}}} + ")).collect::<String>() + "1";
+            let huge: String = (0..1000).map(|n| format!(r"\frac{{x_{{{k}{n}}}}}{{\sqrt{{y}}}} + ")).collect::<String>() + "1";
             thread::spawn(move || engine.layout(&huge, true).err())
         })
         .collect();
-    thread::sleep(Duration::from_millis(150));
+    let waiting = Instant::now();
+    while engine.calls() < 5 {
+        assert!(waiting.elapsed() < Duration::from_secs(30), "the slow formulas reach the engine");
+        thread::yield_now();
+    }
+    thread::sleep(Duration::from_millis(5));
     assert_eq!(engine.layout("x", false).err().as_deref(), Some(BUSY), "the engine was still busy with the slow formulas");
     assert_eq!(engine.error("x"), None, "a busy engine is not a mistake in the formula");
     for waiter in slow {
         assert!(waiter.join().expect("the slow layout returns").is_some());
     }
-    let calls = engine.calls();
-    assert!(engine.layout("x", false).is_ok(), "the formula lays out once the engine is free");
-    assert_eq!(engine.calls(), calls + 1, "the busy reply was not kept");
+    let freeing = Instant::now();
+    loop {
+        let calls = engine.calls();
+        let laid = engine.layout("x", false);
+        assert_eq!(engine.calls(), calls + 1, "a busy reply is never kept, so every try asks the engine");
+        if laid.is_ok() {
+            break;
+        }
+        assert_eq!(laid.err().as_deref(), Some(BUSY));
+        assert!(freeing.elapsed() < Duration::from_secs(30), "the formula lays out once the engine is free");
+    }
 }
 
 #[test]
