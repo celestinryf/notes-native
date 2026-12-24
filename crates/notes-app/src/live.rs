@@ -24,6 +24,7 @@ use crate::editor::{BODY_LINE_HEIGHT, EDITOR_FONT};
 use crate::inline_menu::{Choice, INLINE_MENU_GAP, INLINE_MENU_MAX_W, INLINE_MENU_MIN_W, INLINE_ROW_H, InlineMenu, picker_menu, picker_rows, slash_menu};
 use crate::library::SharedLibrary;
 use crate::link_dialog::{LinkDialog, LinkDialogEvent, ONE_BLOCK, SELECT_FIRST};
+use crate::math_view::Formulas;
 use crate::note_list::{MENU_LINE, MENU_MAX_H, key_text};
 use crate::palette::ICON;
 use crate::pictures::Pictures;
@@ -119,6 +120,7 @@ pub struct LiveNote {
     selecting: bool,
     frame: Option<Rc<LiveLook>>,
     pictures: Option<Rc<Pictures>>,
+    formulas: Option<Rc<Formulas>>,
     on_task: TaskFn,
     menu: Option<InlineMenu>,
     menu_key: Option<(TriggerKind, usize, String)>,
@@ -168,6 +170,7 @@ impl LiveNote {
             selecting: false,
             frame: None,
             pictures: None,
+            formulas: None,
             menu: None,
             menu_key: None,
             dismissed: None,
@@ -187,6 +190,11 @@ impl LiveNote {
 
     pub fn with_pictures(mut self, pictures: Rc<Pictures>) -> Self {
         self.pictures = Some(pictures);
+        self
+    }
+
+    pub fn with_formulas(mut self, formulas: Rc<Formulas>) -> Self {
+        self.formulas = Some(formulas);
         self
     }
 
@@ -1001,6 +1009,11 @@ impl LiveNote {
         {
             pictures.want_block(block, window, cx);
         }
+        if let (Some(formulas), Some(Row::Block(i))) = (&self.formulas, self.rows.get(ix))
+            && let Some(block) = self.blocks.get(*i)
+        {
+            formulas.want_block(block, window, cx);
+        }
         let look = Look {
             theme: self.theme,
             note: &self.text,
@@ -1009,6 +1022,7 @@ impl LiveNote {
             pictures: self.pictures.as_deref(),
             on_task: Some(&self.on_task),
             follow: None,
+            math: self.formulas.as_ref(),
         };
         match self.rows.get(ix) {
             Some(Row::Block(i)) => {

@@ -81,11 +81,50 @@ impl Face {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
-    Glyphs { x: f64, y: f64, width: f64, text: String, face: Face, size: f64, color: Option<String> },
-    Rule { x: f64, y: f64, width: f64, height: f64, dashed: bool, color: Option<String> },
-    Fill { x: f64, y: f64, width: f64, height: f64, color: String },
-    Path { x: f64, y: f64, width: f64, height: f64, view_box: Option<String>, aspect: Option<String>, path_name: Option<String>, alternate: Option<String>, color: Option<String> },
-    Line { x1: f64, y1: f64, x2: f64, y2: f64, thickness: f64, color: Option<String> },
+    Glyphs {
+        x: f64,
+        y: f64,
+        width: f64,
+        text: String,
+        face: Face,
+        size: f64,
+        color: Option<String>,
+    },
+    Rule {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        dashed: bool,
+        color: Option<String>,
+    },
+    Fill {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        color: String,
+    },
+    Path {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        view_box: Option<String>,
+        aspect: Option<String>,
+        path_name: Option<String>,
+        alternate: Option<String>,
+        data: Option<String>,
+        color: Option<String>,
+    },
+    Line {
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        thickness: f64,
+        color: Option<String>,
+    },
 }
 
 impl Item {
@@ -361,6 +400,10 @@ fn has_in(classes: &[String], class: &str) -> bool {
     classes.iter().any(|c| c == class)
 }
 
+fn declared(node: &MathNode, key: &str) -> Option<String> {
+    node.attributes.get("style")?.split(';').find_map(|d| d.split_once(':').filter(|(k, _)| k.trim() == key).map(|(_, v)| v.trim().to_owned())).filter(|v| !v.is_empty())
+}
+
 fn number(text: &str) -> Option<f64> {
     text.trim().parse::<f64>().ok().filter(|v| v.is_finite())
 }
@@ -570,8 +613,8 @@ impl Layouter<'_> {
         if node.kind == NodeKind::Span && has_in(&ctx.grandparent, "mfrac") {
             next.align = Align::Center;
         }
-        if let Some(color) = node.style.get("color") {
-            next.color = Some(color.clone());
+        if let Some(color) = node.style.get("color").cloned().or_else(|| declared(node, "color")) {
+            next.color = Some(color);
         }
         next
     }
@@ -1005,6 +1048,7 @@ impl Layouter<'_> {
                     aspect: attr("preserveAspectRatio"),
                     path_name: child.path_name.clone(),
                     alternate: child.alternate.clone(),
+                    data: child.data.clone(),
                     color: ctx.color.clone(),
                 }),
                 NodeKind::Line => {

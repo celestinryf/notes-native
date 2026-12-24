@@ -8,7 +8,7 @@ macro_rules! font {
     };
 }
 
-const FONTS: [&[u8]; 9] = [
+const FONTS: [&[u8]; 29] = [
     font!("Geist-Regular.ttf"),
     font!("Geist-Medium.ttf"),
     font!("Geist-SemiBold.ttf"),
@@ -18,6 +18,26 @@ const FONTS: [&[u8]; 9] = [
     font!("GeistMono-Italic.ttf"),
     font!("Fraunces9pt-Regular.ttf"),
     font!("Fraunces9pt-SemiBold.ttf"),
+    font!("KaTeX_AMS-Regular.ttf"),
+    font!("KaTeX_Caligraphic-Bold.ttf"),
+    font!("KaTeX_Caligraphic-Regular.ttf"),
+    font!("KaTeX_Fraktur-Bold.ttf"),
+    font!("KaTeX_Fraktur-Regular.ttf"),
+    font!("KaTeX_Main-Bold.ttf"),
+    font!("KaTeX_Main-BoldItalic.ttf"),
+    font!("KaTeX_Main-Italic.ttf"),
+    font!("KaTeX_Main-Regular.ttf"),
+    font!("KaTeX_Math-BoldItalic.ttf"),
+    font!("KaTeX_Math-Italic.ttf"),
+    font!("KaTeX_SansSerif-Bold.ttf"),
+    font!("KaTeX_SansSerif-Italic.ttf"),
+    font!("KaTeX_SansSerif-Regular.ttf"),
+    font!("KaTeX_Script-Regular.ttf"),
+    font!("KaTeX_Size1-Regular.ttf"),
+    font!("KaTeX_Size2-Regular.ttf"),
+    font!("KaTeX_Size3-Regular.ttf"),
+    font!("KaTeX_Size4-Regular.ttf"),
+    font!("KaTeX_Typewriter-Regular.ttf"),
 ];
 
 pub fn load_fonts(cx: &App) -> Result<()> {

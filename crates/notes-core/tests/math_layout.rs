@@ -245,6 +245,22 @@ fn a_measure_that_gives_no_usable_width_counts_as_none() {
 }
 
 #[test]
+fn every_svg_path_in_the_fixture_carries_its_drawing() {
+    let f = fixture();
+    let cases = f["cases"].as_array().expect("cases");
+    let mut count = 0;
+    for (case, laid) in laid_out(cases) {
+        for item in &laid.items {
+            if let Item::Path { data, .. } = item {
+                count += 1;
+                assert!(data.as_deref().is_some_and(|d| d.starts_with(['M', 'm'])), "{:?}: a path without a drawing", case["tex"]);
+            }
+        }
+    }
+    assert!(count > 20, "the fixture has svg paths");
+}
+
+#[test]
 fn the_layout_knows_every_class_and_style_key_the_fixture_uses() {
     let f = fixture();
     let classes: Vec<&str> = f["inventory"]["classes"].as_array().expect("classes").iter().filter_map(Value::as_str).collect();
@@ -313,6 +329,8 @@ fn a_root_draws_its_sign_before_the_radicand_and_over_it() {
     assert!(*sx <= 0.0 + 1e-9 && sx + sw >= x + w, "the sign starts at the left and reaches past the radicand");
     assert!(*sy < -0.43 && sy + sh > 0.0, "the sign rises above the x height and reaches below the baseline");
     assert!(x > 0.8, "the radicand starts after the sign's hook");
+    let Some(Item::Path { data: Some(data), .. }) = laid.items.iter().find(|i| matches!(i, Item::Path { .. })) else { panic!("the sign is a path") };
+    assert!(data.starts_with('M') && data.len() > 100, "the sign carries KaTeX's drawing, not only its name: {data:?}");
     let indexed = layout(&tree(r"\sqrt[3]{x}", false), PX, &even());
     let (ix, iy, _) = at(&indexed, "3");
     let (rx, _, _) = at(&indexed, "x");
@@ -384,6 +402,17 @@ fn a_formula_mistake_is_set_in_the_surrounding_text_face() {
     let broken = MathEngine::shared().layout(r"\frac{1}{", false).expect("the error tree");
     let laid = layout(&broken, PX, &even());
     assert!(glyphs(&laid).iter().all(|g| g.4.family == Family::Text), "a formula KaTeX cannot read is shown in the page's text face");
+}
+
+#[test]
+fn a_formula_katex_cannot_read_takes_the_error_colour_it_declares() {
+    let laid = layout(&tree(r"\frac{1}{", false), PX, &even());
+    let colors: Vec<Option<String>> = laid.items.iter().filter_map(|i| if let Item::Glyphs { color, .. } = i { Some(color.clone()) } else { None }).collect();
+    assert!(!colors.is_empty() && colors.iter().all(|c| c.as_deref() == Some("var(--danger)")), "{colors:?}");
+    let mut plain = (*tree("x", false)).clone();
+    plain.attributes.insert("style".to_owned(), "color:;width:2em".to_owned());
+    let laid = layout(&plain, PX, &even());
+    assert!(laid.items.iter().all(|i| !matches!(i, Item::Glyphs { color: Some(_), .. })), "a style with no colour in it sets none");
 }
 
 #[test]
