@@ -20,6 +20,28 @@ impl Color {
     pub const fn alpha(rgb: u32, a: f32) -> Self {
         Self { r: (rgb >> 16) as u8, g: (rgb >> 8) as u8, b: rgb as u8, a }
     }
+
+    pub const fn over(self, under: Color, share: f32) -> Self {
+        const fn mix(top: u8, bottom: u8, share: f32) -> u8 {
+            (top as f32 * share + bottom as f32 * (1.0 - share) + 0.5) as u8
+        }
+        Self { r: mix(self.r, under.r, share), g: mix(self.g, under.g, share), b: mix(self.b, under.b, share), a: 1.0 }
+    }
+}
+
+pub const OK_FILL_SHARE: f32 = 0.16;
+pub const OK_FILL_STEP: f32 = 0.02;
+pub const OK_FILL_CONTRAST: f64 = 4.5;
+
+pub fn ok_fill(ok: Color, surface: Color) -> Color {
+    let mut share = OK_FILL_SHARE;
+    loop {
+        let fill = ok.over(surface, share);
+        if share <= 0.0 || contrast(ok, fill) >= OK_FILL_CONTRAST {
+            return fill;
+        }
+        share = (share - OK_FILL_STEP).max(0.0);
+    }
 }
 
 impl From<Color> for Rgba {
@@ -141,6 +163,7 @@ pub struct Theme {
     pub focus: Color,
     pub danger: Color,
     pub ok: Color,
+    pub ok_fill: Color,
     pub document_bg: Color,
     pub syn_keyword: Color,
     pub syn_string: Color,
@@ -172,12 +195,13 @@ impl Theme {
         let color = |name: &str, fallback: Color| tokens.get(name).and_then(css_color).unwrap_or(fallback);
         let ok = color("ok", base.ok);
         let danger = color("danger", base.danger);
+        let raised = color("raised", base.raised);
         Self {
             mode,
             chrome: color("chrome", base.chrome),
             base: color("base", base.base),
             paper: color("paper", base.paper),
-            raised: color("raised", base.raised),
+            raised,
             fg: color("fg", base.fg),
             fg_2: color("fg-2", base.fg_2),
             fg_3: color("fg-3", base.fg_3),
@@ -199,6 +223,7 @@ impl Theme {
             focus: color("focus", base.focus),
             danger,
             ok,
+            ok_fill: ok_fill(ok, raised),
             document_bg: color("document-bg", base.document_bg),
             syn_keyword: color("syn-keyword", base.syn_keyword),
             syn_string: color("syn-string", base.syn_string),
@@ -297,6 +322,7 @@ pub const LIGHT: Theme = Theme {
     focus: Color::hex(0xc9481a),
     danger: Color::hex(0xa8340c),
     ok: Color::hex(0x3f6a2c),
+    ok_fill: Color::hex(0x3f6a2c).over(Color::hex(0xfffcf8), OK_FILL_SHARE),
     document_bg: Color::hex(0xe6e0d6),
     syn_keyword: Color::hex(0xa83a0f),
     syn_string: Color::hex(0x8a5200),
@@ -342,6 +368,7 @@ pub const DARK: Theme = Theme {
     focus: Color::hex(0xffa070),
     danger: Color::hex(0xff8a66),
     ok: Color::hex(0x9ccf80),
+    ok_fill: Color::hex(0x9ccf80).over(Color::hex(0x33261c), OK_FILL_SHARE),
     document_bg: Color::hex(0x120c08),
     syn_keyword: Color::hex(0xffa070),
     syn_string: Color::hex(0xe8b860),

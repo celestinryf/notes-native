@@ -7,7 +7,7 @@ use gpui_kit::base::{Dialog, DialogPopup, POPUP_PRIORITY, Select};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable as _, FontWeight, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, Render, Role, SharedString, Subscription, TestSupportExt as _, Window, anchored, canvas, deferred, div, relative, svg,
+    MouseDownEvent, Pixels, Render, Role, SharedString, Subscription, Task, TestSupportExt as _, Window, anchored, canvas, deferred, div, relative, svg,
 };
 use notes_core::github::{CodeShown, GITHUB_CANCELLED, GitHubSession, GithubStatus, Refusal, Repo, repo_name_problem};
 use serde_json::json;
@@ -50,6 +50,12 @@ pub const SIGN_IN: &str = "Sign in with GitHub";
 pub const SIGNING_IN: &str = "Signing in…";
 pub const OPEN_GITHUB: &str = "Open github.com";
 pub const COPY_CODE: &str = "Copy code";
+pub const COPIED: &str = "Copied";
+pub const COPY_FAILED: &str = "Copy failed";
+pub const CODE_COPIED: &str = "Code copied";
+pub const COPY_FAILED_ERROR: &str = "Notes could not copy the code. Type it on github.com by hand.";
+pub const COPY_CONFIRM: Duration = Duration::from_secs(2);
+pub const COPY_ICON: Pixels = ICON;
 pub const SIGN_OUT: &str = "Sign out";
 pub const CLOSE: &str = "Close";
 pub const CREATE: &str = "Create and sync";
@@ -104,6 +110,41 @@ pub enum Step {
     Repo,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyState {
+    Idle,
+    Copied,
+    Failed,
+}
+
+pub type Clipboard = fn(&str, &mut App) -> bool;
+
+pub fn copy_fill(t: &Theme, state: CopyState) -> (Color, Color) {
+    match state {
+        CopyState::Copied => (t.ok_fill, t.ok_fill),
+        CopyState::Idle | CopyState::Failed => (t.well, t.hover),
+    }
+}
+
+pub const UNCHECKED_CLIPBOARD: &str = "Wayland";
+
+pub fn reads_back(compositor: &str) -> bool {
+    compositor != UNCHECKED_CLIPBOARD
+}
+
+pub fn system_clipboard(text: &str, cx: &mut App) -> bool {
+    cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+    !reads_back(cx.compositor_name()) || cx.read_from_clipboard().and_then(|item| item.text()).is_some_and(|read| read == text)
+}
+
+pub fn copy_face_parts(state: CopyState) -> (Option<&'static str>, &'static str) {
+    match state {
+        CopyState::Idle => (None, COPY_CODE),
+        CopyState::Copied => (Some("icons/check.svg"), COPIED),
+        CopyState::Failed => (Some("icons/circle-alert.svg"), COPY_FAILED),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GithubEvent {
     Status(GithubStatus),
@@ -136,6 +177,9 @@ pub struct GithubDialog {
     trigger_bounds: Option<Bounds<Pixels>>,
     opened: u64,
     status: Option<GithubStatus>,
+    copy: CopyState,
+    copy_timer: Option<Task<()>>,
+    clipboard: Clipboard,
     _name: Subscription,
 }
 
@@ -169,6 +213,9 @@ impl GithubDialog {
             trigger_bounds: None,
             opened: 0,
             status: None,
+            copy: CopyState::Idle,
+            copy_timer: None,
+            clipboard: system_clipboard,
             _name: name_events,
         };
         dialog.style_input(cx);
@@ -348,6 +395,8 @@ impl GithubDialog {
         self.hint = CODE_HINT.to_owned();
         self.error.clear();
         self.code = Some(code);
+        self.copy = CopyState::Idle;
+        self.copy_timer = None;
         cx.notify();
     }
 
@@ -480,10 +529,42 @@ impl GithubDialog {
         }
     }
 
-    pub fn copy_code(&mut self, cx: &mut Context<Self>) {
-        if let Some(code) = &self.code {
-            cx.write_to_clipboard(ClipboardItem::new_string(code.user_code.clone()));
+    pub fn copy_state(&self) -> CopyState {
+        self.copy
+    }
+
+    pub fn announcement(&self) -> Option<&'static str> {
+        match self.copy {
+            CopyState::Idle => None,
+            CopyState::Copied => Some(CODE_COPIED),
+            CopyState::Failed => Some(COPY_FAILED),
         }
+    }
+
+    pub fn set_clipboard(&mut self, clipboard: Clipboard) {
+        self.clipboard = clipboard;
+    }
+
+    pub fn copy_code(&mut self, cx: &mut Context<Self>) {
+        let Some(code) = self.code.as_ref().map(|c| c.user_code.clone()) else { return };
+        let copied = (self.clipboard)(&code, cx);
+        if copied {
+            if self.error == COPY_FAILED_ERROR {
+                self.error.clear();
+            }
+        } else {
+            self.error = COPY_FAILED_ERROR.to_owned();
+        }
+        self.copy = if copied { CopyState::Copied } else { CopyState::Failed };
+        self.copy_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPY_CONFIRM).await;
+            let _ = this.update(cx, |this, cx| {
+                this.copy = CopyState::Idle;
+                this.copy_timer = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     pub fn open_github(&mut self, cx: &mut Context<Self>) {
@@ -620,6 +701,8 @@ impl GithubDialog {
         self.open = false;
         self.menu_open = false;
         self.code = None;
+        self.copy = CopyState::Idle;
+        self.copy_timer = None;
         self.step = Step::SignedOut;
         cx.emit(GithubEvent::Closed);
         cx.notify();
@@ -682,6 +765,64 @@ impl GithubDialog {
                 )
             })
             .child(name)
+            .test_support()
+            .into_any_element()
+    }
+
+    fn copy_face(&self, state: CopyState) -> Div {
+        let t = self.theme;
+        let (icon, label) = copy_face_parts(state);
+        let color = match state {
+            CopyState::Idle => t.fg,
+            CopyState::Copied => t.ok,
+            CopyState::Failed => t.danger,
+        };
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(S2)
+            .text_color(color)
+            .children(icon.map(|path| svg().path(path).flex_none().size(COPY_ICON).text_color(color)))
+            .child(label)
+    }
+
+    fn copy_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let state = self.copy;
+        let (fill, hover) = copy_fill(t, state);
+        let (_, label) = copy_face_parts(state);
+        let faces = [CopyState::Idle, CopyState::Copied, CopyState::Failed];
+        div()
+            .id("github-copy")
+            .debug_selector(|| "github-copy".into())
+            .role(Role::Button)
+            .aria_label(label)
+            .flex()
+            .flex_col()
+            .flex_none()
+            .justify_center()
+            .h(CONTROL_H)
+            .px(BUTTON_PAD)
+            .rounded(R_SM)
+            .bg(fill)
+            .text_size(T_SM)
+            .font_weight(FontWeight::SEMIBOLD)
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.copy_code(cx);
+                }),
+            )
+            .child(self.copy_face(state).debug_selector(|| "github-copy-face".into()))
+            .children(faces.into_iter().filter(move |face| *face != state).map(|face| self.copy_face(face).h(Pixels::ZERO).overflow_hidden().invisible()))
+            .children(self.announcement().map(|said| {
+                div().id("github-copy-status").debug_selector(|| "github-copy-status".into()).role(Role::Status).aria_label(said).absolute().size_0().overflow_hidden().child(said)
+            }))
             .test_support()
             .into_any_element()
     }
@@ -912,7 +1053,7 @@ impl GithubDialog {
             .items_center()
             .gap(S2)
             .pt(S1)
-            .when(self.step == Step::Code, |row| row.child(self.button("github-copy", COPY_CODE, false, true, cx, |this, _, cx| this.copy_code(cx))))
+            .when(self.step == Step::Code, |row| row.child(self.copy_button(cx)))
             .when(self.step == Step::Repo, |row| row.child(self.button("github-sign-out", SIGN_OUT, false, self.busy.is_none(), cx, |this, _, cx| this.sign_out(cx))))
             .child(div().flex_1())
             .child(self.button("github-close", CLOSE, false, true, cx, |this, _, cx| this.close(cx)))

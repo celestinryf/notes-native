@@ -6,12 +6,13 @@ use std::time::Duration;
 use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use notes_app::band::Os;
 use notes_app::github_dialog::{
-    CODE_HINT, CREATE, GithubDialog, INTRO, OTHER_COMPUTER, SIGNED_OUT, Step, USE_REPO, WAIT_POLL, chosen_repo, code_label, minutes_left, not_github_text, repo_hint, same_repo,
-    wait_text,
+    CODE_COPIED, CODE_HINT, COPY_CONFIRM, COPY_FAILED, COPY_FAILED_ERROR, CREATE, CopyState, GithubDialog, INTRO, OTHER_COMPUTER, SIGNED_OUT, Step, USE_REPO, WAIT_POLL,
+    chosen_repo, code_label, copy_face_parts, copy_fill, minutes_left, not_github_text, reads_back, repo_hint, same_repo, system_clipboard, wait_text,
 };
 use notes_app::library::{LIBRARY_FILE, OpenLibrary, open, open_read_only};
 use notes_app::library_dialog::GithubSource;
 use notes_app::settings_dialog::{READ_ONLY_NOTE, SettingsDialog, localize};
+use notes_app::theme::{DARK, LIGHT};
 use notes_app::window::NotesWindow;
 use notes_core::github::{DryMode, GitHub, GitHubOptions, GitHubSession, Http, HttpRequest, HttpResponse, Repo, SignIn, TokenStore, account_sentence};
 use notes_core::model::Settings;
@@ -272,6 +273,114 @@ proptest! {
         let longer = format!("{plain}x");
         prop_assert!(!same_repo(&plain, &longer), "another name is another repository");
     }
+}
+
+fn at_code_step(o: &mut Opened<'_>) -> Entity<GithubDialog> {
+    open_github(o);
+    click(o, "github-primary");
+    assert_eq!(step(o), Step::Code);
+    dialog(o)
+}
+
+fn copy_state(o: &mut Opened<'_>) -> CopyState {
+    let d = dialog(o);
+    d.read_with(o.cx, |d, _| d.copy_state())
+}
+
+fn wait_for(o: &mut Opened<'_>, time: Duration) {
+    o.cx.executor().advance_clock(time);
+    o.cx.run_until_parked();
+}
+
+fn copy_width(o: &mut Opened<'_>) -> f32 {
+    f32::from(o.cx.debug_bounds("github-copy").expect("Copy code is drawn").size.width)
+}
+
+#[test]
+fn each_copy_state_has_its_own_icon_and_words_and_wayland_skips_the_read_back() {
+    assert_eq!(copy_face_parts(CopyState::Idle), (None, "Copy code"));
+    assert_eq!(copy_face_parts(CopyState::Copied), (Some("icons/check.svg"), "Copied"));
+    assert_eq!(copy_face_parts(CopyState::Failed), (Some("icons/circle-alert.svg"), COPY_FAILED));
+    assert!(!reads_back("Wayland"), "Wayland hands the clipboard over later, so reading it back at once would report a false failure");
+    assert!(reads_back("X11") && reads_back(""), "X11, macOS and Windows read their own copy straight back");
+}
+
+#[gpui_kit::test]
+async fn copy_code_says_copied_for_two_seconds_and_no_less(cx: &mut TestAppContext) {
+    let mut o = start(cx, json!({}), None);
+    let d = at_code_step(&mut o);
+    let idle_width = copy_width(&mut o);
+    assert_eq!(copy_state(&mut o), CopyState::Idle);
+    assert!(o.cx.debug_bounds("github-copy-status").is_none(), "nothing is announced before a copy");
+    click(&mut o, "github-copy");
+    assert_eq!(copy_state(&mut o), CopyState::Copied);
+    assert_eq!(d.read_with(o.cx, |d, _| d.announcement()), Some(CODE_COPIED));
+    assert!(o.cx.debug_bounds("github-copy-status").is_some(), "the result is announced to screen readers");
+    assert!((copy_width(&mut o) - idle_width).abs() < 0.01, "the button keeps its width");
+    wait_for(&mut o, COPY_CONFIRM - Duration::from_millis(1));
+    assert_eq!(copy_state(&mut o), CopyState::Copied, "still Copied a moment before two seconds");
+    wait_for(&mut o, Duration::from_millis(1));
+    assert_eq!(copy_state(&mut o), CopyState::Idle, "back to Copy code at two seconds");
+    assert!(o.cx.debug_bounds("github-copy-status").is_none());
+    assert_eq!(d.read_with(o.cx, |d, _| d.error().to_owned()), "");
+    click(&mut o, "github-close");
+}
+
+#[gpui_kit::test]
+async fn a_second_copy_while_copied_starts_the_two_seconds_again(cx: &mut TestAppContext) {
+    let mut o = start(cx, json!({}), None);
+    at_code_step(&mut o);
+    click(&mut o, "github-copy");
+    wait_for(&mut o, Duration::from_millis(1500));
+    o.cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(String::new()));
+    click(&mut o, "github-copy");
+    assert_eq!(o.cx.read_from_clipboard().and_then(|c| c.text()), Some("WDJB-MJHT".to_owned()), "the second click copies again");
+    wait_for(&mut o, Duration::from_millis(1500));
+    assert_eq!(copy_state(&mut o), CopyState::Copied, "three seconds after the first click it still says Copied");
+    wait_for(&mut o, Duration::from_millis(500));
+    assert_eq!(copy_state(&mut o), CopyState::Idle);
+    click(&mut o, "github-close");
+}
+
+#[gpui_kit::test]
+async fn a_failed_copy_says_so_in_the_button_and_the_error_line_and_never_turns_green(cx: &mut TestAppContext) {
+    let mut o = start(cx, json!({}), None);
+    let d = at_code_step(&mut o);
+    let idle_width = copy_width(&mut o);
+    d.update(o.cx, |d, _| d.set_clipboard(|_, _| false));
+    click(&mut o, "github-copy");
+    assert_eq!(copy_state(&mut o), CopyState::Failed);
+    for theme in [&LIGHT, &DARK] {
+        assert_eq!(copy_fill(theme, CopyState::Failed), copy_fill(theme, CopyState::Idle), "a failed copy keeps the plain fill");
+        assert_eq!(copy_fill(theme, CopyState::Copied).0, theme.ok_fill, "only a copy that worked turns green");
+    }
+    assert_eq!(d.read_with(o.cx, |d, _| d.announcement()), Some(COPY_FAILED));
+    assert_eq!(d.read_with(o.cx, |d, _| d.error().to_owned()), COPY_FAILED_ERROR);
+    assert!((copy_width(&mut o) - idle_width).abs() < 0.01, "the button keeps its width when the copy fails");
+    wait_for(&mut o, COPY_CONFIRM);
+    assert_eq!(copy_state(&mut o), CopyState::Idle);
+    assert_eq!(d.read_with(o.cx, |d, _| d.error().to_owned()), COPY_FAILED_ERROR, "the error line stays until a copy works");
+    d.update(o.cx, |d, _| d.set_clipboard(system_clipboard));
+    click(&mut o, "github-copy");
+    assert_eq!(copy_state(&mut o), CopyState::Copied);
+    assert_eq!(d.read_with(o.cx, |d, _| d.error().to_owned()), "", "a copy that works clears the error line");
+    click(&mut o, "github-close");
+}
+
+#[gpui_kit::test]
+async fn open_github_shows_the_same_confirmation_on_copy_code(cx: &mut TestAppContext) {
+    let mut o = start(cx, json!({}), None);
+    at_code_step(&mut o);
+    click(&mut o, "github-primary");
+    assert_eq!(o.cx.opened_url().as_deref(), Some("https://github.com/login/device"));
+    assert_eq!(copy_state(&mut o), CopyState::Copied, "opening github.com copies the code and says so");
+    let d = dialog(&mut o);
+    d.update(o.cx, |d, _| d.set_clipboard(|_, _| false));
+    wait_for(&mut o, COPY_CONFIRM);
+    click(&mut o, "github-primary");
+    assert_eq!(copy_state(&mut o), CopyState::Failed, "and says so when that copy fails");
+    click(&mut o, "github-close");
+    assert_eq!(copy_state(&mut o), CopyState::Idle, "closing the dialog drops the confirmation");
 }
 
 #[gpui_kit::test]

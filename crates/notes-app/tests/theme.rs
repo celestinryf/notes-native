@@ -1,5 +1,7 @@
 use gpui_kit::WindowAppearance;
-use notes_app::theme::{self, Color, DARK, LIGHT, Mode, Theme, contrast};
+use notes_app::theme::{self, Color, DARK, LIGHT, Mode, OK_FILL_CONTRAST, OK_FILL_SHARE, Theme, contrast, ok_fill};
+use proptest::prelude::*;
+use proptest::test_runner::{Config, RngSeed};
 use serde_json::Value;
 
 fn fixture() -> Value {
@@ -188,4 +190,69 @@ fn the_theme_setting_picks_the_native_appearance_and_system_follows_the_os() {
     assert_eq!(theme::forced_appearance("dark"), Some(WindowAppearance::Dark));
     assert_eq!(theme::forced_appearance("system"), None);
     assert_eq!(theme::forced_appearance("sideways"), None);
+}
+
+#[test]
+fn ok_text_reads_on_the_ok_fill_in_both_themes() {
+    for theme in [&LIGHT, &DARK] {
+        assert_eq!(theme.ok_fill, theme.ok.over(theme.raised, OK_FILL_SHARE), "ok_fill is ok at 16% over the dialog surface");
+        assert_eq!(theme.ok_fill, ok_fill(theme.ok, theme.raised), "which the scheme rule gives too");
+        assert!(contrast(theme.ok, theme.ok_fill) >= 4.5, "{:?}: {}", theme.mode, contrast(theme.ok, theme.ok_fill));
+        assert!(theme.ok_fill != theme.raised && theme.ok_fill != theme.ok, "the fill sits between the surface and the green");
+    }
+}
+
+#[test]
+fn a_colour_scheme_mixes_its_own_ok_fill_from_its_ok_and_surface() {
+    use notes_core::model::ColorSeed;
+    use notes_core::themes::derive;
+    let tokens = derive(&ColorSeed { background: "#141a21".into(), text: "#e3e9ef".into(), accent: "#5b9bd5".into() });
+    let theme = Theme::derived(&tokens, Mode::Dark);
+    assert_ne!(theme.raised, DARK.raised, "the scheme brings its own surface");
+    assert_eq!(theme.ok_fill, ok_fill(theme.ok, theme.raised));
+    assert_ne!(theme.ok_fill, DARK.ok_fill, "so its fill is mixed again rather than kept from the built-in theme");
+    assert!(contrast(theme.ok, theme.ok_fill) >= OK_FILL_CONTRAST);
+}
+
+proptest! {
+    #![proptest_config(Config { cases: 256, rng_seed: RngSeed::Fixed(0x2026_1225), failure_persistence: None, ..Config::default() })]
+
+    #[test]
+    fn over_lands_between_the_two_colours_and_is_opaque(top in any::<u32>(), under in any::<u32>(), share in 0.0f32..=1.0) {
+        let (a, b) = (Color::hex(top & 0xff_ffff), Color::hex(under & 0xff_ffff));
+        let mixed = a.over(b, share);
+        prop_assert_eq!(mixed.a, 1.0);
+        for (m, x, y) in [(mixed.r, a.r, b.r), (mixed.g, a.g, b.g), (mixed.b, a.b, b.b)] {
+            prop_assert!(m >= x.min(y) && m <= x.max(y), "{m} between {x} and {y}");
+        }
+        prop_assert_eq!(a.over(b, 0.0), Color { a: 1.0, ..b });
+        prop_assert_eq!(a.over(b, 1.0), Color { a: 1.0, ..a });
+    }
+
+    #[test]
+    fn the_ok_fill_stays_legible_and_takes_16_percent_when_that_is_legible(ok in any::<u32>(), surface in any::<u32>()) {
+        let (ok, surface) = (Color::hex(ok & 0xff_ffff), Color::hex(surface & 0xff_ffff));
+        let fill = ok_fill(ok, surface);
+        let plain = ok.over(surface, OK_FILL_SHARE);
+        if contrast(ok, plain) >= OK_FILL_CONTRAST {
+            prop_assert_eq!(fill, plain);
+        }
+        if contrast(ok, surface) >= OK_FILL_CONTRAST {
+            prop_assert!(contrast(ok, fill) >= OK_FILL_CONTRAST, "{} on {fill:?}", contrast(ok, fill));
+        } else {
+            prop_assert!(fill == Color { a: 1.0, ..surface } || contrast(ok, fill) >= OK_FILL_CONTRAST, "a surface too close to ok falls back to the bare surface");
+        }
+    }
+
+    #[test]
+    fn every_derived_scheme_keeps_ok_legible_on_its_fill(background in any::<u32>(), text in any::<u32>(), accent in any::<u32>(), dark: bool) {
+        use notes_core::model::ColorSeed;
+        use notes_core::themes::derive;
+        let hex = |v: u32| format!("#{:06x}", v & 0xff_ffff);
+        let tokens = derive(&ColorSeed { background: hex(background), text: hex(text), accent: hex(accent) });
+        let theme = Theme::derived(&tokens, if dark { Mode::Dark } else { Mode::Light });
+        if contrast(theme.ok, theme.raised) >= OK_FILL_CONTRAST {
+            prop_assert!(contrast(theme.ok, theme.ok_fill) >= OK_FILL_CONTRAST);
+        }
+    }
 }
