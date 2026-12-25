@@ -161,6 +161,7 @@ mod scenes {
         Shot { name: "settings-history", library: Library::Writable, size: FULL, scene: settings_history, pointer: None, switch_view: false, hover: false },
         Shot { name: "settings-vaults", library: Library::RemoteVault, size: FULL, scene: settings_vaults, pointer: None, switch_view: false, hover: false },
         Shot { name: "github-code", library: Library::Writable, size: FULL, scene: github_code, pointer: None, switch_view: false, hover: false },
+        Shot { name: "github-code-copied", library: Library::Writable, size: FULL, scene: github_code_copied, pointer: None, switch_view: false, hover: false },
         Shot { name: "github-repo", library: Library::Writable, size: FULL, scene: github_repo, pointer: None, switch_view: false, hover: false },
     ];
 
@@ -168,7 +169,7 @@ mod scenes {
         let dry = match shot {
             "library-signed-in" => DryMode::SignedIn,
             "library-sign-in-rejected" => DryMode::Rejected,
-            "github-code" => DryMode::Code,
+            "github-code" | "github-code-copied" => DryMode::Code,
             "github-repo" | "settings-history" => DryMode::SignedIn,
             _ => return github::signed_out(),
         };
@@ -723,6 +724,21 @@ mod scenes {
         view.open_note("n-plan", false, window, cx);
         view.open_github(window, cx);
         view.github_dialog().update(cx, |dialog, cx| dialog.sign_in(window, cx));
+    }
+
+    fn github_code_copied(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        github_code(view, window, cx);
+        let dialog = view.github_dialog().clone();
+        dialog.update(cx, |dialog, _| dialog.set_clipboard(|_, _| true));
+        let copied = Rc::new(std::cell::Cell::new(false));
+        cx.observe(&dialog, move |_, dialog, cx| {
+            if copied.get() || dialog.read(cx).code().is_none() {
+                return;
+            }
+            copied.set(true);
+            dialog.update(cx, |dialog, cx| dialog.copy_code(cx));
+        })
+        .detach();
     }
 
     fn github_repo(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {

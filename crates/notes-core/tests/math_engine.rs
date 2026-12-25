@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -192,23 +193,35 @@ fn a_formula_whose_check_ran_too_long_is_not_laid_out_again() {
     assert!(engine.layout("y", true).is_ok(), "a fast formula still lays out");
 }
 
+const SLOW_FORMULAS: usize = 10;
+
 #[test]
 fn a_reply_that_waits_behind_slow_formulas_is_not_remembered_as_slow() {
     let time = Duration::from_millis(50);
     let engine = Arc::new(MathEngine::with_limits(Limits { time, memory: MEMORY_LIMIT, grace: time / 2 }));
-    let slow: Vec<_> = (0..5)
+    let starting = Instant::now();
+    while engine.layout("y", false).is_err() {
+        assert!(starting.elapsed() < Duration::from_secs(30), "the engine starts before the slow formulas, so none of them waits for it with the fast one");
+    }
+    let before = engine.calls();
+    let answered = Arc::new(AtomicUsize::new(0));
+    let slow: Vec<_> = (0..SLOW_FORMULAS)
         .map(|k| {
             let engine = Arc::clone(&engine);
+            let answered = Arc::clone(&answered);
             let huge: String = (0..1000).map(|n| format!(r"\frac{{x_{{{k}{n}}}}}{{\sqrt{{y}}}} + ")).collect::<String>() + "1";
-            thread::spawn(move || engine.layout(&huge, true).err())
+            thread::spawn(move || {
+                let laid = engine.layout(&huge, true).err();
+                answered.fetch_add(1, Ordering::SeqCst);
+                laid
+            })
         })
         .collect();
     let waiting = Instant::now();
-    while engine.calls() < 5 {
-        assert!(waiting.elapsed() < Duration::from_secs(30), "the slow formulas reach the engine");
+    while engine.calls() < before + SLOW_FORMULAS || answered.load(Ordering::SeqCst) == 0 {
+        assert!(waiting.elapsed() < Duration::from_secs(30), "the slow formulas reach the engine and the first one comes back");
         thread::yield_now();
     }
-    thread::sleep(Duration::from_millis(5));
     assert_eq!(engine.layout("x", false).err().as_deref(), Some(BUSY), "the engine was still busy with the slow formulas");
     assert_eq!(engine.error("x"), None, "a busy engine is not a mistake in the formula");
     for waiter in slow {
