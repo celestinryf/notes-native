@@ -26,6 +26,7 @@ use crate::band::{
     CAPTION_CELL_W, CAPTION_H, Caption, LINE_H, LUCIDE_ICON_SIZE, Os, SEGOE_GLYPH_SIZE, TRAFFIC_LIGHTS, WINDOWS_CLOSE_HOVER, WINDOWS_CLOSE_HOVER_GLYPH, WindowCall,
     segoe_caption_font,
 };
+use crate::bot_panel::{self, BotPanel, BotPanelEvent};
 use crate::commands::{self, Act, Chord, Facts, FolderFact};
 use crate::editor::{NoteSaved, NoteView, Reloaded, SHOW_RENDERED, SHOW_SOURCE, bind_source_keys};
 use crate::github_dialog::{APPLICATIONS, GithubDialog, GithubEvent, OPEN, SIGNED_OUT};
@@ -174,6 +175,7 @@ pub struct NotesWindow {
     note_history: Entity<NoteHistory>,
     settings_dialog: Entity<SettingsDialog>,
     github_dialog: Entity<GithubDialog>,
+    bot_panel: Entity<BotPanel>,
     dates: Dates,
     tabs: Tabs,
     tab_scroll: ScrollHandle,
@@ -206,6 +208,7 @@ pub struct NotesWindow {
     _settings: Subscription,
     _settings_click: Subscription,
     _github: Subscription,
+    _bot: Subscription,
 }
 
 impl NotesWindow {
@@ -283,6 +286,8 @@ impl NotesWindow {
         let session = library_dialog.read(cx).history().github().clone();
         let github_dialog = cx.new(|cx| GithubDialog::new(library.clone(), session, theme, window, cx));
         let github_events = cx.subscribe_in(&github_dialog, window, |this: &mut Self, _, event: &GithubEvent, window, cx| this.github_event(event, window, cx));
+        let bot_panel = cx.new(|cx| BotPanel::new(library.clone(), theme, window, cx));
+        let bot_events = cx.subscribe_in(&bot_panel, window, |this: &mut Self, _, event: &BotPanelEvent, window, cx| this.bot_event(event, window, cx));
         let history_click = cx.subscribe_in(&sidebar, window, |this: &mut Self, _, _: &sidebar::OpenLibrary, window, cx| this.open_library(window, cx));
         let requests = cx.subscribe_in(&note_view, window, |this: &mut Self, _, request: &LiveRequest, window, cx| match request {
             LiveRequest::Follow(target) => this.follow_link(target.clone(), window, cx),
@@ -339,6 +344,7 @@ impl NotesWindow {
             library_dialog,
             settings_dialog,
             github_dialog,
+            bot_panel,
             note_history,
             dates: Dates::system(),
             tabs,
@@ -372,6 +378,7 @@ impl NotesWindow {
             _settings: settings_events,
             _settings_click: settings_click,
             _github: github_events,
+            _bot: bot_events,
         };
         this.tabs_changed(window, cx);
         this.library_dialog.update(cx, |dialog, cx| {
@@ -585,6 +592,7 @@ impl NotesWindow {
             self.note_history.update(cx, |dialog, cx| dialog.set_theme(theme, cx));
             self.settings_dialog.update(cx, |dialog, cx| dialog.set_theme(theme, cx));
             self.github_dialog.update(cx, |dialog, cx| dialog.set_theme(theme, cx));
+            self.bot_panel.update(cx, |panel, cx| panel.set_theme(theme, cx));
             cx.notify();
         }
     }
@@ -625,6 +633,9 @@ impl NotesWindow {
         let current = self.tabs.current().map(str::to_owned);
         self.note_view.update(cx, |view, cx| view.show(current.as_deref(), window, cx));
         self.note_list.update(cx, |list, cx| list.set_selected(current.as_deref(), cx));
+        if self.bot_panel.read(cx).is_open() {
+            self.bot_panel.update(cx, |panel, cx| panel.set_note(current.as_deref(), cx));
+        }
         if !self.tabs.is_empty() {
             self.tab_scroll.scroll_to_item(self.tabs.at());
         }
@@ -753,6 +764,7 @@ impl NotesWindow {
             Act::GithubSignOut => self.github_dialog.update(cx, |dialog, cx| dialog.sign_out(cx)),
             Act::Sync => self.sync_now(cx),
             Act::NoteHistory => self.open_note_history(window, cx),
+            Act::Bot => self.toggle_bot(window, cx),
             Act::KeepOut => {
                 if let Some(note) = self.current_note() {
                     self.set_keep_out(&note.id, !note.keep_out_of_history, true, cx);
@@ -763,6 +775,45 @@ impl NotesWindow {
                 self.library_dialog.update(cx, |dialog, cx| dialog.save_now(cx));
             }
         }
+    }
+
+    pub fn bot_panel(&self) -> &Entity<BotPanel> {
+        &self.bot_panel
+    }
+
+    pub fn toggle_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.tabs.current().map(str::to_owned);
+        let open = self.bot_panel.update(cx, |panel, cx| {
+            panel.toggle(None, current.as_deref(), window, cx);
+            panel.is_open()
+        });
+        if !open {
+            self.focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn bot_event(&mut self, event: &BotPanelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            BotPanelEvent::RunPressed => {
+                self.note_view.update(cx, |view, cx| view.flush(cx));
+                let current = self.tabs.current().map(str::to_owned);
+                self.bot_panel.update(cx, |panel, cx| panel.run(current.as_deref(), cx));
+            }
+            BotPanelEvent::Finished { vault_id } => {
+                if vault_id.is_some() {
+                    self.library_dialog.update(cx, |dialog, cx| dialog.notes_changed(cx));
+                }
+                let library = self.library.clone();
+                self.sidebar.update(cx, |sidebar, cx| sidebar.reload(&library.borrow().store, cx));
+                self.note_list.update(cx, |list, cx| list.refresh(cx));
+                if self.note_view.update(cx, |view, cx| view.reload(window, cx)) == Reloaded::Shown {
+                    self.show_toast(bot_panel::UPDATED, None, cx);
+                }
+            }
+            BotPanelEvent::Closed => self.focus.focus(window, cx),
+        }
+        cx.notify();
     }
 
     fn current_note(&self) -> Option<Arc<Note>> {
@@ -1488,6 +1539,51 @@ impl NotesWindow {
             .child(self.bar_toggles(floating, window, cx))
     }
 
+    fn bot_cell(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.theme;
+        let pressed = self.bot_panel.read(cx).is_open();
+        if !pressed && self.tabs.current().is_none() {
+            return None;
+        }
+        let fg = if pressed { t.fg } else { t.fg_2 };
+        Some(
+            band_slot(
+                div()
+                    .id("bot-button")
+                    .debug_selector(|| "bot-button".into())
+                    .role(Role::Button)
+                    .aria_label(bot_panel::ASK)
+                    .aria_toggled(if pressed { Toggled::True } else { Toggled::False })
+                    .group("bot-button")
+                    .flex_none()
+                    .w(BAND_BUTTON_W)
+                    .h(BAND_CONTROL_H)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(R_SM)
+                    .when(pressed, |cell| cell.bg(t.pressed))
+                    .text_color(fg)
+                    .hover(move |style| style.bg(if pressed { t.pressed } else { t.hover }).text_color(t.fg))
+                    .active(move |style| style.bg(t.pressed))
+                    .child(svg().path("icons/bot.svg").size(TOGGLE_ICON).flex_none().text_color(fg).group_hover("bot-button", move |style| style.text_color(t.fg)))
+                    .tooltip(tip(key_text(&format!("{} (Ctrl+Shift+A)", bot_panel::ASK), self.os), t))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_bot(window, cx)))
+                    .test_support(),
+                true,
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn note_actions(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let bot = self.bot_cell(cx)?;
+        let source = self.source_cell(cx).map(|source| div().flex_none().h_full().flex().flex_row().child(source).child(band_gap(S1, true)));
+        Some(div().flex_none().h_full().flex().flex_row().children(source).child(bot).child(band_gap(S2, true)))
+    }
+
     fn source_cell(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let view = self.note_view.read(cx);
         if !view.switches_view() {
@@ -1641,7 +1737,7 @@ impl NotesWindow {
                             .flex_row()
                             .children(self.tab_bar(cx))
                             .child(drag_area().debug_selector(|| "band-drag".into()).flex_1().min_w(S6).h_full())
-                            .children(self.source_cell(cx).map(|source| div().flex_none().h_full().flex().flex_row().child(source).child(band_gap(S2, true))))
+                            .children(self.note_actions(cx))
                             .when(captions, |this| this.children(Caption::ALL.map(|caption| self.caption_cell(caption, maximized, cx)))),
                     )
                     .child(drag_area().debug_selector(|| "band-line".into()).flex_none().w_full().h(LINE_H).bg(t.line)),
@@ -1853,7 +1949,18 @@ impl Render for NotesWindow {
                                 .child(hairline(t.line)),
                         )
                     })
-                    .child(div().debug_selector(|| "editor".into()).flex_1().min_w_0().h_full().bg(t.paper).child(self.note_view.clone())),
+                    .child(
+                        div()
+                            .debug_selector(|| "editor".into())
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .bg(t.paper)
+                            .child(div().flex_1().min_h_0().w_full().child(self.note_view.clone()))
+                            .child(self.bot_panel.clone()),
+                    ),
             )
             .when_some(sidebar, |root, width| root.child(self.resizer(Pane::Sidebar, point(width, Pixels::ZERO), viewport.height, cx)))
             .when_some(list, |root, list| root.child(self.resizer(Pane::List, point(sidebar.unwrap_or_default() + list, Pixels::ZERO), viewport.height, cx)))

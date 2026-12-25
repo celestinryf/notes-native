@@ -375,7 +375,7 @@ fn open_tabs(cx: &mut VisualTestContext, view: &gpui_kit::Entity<NotesWindow>, i
     }
 }
 
-const BAND_BUTTONS: [&str; 5] = ["toggle-sidebar", "toggle-list", "hide-list", "tab-add", "source-button"];
+const BAND_BUTTONS: [&str; 6] = ["toggle-sidebar", "toggle-list", "hide-list", "tab-add", "source-button", "bot-button"];
 
 #[gpui_kit::test]
 fn every_band_button_is_32_by_27_with_6_above_and_below_in_the_row(cx: &mut TestAppContext) {
@@ -402,7 +402,7 @@ fn with_drawn_captions_the_toolbar_ends_8_before_minimize(cx: &mut TestAppContex
     for (os, decorated) in DRAWN_CAPTIONS {
         let (cx, view, _calls, _dir) = open_view(cx, os, decorated, WIDTH);
         open_tabs(cx, &view, &["n-plan"]);
-        assert_eq!(bounds(cx, "caption-minimize").left() - bounds(cx, "source-button").right(), px(8.0), "{os:?}");
+        assert_eq!(bounds(cx, "caption-minimize").left() - bounds(cx, "bot-button").right(), px(8.0), "{os:?}");
     }
 }
 

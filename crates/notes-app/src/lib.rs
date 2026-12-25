@@ -3,6 +3,7 @@ pub mod args;
 pub mod assets;
 pub mod background;
 pub mod band;
+pub mod bot_panel;
 pub mod commands;
 pub mod data_folder;
 pub mod editor;
