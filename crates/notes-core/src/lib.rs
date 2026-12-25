@@ -1,6 +1,8 @@
 pub mod accelerator;
 pub mod attachments;
 pub mod books;
+pub mod bot;
+pub mod claude_bin;
 pub mod dates;
 pub mod disk;
 pub mod files;

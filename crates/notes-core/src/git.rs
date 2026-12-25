@@ -8,6 +8,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::js::js_regex;
+use crate::process::hide_console;
 
 pub const AUTHOR: [&str; 4] = ["-c", "user.name=Notes", "-c", "user.email=notes@localhost"];
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -238,15 +239,6 @@ fn stop(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
 }
-
-#[cfg(windows)]
-fn hide_console(command: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-}
-
-#[cfg(not(windows))]
-fn hide_console(_command: &mut Command) {}
 
 pub fn run(args: &[&str], cwd: &Path, options: RunOptions<'_>) -> GitRun {
     Git::find().run(args, cwd, options)

@@ -51,6 +51,7 @@ mod scenes {
     use super::long_folder::with_long_folder;
     use super::measure::{MEASURE_VAR, Output, candidates, library_words, measure, measuring, names, outputs, scan, write_measures};
     use super::sample_png::write_sample_png;
+    use notes_core::bot::BotEvent;
     use notes_core::git::Git;
     use notes_core::github::{DryMode, GitHubSession};
     use notes_core::store::Store;
@@ -163,6 +164,8 @@ mod scenes {
         Shot { name: "github-code", library: Library::Writable, size: FULL, scene: github_code, pointer: None, switch_view: false, hover: false },
         Shot { name: "github-code-copied", library: Library::Writable, size: FULL, scene: github_code_copied, pointer: None, switch_view: false, hover: false },
         Shot { name: "github-repo", library: Library::Writable, size: FULL, scene: github_repo, pointer: None, switch_view: false, hover: false },
+        Shot { name: "bot-panel", library: Library::Writable, size: FULL, scene: bot_panel, pointer: None, switch_view: false, hover: false },
+        Shot { name: "bot-panel-run", library: Library::Writable, size: FULL, scene: bot_panel_run, pointer: None, switch_view: false, hover: false },
     ];
 
     fn session_for(shot: &str) -> Arc<GitHubSession> {
@@ -739,6 +742,23 @@ mod scenes {
             dialog.update(cx, |dialog, cx| dialog.copy_code(cx));
         })
         .detach();
+    }
+
+    fn bot_panel(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-plan", false, window, cx);
+        view.toggle_bot(window, cx);
+    }
+
+    fn bot_panel_run(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        bot_panel(view, window, cx);
+        let cwd = std::env::temp_dir().join("Notes");
+        view.bot_panel().update(cx, |panel, cx| {
+            panel.set_prompt("Summarise this note into five bullets at the top", window, cx);
+            panel.apply(BotEvent::Start { cwd, focus: Some("Plan.md".into()), plan: Some("pro".into()) }, cx);
+            panel.apply(BotEvent::Out("Read Plan.md (24 lines).\nAdded a five-bullet summary under the title.\n".into()), cx);
+            panel.apply(BotEvent::Err("Skipped one empty heading.\n".into()), cx);
+            panel.apply(BotEvent::End { code: Some(0), error: None }, cx);
+        });
     }
 
     fn github_repo(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {

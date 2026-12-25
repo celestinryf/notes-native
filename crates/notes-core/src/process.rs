@@ -1,4 +1,5 @@
 use std::io;
+use std::process::Command;
 
 #[cfg(unix)]
 pub fn is_alive(pid: u32) -> io::Result<bool> {
@@ -31,3 +32,12 @@ pub fn is_alive(pid: u32) -> io::Result<bool> {
         None => Ok(i32::try_from(code).is_ok_and(|code| code == STILL_ACTIVE)),
     }
 }
+
+#[cfg(windows)]
+pub fn hide_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+pub fn hide_console(_command: &mut Command) {}

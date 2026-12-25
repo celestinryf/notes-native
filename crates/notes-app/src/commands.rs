@@ -21,6 +21,7 @@ pub enum Act {
     Settings,
     Github,
     GithubSignOut,
+    Bot,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,7 +95,7 @@ fn menu_label(id: &str) -> String {
     menu_command(id).map(|c| c.label.to_owned()).unwrap_or_default()
 }
 
-pub const REGISTRY: [Entry; 21] = [
+pub const REGISTRY: [Entry; 22] = [
     Entry::One(Spec {
         id: "filter-list",
         group: "Go to",
@@ -164,6 +165,16 @@ pub const REGISTRY: [Entry; 21] = [
         title: |f| if f.shows_source { "Show the rendered view" } else { "Show Markdown source" }.to_owned(),
         ok: |f| f.switches_view,
         act: || Act::SwitchView,
+    }),
+    Entry::One(Spec {
+        id: "botBtn",
+        group: "This note",
+        icon: "icons/bot.svg",
+        keys: "Ctrl+Shift+A",
+        keywords: "claude code ai assistant agent",
+        title: |_| "Ask Claude Code".to_owned(),
+        ok: always,
+        act: || Act::Bot,
     }),
     Entry::One(Spec {
         id: "historyBtn",

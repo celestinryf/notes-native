@@ -213,7 +213,7 @@ fn the_tab_keys_work_while_the_note_body_has_focus(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn middle_click_closes_a_tab_and_its_close_button_closes_it_too(cx: &mut TestAppContext) {
-    let (cx, window, _dir) = open(cx);
+    let (cx, window, _dir) = open_library(cx, sample_library(NOW), (1280.0, 720.0));
     let (modifiers, _) = secondary(cx);
     click(cx, "row-p:n-plan");
     click_with(cx, "row-n:n-reading", modifiers);

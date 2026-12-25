@@ -880,6 +880,20 @@ impl LibraryDialog {
         }
     }
 
+    pub fn notes_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.writable() {
+            return;
+        }
+        self.history.feed(&self.library.borrow().store);
+        let history = self.history.clone();
+        let now = self.now();
+        cx.background_executor()
+            .spawn(async move {
+                history.lock().note_changed(now);
+            })
+            .detach();
+    }
+
     pub fn save_now(&mut self, cx: &mut Context<Self>) {
         if self.saving || self.syncing || !self.writable() || !self.working() {
             return;

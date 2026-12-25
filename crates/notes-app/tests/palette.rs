@@ -352,6 +352,7 @@ fn the_registry_holds_each_command_once_in_notes_app_order() {
             "library",
             "github",
             "sourceBtn",
+            "botBtn",
             "historyBtn",
             "historyKeepBtn",
             "sidebar",
