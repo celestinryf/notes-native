@@ -17,7 +17,9 @@ use notes_core::math_engine::MathNode;
 use crate::editor::{BODY_LINE_HEIGHT, EDITOR_FONT, caret_color, selection_color, source_features};
 use crate::math_view::{DISPLAY_SPACE, EMPTY_DISPLAY, EMPTY_INLINE, EMPTY_SIZE, ERROR_UNDERLINE, Formula, Formulas, MathColors, MathElement, Placement, source_of};
 use crate::pictures::{Pictures, Slot};
-use crate::theme::{Color, FONT_DISPLAY, FONT_MONO, FONT_SANS, Mode, R_MD, R_SM, R_XS, S1, S2, S3, S4, S5, Theme};
+use crate::theme::{
+    BULLET_DOT, CARET_W, CHECK_BOX, Color, FONT_DISPLAY, FONT_MONO, FONT_SANS, GLYPH, HAIRLINE, LIST_OVERDRAW, Mode, R_MD, R_SM, R_XS, S1, S2, S3, S4, S5, Theme, UNDERLINE_STRONG,
+};
 
 pub const PARAGRAPH_AFTER: f32 = 0.75;
 pub const HEADING_BEFORE: f32 = 1.5;
@@ -28,28 +30,26 @@ pub const STRONG_WEIGHT: f32 = 650.0;
 pub const LIST_INDENT: f32 = 1.4;
 pub const TASK_LIST_INDENT: f32 = 0.1;
 pub const ITEM_GAP: f32 = 0.3;
-pub const TASK_GAP: Pixels = px(10.0);
-pub const TASK_BOX: Pixels = px(16.0);
+pub const TASK_GAP: Pixels = S3;
+pub const TASK_BOX: Pixels = CHECK_BOX;
 pub const TASK_BOX_DROP: f32 = 0.32;
-pub const TASK_CHECK: Pixels = px(12.0);
+pub const TASK_CHECK: Pixels = GLYPH;
 pub const TASK_STRIKE_SHARE: f32 = 0.6;
-pub const BULLET: Pixels = px(6.0);
-pub const BULLET_GAP: Pixels = px(8.0);
-pub const NUMBER_GAP: Pixels = px(4.0);
+pub const BULLET: Pixels = BULLET_DOT;
+pub const BULLET_GAP: Pixels = S2;
+pub const NUMBER_GAP: Pixels = S1;
 pub const CODE_SIZE: f32 = 0.875;
 pub const CODE_LINE_HEIGHT: f32 = 1.55;
 pub const CODE_AFTER: f32 = 1.0;
 pub const RULE_SPACE: f32 = 2.0;
 pub const TABLE_SIZE: f32 = 0.9375;
 pub const TABLE_AFTER: f32 = 1.0;
-pub const CELL_PAD_X: Pixels = px(10.0);
-pub const CELL_PAD_Y: Pixels = px(6.0);
+pub const CELL_PAD_X: Pixels = S3;
+pub const CELL_PAD_Y: Pixels = S2;
 pub const CELL_MIN: f32 = 3.0;
 pub const MATH_SPACE: f32 = 0.75;
-pub const LINK_UNDERLINE: Pixels = px(1.0);
-pub const UNRESOLVED_UNDERLINE: Pixels = px(2.0);
-pub const LIST_OVERDRAW: Pixels = px(800.0);
-pub const CARET_W: Pixels = px(2.0);
+pub const LINK_UNDERLINE: Pixels = HAIRLINE;
+pub const UNRESOLVED_UNDERLINE: Pixels = UNDERLINE_STRONG;
 pub const PICTURE_MARGIN: f32 = 0.4;
 
 fn em(share: f32) -> Pixels {
@@ -375,7 +375,7 @@ fn live_style(flags: u16, look: &Look, base: HighlightStyle) -> HighlightStyle {
         style = over(style, HighlightStyle { font_style: Some(FontStyle::Italic), ..HighlightStyle::default() });
     }
     if on(STRIKE) {
-        style = over(style, HighlightStyle { strikethrough: Some(StrikethroughStyle { thickness: px(1.0), color: None }), ..HighlightStyle::default() });
+        style = over(style, HighlightStyle { strikethrough: Some(StrikethroughStyle { thickness: HAIRLINE, color: None }), ..HighlightStyle::default() });
     }
     if on(CODE) {
         style = over(style, HighlightStyle { background_color: Some(t.well.into()), ..HighlightStyle::default() });
@@ -551,7 +551,7 @@ fn draw_inline(inline: &Inline, look: &Look, style: HighlightStyle, out: &mut Dr
         InlineKind::Emphasis => children(over(style, HighlightStyle { font_style: Some(FontStyle::Italic), ..HighlightStyle::default() }), out),
         InlineKind::Strong => children(over(style, HighlightStyle { font_weight: Some(FontWeight(STRONG_WEIGHT)), ..HighlightStyle::default() }), out),
         InlineKind::Strike => {
-            children(over(style, HighlightStyle { strikethrough: Some(StrikethroughStyle { thickness: px(1.0), color: None }), ..HighlightStyle::default() }), out)
+            children(over(style, HighlightStyle { strikethrough: Some(StrikethroughStyle { thickness: HAIRLINE, color: None }), ..HighlightStyle::default() }), out)
         }
         InlineKind::Code { code } => out.push(code, over(style, HighlightStyle { background_color: Some(t.well.into()), ..HighlightStyle::default() }), true),
         InlineKind::Link { href, .. } => {
@@ -621,7 +621,7 @@ fn collapses(kind: &BlockKind) -> bool {
 }
 
 fn own_margins(block: &Block, place: Place) -> Margins {
-    let zero = px(0.0);
+    let zero = Pixels::ZERO;
     let (before, after) = match &block.kind {
         BlockKind::Paragraph if place != Place::Top => (zero, zero),
         BlockKind::Paragraph | BlockKind::Html { .. } | BlockKind::Quote | BlockKind::BulletList { .. } | BlockKind::OrderedList { .. } => (zero, em(PARAGRAPH_AFTER)),
@@ -649,8 +649,8 @@ fn margins(block: &Block, place: Place) -> Margins {
         return own;
     }
     let inner = child_place(&block.kind, place);
-    let first = block.children.first().map_or(px(0.0), |c| margins(c, inner).before);
-    let last = block.children.last().map_or(px(0.0), |c| margins(c, inner).after);
+    let first = block.children.first().map_or(Pixels::ZERO, |c| margins(c, inner).before);
+    let last = block.children.last().map_or(Pixels::ZERO, |c| margins(c, inner).after);
     Margins { before: own.before.max(first), after: own.after.max(last) }
 }
 
@@ -663,7 +663,7 @@ pub fn row_gaps(blocks: &[Block]) -> Vec<Pixels> {
     let mut after = None;
     for block in blocks {
         let m = top_margins(block);
-        gaps.push(after.map_or(px(0.0), |a: Pixels| a.max(m.before)));
+        gaps.push(after.map_or(Pixels::ZERO, |a: Pixels| a.max(m.before)));
         after = Some(m.after);
     }
     gaps
@@ -707,7 +707,7 @@ fn stacked(children: &[Block], look: &Look, ctx: Ctx) -> AnyElement {
     let mut after: Option<Pixels> = None;
     for child in children {
         let m = margins(child, ctx.place);
-        let gap = after.map_or(px(0.0), |a| a.max(m.before));
+        let gap = after.map_or(Pixels::ZERO, |a| a.max(m.before));
         column = column.child(div().w_full().pt(gap).child(block_element(child, look, ctx)));
         after = Some(m.after);
     }
@@ -719,7 +719,7 @@ fn base_style(ctx: Ctx, look: &Look) -> HighlightStyle {
         let t = look.theme;
         HighlightStyle {
             color: Some(t.fg_3.into()),
-            strikethrough: Some(StrikethroughStyle { thickness: px(1.0), color: Some(done_task_strike(t).into()) }),
+            strikethrough: Some(StrikethroughStyle { thickness: HAIRLINE, color: Some(done_task_strike(t).into()) }),
             ..HighlightStyle::default()
         }
     } else {
@@ -801,7 +801,7 @@ fn inline_parts(range: &Range<usize>, inlines: &[Inline], look: &Look) -> Option
 }
 
 fn line_break() -> AnyElement {
-    div().w_full().h(px(0.0)).into_any_element()
+    div().w_full().h(Pixels::ZERO).into_any_element()
 }
 
 pub fn cut(d: &Drawn, range: Range<usize>) -> Drawn {
@@ -1064,7 +1064,7 @@ fn block_element(block: &Block, look: &Look, ctx: Ctx) -> AnyElement {
         BlockKind::CodeFence { code, .. } | BlockKind::IndentedCode { code } => code_element(code.strip_suffix('\n').unwrap_or(code), block.range.start, look),
         BlockKind::MathBlock { latex } => math_block_element(block, latex, look),
         BlockKind::Html { html } => mono_element(html.strip_suffix('\n').unwrap_or(html)),
-        BlockKind::Rule => div().w_full().h(px(1.0)).bg(t.line_2).into_any_element(),
+        BlockKind::Rule => div().w_full().h(HAIRLINE).bg(t.line_2).into_any_element(),
         BlockKind::Table => table_element(block, look, ctx),
         BlockKind::TableHead | BlockKind::TableBody | BlockKind::TableRow | BlockKind::TableCell { .. } => stacked(&block.children, look, ctx),
     }
@@ -1145,7 +1145,7 @@ fn marker(bullet: Option<Bullet>, number: Option<u64>, indent: Pixels, t: &Theme
     let line = EDITOR_FONT * BODY_LINE_HEIGHT;
     let slot = div().absolute().top_0().left(-indent).h(line).flex().flex_row().items_center().justify_end().text_color(t.fg_3);
     match (bullet, number) {
-        (_, Some(n)) => slot.w((indent - NUMBER_GAP).max(px(0.0))).child(SharedString::from(format!("{n}."))).into_any_element(),
+        (_, Some(n)) => slot.w((indent - NUMBER_GAP).max(Pixels::ZERO)).child(SharedString::from(format!("{n}."))).into_any_element(),
         (Some(b), None) => {
             let dot = div().flex_none().size(BULLET);
             let dot = match b {
@@ -1153,7 +1153,7 @@ fn marker(bullet: Option<Bullet>, number: Option<u64>, indent: Pixels, t: &Theme
                 Bullet::Circle => dot.rounded_full().border_1().border_color(t.fg_3),
                 Bullet::Square => dot.bg(t.fg_3),
             };
-            slot.w((indent - BULLET_GAP).max(px(0.0))).child(dot).into_any_element()
+            slot.w((indent - BULLET_GAP).max(Pixels::ZERO)).child(dot).into_any_element()
         }
         (None, None) => div().into_any_element(),
     }
@@ -1172,7 +1172,7 @@ fn list_element(list: &Block, look: &Look, ctx: Ctx) -> AnyElement {
         let m = margins(item, Place::Item);
         let gap = match after {
             Some(a) => a.max(em(ITEM_GAP)).max(m.before),
-            None => px(0.0),
+            None => Pixels::ZERO,
         };
         let task = if let BlockKind::ListItem { task } = item.kind { task } else { None };
         let marks = item.marks.first().map(|first| first.start..item.marks.last().map_or(first.end, |last| last.end));
@@ -1309,8 +1309,8 @@ pub fn unresolved_names(blocks: &[Block], resolve: impl FnOnce(&[String]) -> Vec
 
 pub fn block_row(blocks: &[Block], gaps: &[Pixels], ix: usize, look: &Look) -> AnyElement {
     let Some(block) = blocks.get(ix) else { return div().into_any_element() };
-    let top = if ix == 0 { S1 } else { gaps.get(ix).copied().unwrap_or(px(0.0)) };
-    let bottom = if ix + 1 == blocks.len() { top_margins(block).after + S5 } else { px(0.0) };
+    let top = if ix == 0 { S1 } else { gaps.get(ix).copied().unwrap_or(Pixels::ZERO) };
+    let bottom = if ix + 1 == blocks.len() { top_margins(block).after + S5 } else { Pixels::ZERO };
     div()
         .debug_selector(move || format!("rendered-row-{ix}"))
         .w_full()

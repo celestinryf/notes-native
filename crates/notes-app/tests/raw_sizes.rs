@@ -2,13 +2,7 @@ use std::path::{Path, PathBuf};
 
 const RULE_HOMES: [&str; 2] = ["theme.rs", "band.rs"];
 
-const NOT_ON_THE_RULES_YET: [(&str, &str); 5] = [
-    ("editor.rs", "celestinryf/tickets#99"),
-    ("live.rs", "celestinryf/tickets#99"),
-    ("rendered.rs", "celestinryf/tickets#99"),
-    ("sidebar.rs", "celestinryf/tickets#85"),
-    ("note_list.rs", "celestinryf/tickets#86"),
-];
+const NOT_ON_THE_RULES_YET: [(&str, &str); 2] = [("sidebar.rs", "celestinryf/tickets#85"), ("note_list.rs", "celestinryf/tickets#86")];
 
 fn raw_sizes(text: &str) -> Vec<usize> {
     let bytes = text.as_bytes();
@@ -100,11 +94,12 @@ fn padding_calls_and_computed_sizes_are_not_raw() {
 
 #[test]
 fn the_size_tokens_follow_the_rules() {
-    use notes_app::theme::{CONTROL_H, CONTROL_SM_H, HAIRLINE, HAIRLINE_GAP, ICON, ICON_SM, PALETTE_FIELD_H, ROW_H, S1, S2, S3, S4, S5, S6, S7};
+    use notes_app::theme::{CONTROL_H, CONTROL_SM_H, HAIRLINE, HAIRLINE_GAP, ICON, ICON_SM, ICON_TEXT_INSET, PALETTE_FIELD_H, ROW_H, S1, S2, S3, S4, S5, S6, S7};
     let spacing: Vec<f32> = [S1, S2, S3, S4, S5, S6, S7].iter().map(|s| f32::from(*s)).collect();
     assert_eq!(spacing, vec![4.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0]);
     assert_eq!(f32::from(HAIRLINE_GAP), 2.0);
     assert_eq!([f32::from(CONTROL_SM_H), f32::from(CONTROL_H), f32::from(ROW_H)], [24.0, 28.0, 32.0]);
     assert_eq!([f32::from(ICON), f32::from(ICON_SM)], [16.0, 14.0]);
     assert_eq!(PALETTE_FIELD_H, CONTROL_H + S3 * 2.0 + HAIRLINE);
+    assert_eq!(ICON_TEXT_INSET, S2 + ICON + S1);
 }

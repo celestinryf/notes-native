@@ -8,7 +8,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, App, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ListOffset,
     ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Role, Subscription, Task, UTF16Selection, Window, anchored, canvas, deferred, div,
-    list, point, px, relative, svg,
+    list, point, relative, svg,
 };
 use notes_core::attachments::PictureSource;
 use notes_core::dates::{DateStyle, Dates};
@@ -32,7 +32,7 @@ use crate::note_list::{MENU_LINE, MENU_MAX_H, key_text};
 use crate::palette::ICON;
 use crate::pictures::{Pictures, clipboard_picture};
 use crate::rendered::{FormulaBoxes, FormulaFn, Hit, LinkTarget, LiveLook, Look, TaskFn, block_row, gap_row, link_at, rendered_list, row_gaps, unresolved_names};
-use crate::theme::{FONT_MONO, FONT_SANS, R_MD, R_SM, S1, S2, S4, T_SM, T_XS, Theme};
+use crate::theme::{CARET_W, EDGE_TOLERANCE, FONT_MONO, FONT_SANS, HAIRLINE, OFF_LINE_REACH, R_MD, R_SM, S1, S2, S4, T_SM, T_XS, Theme};
 
 pub const MOVE_LIMIT: usize = 256;
 
@@ -373,7 +373,7 @@ impl LiveNote {
 
     fn formula_anchor(&self, at: usize) -> Option<Bounds<Pixels>> {
         let boxed = self.formula_boxes.borrow().iter().rev().find(|(start, _)| *start == at).map(|(_, b)| *b);
-        boxed.or_else(|| self.position_of(at).map(|(p, line, _)| Bounds { origin: p, size: gpui_kit::size(px(1.0), line) }))
+        boxed.or_else(|| self.position_of(at).map(|(p, line, _)| Bounds { origin: p, size: gpui_kit::size(HAIRLINE, line) }))
     }
 
     fn start_edit(&mut self, spot: FormulaSpot, inserted: Option<Edit>, window: &mut Window, cx: &mut Context<Self>) {
@@ -664,8 +664,8 @@ impl LiveNote {
             deferred(
                 anchored()
                     .anchor(Anchor::TopLeft)
-                    .attach(Bounds { origin: at, size: gpui_kit::size(px(1.0), line) }, Anchor::BottomLeft)
-                    .offset(point(px(0.0), INLINE_MENU_GAP))
+                    .attach(Bounds { origin: at, size: gpui_kit::size(HAIRLINE, line) }, Anchor::BottomLeft)
+                    .offset(point(Pixels::ZERO, INLINE_MENU_GAP))
                     .snap_to_window_with_margin(S2)
                     .child(
                         div()
@@ -812,7 +812,7 @@ impl LiveNote {
 
     pub fn scroll_to_caret(&self) {
         if let Some(ix) = self.caret_row() {
-            self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.0) });
+            self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: Pixels::ZERO });
         }
     }
 
@@ -954,20 +954,20 @@ impl LiveNote {
             } else if p.y > b.bottom() {
                 p.y - b.bottom()
             } else {
-                px(0.0)
+                Pixels::ZERO
             };
             let dx = if p.x < b.left() {
                 b.left() - p.x
             } else if p.x > b.right() {
                 p.x - b.right()
             } else {
-                px(0.0)
+                Pixels::ZERO
             };
             (dy, dx)
         };
         let hit = hits.iter().min_by(|a, b| distance(&a.layout.bounds()).partial_cmp(&distance(&b.layout.bounds())).unwrap_or(std::cmp::Ordering::Equal))?;
         let b = hit.layout.bounds();
-        let inside = point(p.x.clamp(b.left(), b.right()), p.y.clamp(b.top(), (b.bottom() - px(1.0)).max(b.top())));
+        let inside = point(p.x.clamp(b.left(), b.right()), p.y.clamp(b.top(), (b.bottom() - EDGE_TOLERANCE).max(b.top())));
         let ix = match hit.layout.index_for_position(inside) {
             Ok(ix) | Err(ix) => ix,
         };
@@ -988,7 +988,7 @@ impl LiveNote {
             }
             self.index_at(point(x, y)).map(|at| (at, x))
         });
-        let (at, x) = target.unwrap_or_else(|| (self.next_line(head, down), px(0.0)));
+        let (at, x) = target.unwrap_or_else(|| (self.next_line(head, down), Pixels::ZERO));
         let anchor = if extend { self.selection.start } else { at };
         self.select(anchor..at, cx);
         self.goal_x = Some(x);
@@ -1019,7 +1019,7 @@ impl LiveNote {
         let head = self.selection.end;
         let at = match self.position_of(head) {
             Some((p, line, bounds)) => {
-                let x = if end { bounds.right() + px(1000.0) } else { bounds.left() - px(1000.0) };
+                let x = if end { bounds.right() + OFF_LINE_REACH } else { bounds.left() - OFF_LINE_REACH };
                 self.index_at(point(x, p.y + line / 2.0)).unwrap_or(head)
             }
             None => {
@@ -1361,7 +1361,7 @@ impl EntityInputHandler for LiveNote {
         let frame = self.frame_window();
         let at = self.byte_at_utf16(&frame, range.start);
         let (p, line, _) = self.position_of(at)?;
-        Some(Bounds { origin: p, size: gpui_kit::size(px(2.0), line) })
+        Some(Bounds { origin: p, size: gpui_kit::size(CARET_W, line) })
     }
 
     fn character_index_for_point(&mut self, p: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {

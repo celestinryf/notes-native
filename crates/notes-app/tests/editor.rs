@@ -1,7 +1,7 @@
 use gpui_kit::{Bounds, Entity, Focusable as _, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, WindowAppearance, px, size};
 use notes_app::editor::{EMPTY_SUB, EMPTY_TITLE, NO_FOLDER, Numbers, SOURCE_FONT, crumb, language_for, status};
 use notes_app::library::{open as open_folder, sample_library};
-use notes_app::theme::{DARK, LIGHT, TAB_MIN};
+use notes_app::theme::{CONTROL_H, DARK, ICON, LIGHT, S1, S2, S4, TAB_MIN};
 use notes_app::window::{NEW_TAB, NotesWindow};
 use notes_core::dates::Dates;
 use notes_core::locale::en_us;
@@ -85,6 +85,10 @@ fn shown(cx: &mut VisualTestContext, window: &Entity<NotesWindow>) -> Option<Str
 
 fn selected(cx: &mut VisualTestContext, window: &Entity<NotesWindow>) -> Option<String> {
     window.read_with(cx, |w, cx| w.note_list().read(cx).selected().map(str::to_owned))
+}
+
+fn close(a: Pixels, b: Pixels) -> bool {
+    (f32::from(a) - f32::from(b)).abs() < 0.01
 }
 
 fn near(a: Pixels, b: f32) -> bool {
@@ -264,6 +268,36 @@ fn the_note_view_shows_the_crumb_title_tags_body_and_status(cx: &mut TestAppCont
     let editor = bounds(cx, "editor");
     assert_eq!(line.bottom(), editor.bottom());
     assert!(drawn(cx, "status-characters").is_some());
+}
+
+#[gpui_kit::test]
+fn the_crumb_and_the_status_line_sit_on_the_spacing_scale(cx: &mut TestAppContext) {
+    let (cx, _window, _dir) = open_writable(cx, sample_library(NOW), (1280.0, 800.0));
+    click(cx, "row-p:n-plan");
+    let crumb = bounds(cx, "note-crumb");
+    let icon = bounds(cx, "note-crumb-icon");
+    let text = bounds(cx, "note-crumb-text");
+    assert!(close(crumb.size.height, CONTROL_H));
+    assert!(close(icon.size.width, ICON));
+    assert!(close(icon.left() - crumb.left(), S2), "the icon sits S2 inside the crumb");
+    assert!(close(text.left() - icon.right(), S1), "the path starts S1 after the icon");
+    assert!(close(crumb.right() - text.right(), S2), "S2 closes the crumb");
+    let title = bounds(cx, "note-title");
+    assert!(close(icon.left(), title.left()), "the crumb is pulled out S2 so its icon lines up with the title");
+    let line = bounds(cx, "status-line");
+    let count = bounds(cx, "status-count");
+    let saved = bounds(cx, "status-saved");
+    assert!(close(line.size.height, CONTROL_H));
+    assert!(close(count.left() - line.left(), S4), "the status line is padded S4");
+    assert!(close(line.right() - saved.right(), S4));
+}
+
+#[gpui_kit::test]
+fn an_empty_window_draws_no_crumb_or_status_line(cx: &mut TestAppContext) {
+    let (cx, _window, _dir) = open(cx);
+    assert!(drawn(cx, "editor-empty").is_some());
+    assert!(drawn(cx, "note-crumb").is_none());
+    assert!(drawn(cx, "status-line").is_none());
 }
 
 #[gpui_kit::test]
