@@ -46,27 +46,30 @@ use crate::settings_dialog::{SettingsDialog, SettingsEvent};
 use crate::sidebar::{self, OpenPalette, OpenSettings, Sidebar, View};
 use crate::system_settings::System;
 use crate::tabs::{Show, Tabs};
-use crate::theme::{self, BAND_BUTTON_W, BAND_CONTROL_H, BAND_H, Color, FONT_SANS, R_MD, R_SM, S1, S2, S3, S6, T_MD, T_SM, T_XS, TAB_MIN, Theme};
+use crate::theme::{
+    self, BAND_BUTTON_W, BAND_CONTROL_H, BAND_H, CONTROL_SM_H, Color, FONT_SANS, HAIRLINE, HAIRLINE_GAP, ICON, ICON_SM, R_MD, R_SM, S1, S2, S3, S6, T_MD, T_SM, T_XS, TAB_MIN,
+    Theme,
+};
 use crate::toast::{Action, Toast};
 
 pub const TITLE: &str = "Notes";
 pub const DEFAULT_SIZE: (f32, f32) = (1100.0, 720.0);
 pub const MIN_SIZE: (f32, f32) = (760.0, 480.0);
-pub const TAB_MAX: Pixels = px(200.0);
-pub const TAB_GAP: Pixels = px(2.0);
-pub const TAB_PAD_RIGHT: Pixels = px(2.0);
-pub const TAB_CLOSE: Pixels = px(24.0);
-pub const TAB_CLOSE_ICON: Pixels = px(14.0);
+pub const TAB_MAX: Pixels = theme::TAB_MAX;
+pub const TAB_GAP: Pixels = HAIRLINE_GAP;
+pub const TAB_PAD_RIGHT: Pixels = HAIRLINE_GAP;
+pub const TAB_CLOSE: Pixels = CONTROL_SM_H;
+pub const TAB_CLOSE_ICON: Pixels = ICON_SM;
 pub const TAB_CLOSE_OPACITY: f32 = 0.6;
 pub const TAB_FADE: Pixels = S6;
 pub const NEW_TAB: &str = "New tab";
-pub const PLUS_ICON: Pixels = px(16.0);
-pub const TOGGLE_ICON: Pixels = px(16.0);
-pub const FLOAT_LINE: Pixels = px(1.0);
+pub const PLUS_ICON: Pixels = ICON;
+pub const TOGGLE_ICON: Pixels = ICON;
+pub const FLOAT_LINE: Pixels = HAIRLINE;
 pub const NOTE_GONE: &str = "That note no longer exists.";
 pub const CREATE_NOTE: &str = "Create note";
-pub const RESIZER_W: Pixels = px(8.0);
-pub const RESIZER_MARK: Pixels = px(2.0);
+pub const RESIZER_W: Pixels = theme::RESIZER_HIT_W;
+pub const RESIZER_MARK: Pixels = HAIRLINE_GAP;
 pub const PEEK_EDGE_STRIP: Pixels = S2;
 pub const FLOAT_MARGIN: Pixels = S2;
 
@@ -84,15 +87,15 @@ pub fn window_options(cx: &App) -> WindowOptions {
 }
 
 pub fn editor_width(viewport: Pixels, sidebar: Option<Pixels>, list: Option<Pixels>) -> Pixels {
-    (viewport - sidebar.unwrap_or_default() - list.unwrap_or_default()).max(px(0.0))
+    (viewport - sidebar.unwrap_or_default() - list.unwrap_or_default()).max(Pixels::ZERO)
 }
 
 pub fn float_bounds(viewport: Size<Pixels>, sidebar: i32) -> Bounds<Pixels> {
-    Bounds { origin: point(FLOAT_MARGIN, FLOAT_MARGIN), size: size(px(sidebar as f32), (viewport.height - FLOAT_MARGIN * 2.0).max(px(0.0))) }
+    Bounds { origin: point(FLOAT_MARGIN, FLOAT_MARGIN), size: size(px(sidebar as f32), (viewport.height - FLOAT_MARGIN * 2.0).max(Pixels::ZERO)) }
 }
 
 pub fn edge_bounds(viewport: Size<Pixels>) -> Bounds<Pixels> {
-    Bounds { origin: point(px(0.0), px(0.0)), size: size(PEEK_EDGE_STRIP, viewport.height) }
+    Bounds { origin: point(Pixels::ZERO, Pixels::ZERO), size: size(PEEK_EDGE_STRIP, viewport.height) }
 }
 
 struct Tip {
@@ -110,12 +113,12 @@ impl Render for Tip {
             .bg(t.raised)
             .border(FLOAT_LINE)
             .border_color(t.float_line)
-            .rounded(R_SM)
+            .rounded(R_MD)
             .shadow(t.float_shadows())
             .font_family(FONT_SANS)
             .text_size(T_XS)
             .text_color(t.fg)
-            .child(self.text.clone())
+            .child(div().debug_selector(|| "tooltip-text".into()).child(self.text.clone()))
     }
 }
 
@@ -139,11 +142,11 @@ pub struct StripEdges {
 }
 
 pub fn strip_edges(offset: Pixels, max: Pixels) -> StripEdges {
-    StripEdges { fade_start: -offset > px(1.0), fade_end: -offset < max - px(1.0) }
+    StripEdges { fade_start: -offset > theme::EDGE_TOLERANCE, fade_end: -offset < max - theme::EDGE_TOLERANCE }
 }
 
 pub fn clipped(tab: Bounds<Pixels>, strip: Bounds<Pixels>, offset: Pixels) -> bool {
-    tab.left() + offset < strip.left() - px(0.5) || tab.right() + offset > strip.right() + px(0.5)
+    tab.left() + offset < strip.left() - theme::EDGE_TOLERANCE / 2.0 || tab.right() + offset > strip.right() + theme::EDGE_TOLERANCE / 2.0
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1223,7 +1226,7 @@ fn viewport_width(window: &Window) -> f32 {
 }
 
 fn hairline(color: Color) -> Div {
-    div().flex_none().w(px(1.0)).h_full().bg(color)
+    div().flex_none().w(HAIRLINE).h_full().bg(color)
 }
 
 fn drag_area() -> Div {
@@ -1481,7 +1484,7 @@ impl NotesWindow {
             .h(BAND_H)
             .flex()
             .flex_row()
-            .when(traffic_lights > px(0.0), |this| this.child(div().debug_selector(|| "traffic-lights".into()).flex_none().w(traffic_lights).h_full()))
+            .when(traffic_lights > Pixels::ZERO, |this| this.child(div().debug_selector(|| "traffic-lights".into()).flex_none().w(traffic_lights).h_full()))
             .child(self.bar_toggles(floating, window, cx))
     }
 
@@ -1852,8 +1855,8 @@ impl Render for NotesWindow {
                     })
                     .child(div().debug_selector(|| "editor".into()).flex_1().min_w_0().h_full().bg(t.paper).child(self.note_view.clone())),
             )
-            .when_some(sidebar, |root, width| root.child(self.resizer(Pane::Sidebar, point(width, px(0.0)), viewport.height, cx)))
-            .when_some(list, |root, list| root.child(self.resizer(Pane::List, point(sidebar.unwrap_or_default() + list, px(0.0)), viewport.height, cx)))
+            .when_some(sidebar, |root, width| root.child(self.resizer(Pane::Sidebar, point(width, Pixels::ZERO), viewport.height, cx)))
+            .when_some(list, |root, list| root.child(self.resizer(Pane::List, point(sidebar.unwrap_or_default() + list, Pixels::ZERO), viewport.height, cx)))
             .when(layout == SidebarLayout::Float, |root| {
                 root.child(div().debug_selector(|| "sidebar-edge".into()).absolute().left_0().top_0().w(PEEK_EDGE_STRIP).h_full().occlude())
             })

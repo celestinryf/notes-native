@@ -61,6 +61,8 @@ mod scenes {
     const SMALL: (f32, f32) = (820.0, 560.0);
     const NARROW: (f32, f32) = (900.0, 640.0);
     const ON_FLOATING_TOGGLE: (f32, f32) = (23.0, 29.0);
+    const ON_SIDEBAR_TOGGLE: (f32, f32) = (if cfg!(target_os = "macos") { 96.0 } else { 16.0 }, 19.0);
+    const TIP_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
     const AWAY: f32 = 100.0;
 
     type Scene = fn(&mut NotesWindow, &mut Window, &mut Context<NotesWindow>);
@@ -88,76 +90,78 @@ mod scenes {
         scene: Scene,
         pointer: Option<(f32, f32)>,
         switch_view: bool,
+        hover: bool,
     }
 
     const SCENES: &[Shot] = &[
-        Shot { name: "main", library: Library::Sample, size: FULL, scene: main, pointer: None, switch_view: false },
-        Shot { name: "sidebar-folder", library: Library::Sample, size: FULL, scene: sidebar_folder, pointer: None, switch_view: false },
-        Shot { name: "sidebar-empty", library: Library::Empty, size: FULL, scene: main, pointer: None, switch_view: false },
-        Shot { name: "list-view", library: Library::Sample, size: FULL, scene: list_view, pointer: None, switch_view: false },
-        Shot { name: "tree-see-more", library: Library::LongFolder, size: FULL, scene: tree_see_more, pointer: None, switch_view: false },
-        Shot { name: "list-view-small", library: Library::Sample, size: SMALL, scene: list_view, pointer: None, switch_view: false },
-        Shot { name: "list-empty", library: Library::Sample, size: FULL, scene: list_empty, pointer: None, switch_view: false },
-        Shot { name: "two-tabs", library: Library::Sample, size: FULL, scene: two_tabs, pointer: None, switch_view: false },
-        Shot { name: "band", library: Library::Sample, size: FULL, scene: main, pointer: None, switch_view: false },
-        Shot { name: "band-tabs", library: Library::Sample, size: FULL, scene: two_tabs, pointer: None, switch_view: false },
-        Shot { name: "band-narrow", library: Library::Sample, size: NARROW, scene: many_tabs, pointer: None, switch_view: false },
-        Shot { name: "empty", library: Library::Sample, size: FULL, scene: empty, pointer: None, switch_view: false },
-        Shot { name: "long-note", library: Library::Sample, size: FULL, scene: long_note, pointer: None, switch_view: false },
-        Shot { name: "sidebar-hidden", library: Library::Sample, size: FULL, scene: sidebar_hidden, pointer: None, switch_view: false },
-        Shot { name: "sidebar-float", library: Library::Sample, size: FULL, scene: sidebar_float, pointer: Some(ON_FLOATING_TOGGLE), switch_view: false },
-        Shot { name: "narrow", library: Library::Sample, size: NARROW, scene: main, pointer: None, switch_view: false },
-        Shot { name: "source", library: Library::Source, size: FULL, scene: source, pointer: None, switch_view: true },
-        Shot { name: "code-js", library: Library::Source, size: FULL, scene: code_js, pointer: None, switch_view: false },
-        Shot { name: "spelling", library: Library::Spelling, size: FULL, scene: spelling, pointer: None, switch_view: false },
-        Shot { name: "short-note", library: Library::Sample, size: FULL, scene: short_note, pointer: None, switch_view: false },
-        Shot { name: "table-aligned", library: Library::Table, size: FULL, scene: short_note, pointer: None, switch_view: false },
-        Shot { name: "math", library: Library::Sample, size: FULL, scene: physics_note, pointer: None, switch_view: false },
-        Shot { name: "math-live", library: Library::Writable, size: FULL, scene: physics_note, pointer: None, switch_view: false },
-        Shot { name: "math-many", library: Library::ManyFormulas, size: FULL, scene: short_note, pointer: None, switch_view: false },
-        Shot { name: "math-edit", library: Library::Writable, size: FULL, scene: math_edit, pointer: None, switch_view: false },
-        Shot { name: "math-error", library: Library::Writable, size: FULL, scene: math_error, pointer: None, switch_view: false },
-        Shot { name: "search", library: Library::Sample, size: FULL, scene: search, pointer: None, switch_view: false },
-        Shot { name: "list-search", library: Library::Sample, size: FULL, scene: list_search, pointer: None, switch_view: false },
-        Shot { name: "palette", library: Library::Sample, size: FULL, scene: palette, pointer: None, switch_view: false },
-        Shot { name: "palette-query", library: Library::Sample, size: FULL, scene: palette_query, pointer: None, switch_view: false },
-        Shot { name: "caret-marks", library: Library::Writable, size: FULL, scene: caret_in_bold, pointer: None, switch_view: false },
-        Shot { name: "caret-marks-heading", library: Library::Writable, size: FULL, scene: caret_on_heading, pointer: None, switch_view: false },
-        Shot { name: "embed-pictures", library: Library::Vault, size: FULL, scene: embed_pictures, pointer: None, switch_view: false },
-        Shot { name: "embed-pictures-end", library: Library::Vault, size: FULL, scene: embed_pictures_end, pointer: None, switch_view: false },
-        Shot { name: "wikilink-selected", library: Library::Vault, size: FULL, scene: wikilink_selected, pointer: None, switch_view: false },
-        Shot { name: "related-vault", library: Library::Vault, size: FULL, scene: related_vault, pointer: None, switch_view: false },
-        Shot { name: "slash", library: Library::Writable, size: FULL, scene: slash_menu, pointer: None, switch_view: false },
-        Shot { name: "slash-query", library: Library::Writable, size: FULL, scene: slash_query, pointer: None, switch_view: false },
-        Shot { name: "slash-picture", library: Library::Writable, size: FULL, scene: slash_picture, pointer: None, switch_view: false },
-        Shot { name: "wikilink", library: Library::Writable, size: FULL, scene: wikilink_picker, pointer: None, switch_view: false },
-        Shot { name: "link-dialog", library: Library::Writable, size: FULL, scene: link_dialog_empty, pointer: None, switch_view: false },
-        Shot { name: "link-dialog-query", library: Library::Writable, size: FULL, scene: link_dialog_query, pointer: None, switch_view: false },
-        Shot { name: "link-dialog-web", library: Library::Writable, size: FULL, scene: link_dialog_web, pointer: None, switch_view: false },
-        Shot { name: "link-dialog-existing", library: Library::Writable, size: FULL, scene: link_dialog_existing, pointer: None, switch_view: false },
-        Shot { name: "link-dialog-none", library: Library::Writable, size: FULL, scene: link_dialog_none, pointer: None, switch_view: false },
-        Shot { name: "library", library: Library::History, size: FULL, scene: library_open, pointer: None, switch_view: false },
-        Shot { name: "library-off", library: Library::Writable, size: FULL, scene: library_open, pointer: None, switch_view: false },
-        Shot { name: "library-nogit", library: Library::History, size: FULL, scene: library_nogit, pointer: None, switch_view: false },
-        Shot { name: "library-saving", library: Library::History, size: FULL, scene: library_saving, pointer: None, switch_view: false },
-        Shot { name: "library-synced", library: Library::History, size: FULL, scene: library_synced, pointer: None, switch_view: false },
-        Shot { name: "library-error", library: Library::History, size: FULL, scene: library_error, pointer: None, switch_view: false },
-        Shot { name: "library-signed-in", library: Library::History, size: FULL, scene: library_signed_in, pointer: None, switch_view: false },
-        Shot { name: "library-sign-in-rejected", library: Library::History, size: FULL, scene: library_sign_in_rejected, pointer: None, switch_view: false },
-        Shot { name: "history-diff", library: Library::History, size: FULL, scene: history_diff, pointer: None, switch_view: false },
-        Shot { name: "history-kept-out", library: Library::History, size: FULL, scene: history_kept_out, pointer: None, switch_view: false },
-        Shot { name: "keep-out-toast", library: Library::History, size: FULL, scene: keep_out_toast, pointer: None, switch_view: false },
-        Shot { name: "scheme-custom", library: Library::SchemeCustom, size: FULL, scene: open_q4_planning, pointer: None, switch_view: false },
-        Shot { name: "settings", library: Library::Writable, size: FULL, scene: settings, pointer: None, switch_view: false },
-        Shot { name: "settings-search", library: Library::Writable, size: FULL, scene: settings_search, pointer: None, switch_view: false },
-        Shot { name: "settings-search-none", library: Library::Writable, size: FULL, scene: settings_search_none, pointer: None, switch_view: false },
-        Shot { name: "settings-appearance", library: Library::Writable, size: FULL, scene: settings_appearance, pointer: None, switch_view: false },
-        Shot { name: "settings-unsaved", library: Library::Writable, size: FULL, scene: settings_unsaved, pointer: None, switch_view: false },
-        Shot { name: "settings-save-prompt", library: Library::Writable, size: FULL, scene: settings_save_prompt, pointer: None, switch_view: false },
-        Shot { name: "settings-history", library: Library::Writable, size: FULL, scene: settings_history, pointer: None, switch_view: false },
-        Shot { name: "settings-vaults", library: Library::RemoteVault, size: FULL, scene: settings_vaults, pointer: None, switch_view: false },
-        Shot { name: "github-code", library: Library::Writable, size: FULL, scene: github_code, pointer: None, switch_view: false },
-        Shot { name: "github-repo", library: Library::Writable, size: FULL, scene: github_repo, pointer: None, switch_view: false },
+        Shot { name: "main", library: Library::Sample, size: FULL, scene: main, pointer: None, switch_view: false, hover: false },
+        Shot { name: "sidebar-folder", library: Library::Sample, size: FULL, scene: sidebar_folder, pointer: None, switch_view: false, hover: false },
+        Shot { name: "sidebar-empty", library: Library::Empty, size: FULL, scene: main, pointer: None, switch_view: false, hover: false },
+        Shot { name: "list-view", library: Library::Sample, size: FULL, scene: list_view, pointer: None, switch_view: false, hover: false },
+        Shot { name: "tree-see-more", library: Library::LongFolder, size: FULL, scene: tree_see_more, pointer: None, switch_view: false, hover: false },
+        Shot { name: "list-view-small", library: Library::Sample, size: SMALL, scene: list_view, pointer: None, switch_view: false, hover: false },
+        Shot { name: "list-empty", library: Library::Sample, size: FULL, scene: list_empty, pointer: None, switch_view: false, hover: false },
+        Shot { name: "two-tabs", library: Library::Sample, size: FULL, scene: two_tabs, pointer: None, switch_view: false, hover: false },
+        Shot { name: "band", library: Library::Sample, size: FULL, scene: main, pointer: None, switch_view: false, hover: false },
+        Shot { name: "tooltip", library: Library::Sample, size: FULL, scene: main, pointer: Some(ON_SIDEBAR_TOGGLE), switch_view: false, hover: true },
+        Shot { name: "band-tabs", library: Library::Sample, size: FULL, scene: two_tabs, pointer: None, switch_view: false, hover: false },
+        Shot { name: "band-narrow", library: Library::Sample, size: NARROW, scene: many_tabs, pointer: None, switch_view: false, hover: false },
+        Shot { name: "empty", library: Library::Sample, size: FULL, scene: empty, pointer: None, switch_view: false, hover: false },
+        Shot { name: "long-note", library: Library::Sample, size: FULL, scene: long_note, pointer: None, switch_view: false, hover: false },
+        Shot { name: "sidebar-hidden", library: Library::Sample, size: FULL, scene: sidebar_hidden, pointer: None, switch_view: false, hover: false },
+        Shot { name: "sidebar-float", library: Library::Sample, size: FULL, scene: sidebar_float, pointer: Some(ON_FLOATING_TOGGLE), switch_view: false, hover: false },
+        Shot { name: "narrow", library: Library::Sample, size: NARROW, scene: main, pointer: None, switch_view: false, hover: false },
+        Shot { name: "source", library: Library::Source, size: FULL, scene: source, pointer: None, switch_view: true, hover: false },
+        Shot { name: "code-js", library: Library::Source, size: FULL, scene: code_js, pointer: None, switch_view: false, hover: false },
+        Shot { name: "spelling", library: Library::Spelling, size: FULL, scene: spelling, pointer: None, switch_view: false, hover: false },
+        Shot { name: "short-note", library: Library::Sample, size: FULL, scene: short_note, pointer: None, switch_view: false, hover: false },
+        Shot { name: "table-aligned", library: Library::Table, size: FULL, scene: short_note, pointer: None, switch_view: false, hover: false },
+        Shot { name: "math", library: Library::Sample, size: FULL, scene: physics_note, pointer: None, switch_view: false, hover: false },
+        Shot { name: "math-live", library: Library::Writable, size: FULL, scene: physics_note, pointer: None, switch_view: false, hover: false },
+        Shot { name: "math-many", library: Library::ManyFormulas, size: FULL, scene: short_note, pointer: None, switch_view: false, hover: false },
+        Shot { name: "math-edit", library: Library::Writable, size: FULL, scene: math_edit, pointer: None, switch_view: false, hover: false },
+        Shot { name: "math-error", library: Library::Writable, size: FULL, scene: math_error, pointer: None, switch_view: false, hover: false },
+        Shot { name: "search", library: Library::Sample, size: FULL, scene: search, pointer: None, switch_view: false, hover: false },
+        Shot { name: "list-search", library: Library::Sample, size: FULL, scene: list_search, pointer: None, switch_view: false, hover: false },
+        Shot { name: "palette", library: Library::Sample, size: FULL, scene: palette, pointer: None, switch_view: false, hover: false },
+        Shot { name: "palette-query", library: Library::Sample, size: FULL, scene: palette_query, pointer: None, switch_view: false, hover: false },
+        Shot { name: "caret-marks", library: Library::Writable, size: FULL, scene: caret_in_bold, pointer: None, switch_view: false, hover: false },
+        Shot { name: "caret-marks-heading", library: Library::Writable, size: FULL, scene: caret_on_heading, pointer: None, switch_view: false, hover: false },
+        Shot { name: "embed-pictures", library: Library::Vault, size: FULL, scene: embed_pictures, pointer: None, switch_view: false, hover: false },
+        Shot { name: "embed-pictures-end", library: Library::Vault, size: FULL, scene: embed_pictures_end, pointer: None, switch_view: false, hover: false },
+        Shot { name: "wikilink-selected", library: Library::Vault, size: FULL, scene: wikilink_selected, pointer: None, switch_view: false, hover: false },
+        Shot { name: "related-vault", library: Library::Vault, size: FULL, scene: related_vault, pointer: None, switch_view: false, hover: false },
+        Shot { name: "slash", library: Library::Writable, size: FULL, scene: slash_menu, pointer: None, switch_view: false, hover: false },
+        Shot { name: "slash-query", library: Library::Writable, size: FULL, scene: slash_query, pointer: None, switch_view: false, hover: false },
+        Shot { name: "slash-picture", library: Library::Writable, size: FULL, scene: slash_picture, pointer: None, switch_view: false, hover: false },
+        Shot { name: "wikilink", library: Library::Writable, size: FULL, scene: wikilink_picker, pointer: None, switch_view: false, hover: false },
+        Shot { name: "link-dialog", library: Library::Writable, size: FULL, scene: link_dialog_empty, pointer: None, switch_view: false, hover: false },
+        Shot { name: "link-dialog-query", library: Library::Writable, size: FULL, scene: link_dialog_query, pointer: None, switch_view: false, hover: false },
+        Shot { name: "link-dialog-web", library: Library::Writable, size: FULL, scene: link_dialog_web, pointer: None, switch_view: false, hover: false },
+        Shot { name: "link-dialog-existing", library: Library::Writable, size: FULL, scene: link_dialog_existing, pointer: None, switch_view: false, hover: false },
+        Shot { name: "link-dialog-none", library: Library::Writable, size: FULL, scene: link_dialog_none, pointer: None, switch_view: false, hover: false },
+        Shot { name: "library", library: Library::History, size: FULL, scene: library_open, pointer: None, switch_view: false, hover: false },
+        Shot { name: "library-off", library: Library::Writable, size: FULL, scene: library_open, pointer: None, switch_view: false, hover: false },
+        Shot { name: "library-nogit", library: Library::History, size: FULL, scene: library_nogit, pointer: None, switch_view: false, hover: false },
+        Shot { name: "library-saving", library: Library::History, size: FULL, scene: library_saving, pointer: None, switch_view: false, hover: false },
+        Shot { name: "library-synced", library: Library::History, size: FULL, scene: library_synced, pointer: None, switch_view: false, hover: false },
+        Shot { name: "library-error", library: Library::History, size: FULL, scene: library_error, pointer: None, switch_view: false, hover: false },
+        Shot { name: "library-signed-in", library: Library::History, size: FULL, scene: library_signed_in, pointer: None, switch_view: false, hover: false },
+        Shot { name: "library-sign-in-rejected", library: Library::History, size: FULL, scene: library_sign_in_rejected, pointer: None, switch_view: false, hover: false },
+        Shot { name: "history-diff", library: Library::History, size: FULL, scene: history_diff, pointer: None, switch_view: false, hover: false },
+        Shot { name: "history-kept-out", library: Library::History, size: FULL, scene: history_kept_out, pointer: None, switch_view: false, hover: false },
+        Shot { name: "keep-out-toast", library: Library::History, size: FULL, scene: keep_out_toast, pointer: None, switch_view: false, hover: false },
+        Shot { name: "scheme-custom", library: Library::SchemeCustom, size: FULL, scene: open_q4_planning, pointer: None, switch_view: false, hover: false },
+        Shot { name: "settings", library: Library::Writable, size: FULL, scene: settings, pointer: None, switch_view: false, hover: false },
+        Shot { name: "settings-search", library: Library::Writable, size: FULL, scene: settings_search, pointer: None, switch_view: false, hover: false },
+        Shot { name: "settings-search-none", library: Library::Writable, size: FULL, scene: settings_search_none, pointer: None, switch_view: false, hover: false },
+        Shot { name: "settings-appearance", library: Library::Writable, size: FULL, scene: settings_appearance, pointer: None, switch_view: false, hover: false },
+        Shot { name: "settings-unsaved", library: Library::Writable, size: FULL, scene: settings_unsaved, pointer: None, switch_view: false, hover: false },
+        Shot { name: "settings-save-prompt", library: Library::Writable, size: FULL, scene: settings_save_prompt, pointer: None, switch_view: false, hover: false },
+        Shot { name: "settings-history", library: Library::Writable, size: FULL, scene: settings_history, pointer: None, switch_view: false, hover: false },
+        Shot { name: "settings-vaults", library: Library::RemoteVault, size: FULL, scene: settings_vaults, pointer: None, switch_view: false, hover: false },
+        Shot { name: "github-code", library: Library::Writable, size: FULL, scene: github_code, pointer: None, switch_view: false, hover: false },
+        Shot { name: "github-repo", library: Library::Writable, size: FULL, scene: github_repo, pointer: None, switch_view: false, hover: false },
     ];
 
     fn session_for(shot: &str) -> Arc<GitHubSession> {
@@ -817,6 +821,10 @@ mod scenes {
         let event = PlatformInput::MouseMove(MouseMoveEvent { position: point(px(x), px(y)), pressed_button: None, modifiers: Modifiers::default() });
         cx.update_window(handle, |_, window, cx| window.dispatch_event(event, cx)).expect("the window takes the pointer");
         cx.run_until_parked();
+        if shot.hover {
+            cx.executor().advance_clock(TIP_WAIT);
+            cx.run_until_parked();
+        }
         let visual = &mut VisualTestContext::from_window(handle, &cx);
         let found = measure(visual, shot.name, theme, (width, height), candidates);
         write_measures(file, &found).expect("the measures save");
@@ -869,6 +877,10 @@ mod scenes {
         let event = PlatformInput::MouseMove(MouseMoveEvent { position: point(px(x), px(y)), pressed_button: None, modifiers: Modifiers::default() });
         cx.update_window(handle, |_, window, cx| window.dispatch_event(event, cx)).expect("the window takes the pointer");
         cx.run_until_parked();
+        if shot.hover {
+            cx.advance_clock(TIP_WAIT);
+            cx.run_until_parked();
+        }
         let image = cx.capture_screenshot(handle).expect("the headless renderer draws the window");
         image.save(file).expect("the scene saves");
         println!("scenes: wrote {} (the scene drawn in {} ms)", file.display(), started.elapsed().as_millis());

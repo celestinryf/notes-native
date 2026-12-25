@@ -1,14 +1,14 @@
-use gpui_kit::{Pixels, Point, ScrollHandle, SharedString, px};
+use gpui_kit::{Pixels, Point, ScrollHandle, SharedString};
 use notes_core::dates::Dates;
 use notes_core::inline_menu::{BlockItem, NEW_NOTE_TITLE_MAX, PickerNote, Trigger, TriggerKind, items_for, new_note_query, picker_notes};
 use notes_core::sorting::SortKey;
 use notes_core::store::{ListOpts, Store};
 use notes_core::text::truncate;
 
-pub const INLINE_MENU_MIN_W: Pixels = px(240.0);
-pub const INLINE_MENU_MAX_W: Pixels = px(340.0);
-pub const INLINE_ROW_H: Pixels = px(30.0);
-pub const INLINE_MENU_GAP: Pixels = px(6.0);
+pub const INLINE_MENU_MIN_W: Pixels = crate::theme::MENU_MIN_W;
+pub const INLINE_MENU_MAX_W: Pixels = crate::theme::MENU_MAX_W;
+pub const INLINE_ROW_H: Pixels = crate::theme::ROW_H;
+pub const INLINE_MENU_GAP: Pixels = crate::theme::S2;
 pub const NEW_NOTE_ICON: &str = "icons/square-pen.svg";
 
 #[derive(Debug, Clone, PartialEq, Eq)]

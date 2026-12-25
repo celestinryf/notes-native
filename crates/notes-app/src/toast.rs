@@ -2,18 +2,18 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ClickEvent, Context, FontWeight, MouseButton, Render, Role, SharedString, Task, Window, div, px};
+use gpui_kit::{App, ClickEvent, Context, FontWeight, MouseButton, Pixels, Render, Role, SharedString, Task, Window, div};
 
-use crate::theme::{CONTROL_H, FONT_SANS, R_MD, R_SM, S2, S3, S4, S5, T_SM, Theme};
+use crate::theme::{self, CONTROL_H, FONT_SANS, R_MD, R_SM, S2, S3, S4, S5, S6, T_SM, Theme};
 use crate::window::FLOAT_LINE;
 
 pub const SHORTEST: Duration = Duration::from_millis(3000);
 pub const LONGEST: Duration = Duration::from_millis(8000);
 pub const PER_WORD: Duration = Duration::from_millis(250);
 pub const AFTER_HOVER: Duration = Duration::from_millis(3000);
-pub const TOAST_MAX_W: f32 = 560.0;
-pub const TOAST_EDGE: f32 = 32.0;
-pub const BUTTON_PAD_X: f32 = 10.0;
+pub const TOAST_MAX_W: Pixels = theme::TOAST_MAX_W;
+pub const TOAST_EDGE: Pixels = S6;
+pub const BUTTON_PAD_X: Pixels = S3;
 
 type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -110,7 +110,7 @@ impl Render for Toast {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let Some(message) = self.message.clone() else { return div().into_any_element() };
-        let max_w = px(TOAST_MAX_W).min((window.viewport_size().width - px(TOAST_EDGE)).max(px(0.0)));
+        let max_w = TOAST_MAX_W.min((window.viewport_size().width - TOAST_EDGE).max(Pixels::ZERO));
         div()
             .absolute()
             .left_0()
@@ -150,7 +150,7 @@ impl Render for Toast {
                                 .role(Role::Button)
                                 .flex_none()
                                 .h(CONTROL_H)
-                                .px(px(BUTTON_PAD_X))
+                                .px(BUTTON_PAD_X)
                                 .flex()
                                 .items_center()
                                 .whitespace_nowrap()

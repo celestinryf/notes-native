@@ -7,7 +7,7 @@ use gpui_kit::base::{Dialog, DialogPopup, Select};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, App, Bounds, ClickEvent, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent, Pixels,
-    Render, Role, ScrollHandle, SharedString, Stateful, StrikethroughStyle, StyledText, TestSupportExt as _, UnderlineStyle, Window, anchored, deferred, div, px, relative, svg,
+    Render, Role, ScrollHandle, SharedString, Stateful, StrikethroughStyle, StyledText, TestSupportExt as _, UnderlineStyle, Window, anchored, deferred, div, relative, svg,
 };
 use notes_core::dates::{DateStyle, Dates};
 use notes_core::history::views::{HistoryVersion, note_versions};
@@ -18,7 +18,9 @@ use crate::library::SharedLibrary;
 use crate::library_dialog::{ACTIVE_WHEN, BUTTON_PAD, DISABLED, ITEM_PAD, LAYOUT_H, LAYOUT_SHARE, LIST_W, SharedHistory, WIDTH};
 use crate::note_list::MENU_LINE;
 use crate::palette::SIDE_ROOM;
-use crate::theme::{CONTROL_H, FONT_DISPLAY, FONT_MONO, FONT_SANS, R_MD, R_SM, S1, S2, S3, S4, S5, S7, T_LG, T_SM, T_XS, Theme};
+use crate::theme::{
+    CONTROL_H, CONTROL_SM_H, FONT_DISPLAY, FONT_MONO, FONT_SANS, HAIRLINE, HAIRLINE_GAP, ICON, ICON_SM, R_MD, R_SM, S1, S2, S3, S4, S5, S7, T_LG, T_SM, T_XS, Theme,
+};
 use crate::window::FLOAT_LINE;
 
 pub const TITLE: &str = "Earlier versions";
@@ -44,15 +46,15 @@ pub const UNDO: &str = "Undo";
 pub const LIMIT: usize = 80;
 pub const FIRST_LINE_MAX: usize = 48;
 pub const PREVIEW_LINE_HEIGHT: f32 = 1.55;
-pub const PREVIEW_PAD_Y: Pixels = px(10.0);
-pub const FOLD_H: Pixels = px(24.0);
-pub const FOLD_ICON: Pixels = px(14.0);
-pub const HINT_ICON: Pixels = px(16.0);
-pub const SELECT_H: Pixels = px(24.0);
-pub const SELECT_PAD_LEFT: Pixels = px(6.0);
-pub const SELECT_PAD_RIGHT: Pixels = px(2.0);
-pub const SELECT_ICON: Pixels = px(16.0);
-pub const LINE_THICKNESS: Pixels = px(1.0);
+pub const PREVIEW_PAD_Y: Pixels = S3;
+pub const FOLD_H: Pixels = CONTROL_SM_H;
+pub const FOLD_ICON: Pixels = ICON_SM;
+pub const HINT_ICON: Pixels = ICON;
+pub const SELECT_H: Pixels = CONTROL_SM_H;
+pub const SELECT_PAD_LEFT: Pixels = S2;
+pub const SELECT_PAD_RIGHT: Pixels = HAIRLINE_GAP;
+pub const SELECT_ICON: Pixels = ICON;
+pub const LINE_THICKNESS: Pixels = HAIRLINE;
 pub const TAB_SIZE: usize = 8;
 pub const BUSY_RETRY: Duration = Duration::from_millis(200);
 
@@ -362,7 +364,7 @@ impl NoteHistory {
         self.summary = if oldest { OLDEST.to_owned() } else { diff_summary(diff_counts(&segments)) };
         self.change_at = None;
         if self.preview.changes.is_empty() {
-            self.scroll.set_offset(gpui_kit::point(px(0.0), px(0.0)));
+            self.scroll.set_offset(gpui_kit::point(Pixels::ZERO, Pixels::ZERO));
         } else {
             self.step_change(true, cx);
         }
@@ -529,7 +531,7 @@ impl NoteHistory {
                 .role(Role::Status)
                 .flex()
                 .gap(S2)
-                .child(svg().path("icons/eye-off.svg").size(HINT_ICON).flex_none().mt(px(2.0)).text_color(t.fg_2))
+                .child(svg().path("icons/eye-off.svg").size(HINT_ICON).flex_none().mt(HAIRLINE_GAP).text_color(t.fg_2))
                 .child(div().flex_1().min_w_0().child(KEPT_OUT_HINT))
         } else {
             words.id("history-hint").debug_selector(|| "history-hint".into()).child(HINT)
@@ -642,7 +644,7 @@ impl NoteHistory {
                             .p(S1)
                             .flex()
                             .flex_col()
-                            .min_w(self.menu.trigger_bounds.map_or(px(0.0), |b| b.size.width))
+                            .min_w(self.menu.trigger_bounds.map_or(Pixels::ZERO, |b| b.size.width))
                             .bg(t.raised)
                             .border(MENU_LINE)
                             .border_color(t.float_line)
@@ -702,7 +704,7 @@ impl NoteHistory {
                     .h(SELECT_H)
                     .pl(SELECT_PAD_LEFT)
                     .pr(SELECT_PAD_RIGHT)
-                    .rounded(R_MD)
+                    .rounded(R_SM)
                     .cursor_pointer()
                     .text_size(T_XS)
                     .text_color(t.fg_3)
@@ -904,7 +906,7 @@ impl Render for NoteHistory {
             return root;
         }
         let t = self.theme;
-        let width = WIDTH.min(window.viewport_size().width - SIDE_ROOM).max(px(0.0));
+        let width = WIDTH.min(window.viewport_size().width - SIDE_ROOM).max(Pixels::ZERO);
         let height = LAYOUT_H.min(window.viewport_size().height * LAYOUT_SHARE);
         let dialog = cx.entity().downgrade();
         let popup = DialogPopup::new()

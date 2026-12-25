@@ -12,15 +12,15 @@ use notes_core::math_engine::{MathEngine, MathNode};
 use notes_core::math_layout::{Face, Family, Item, MathBox, Measure, layout};
 use notes_core::math_paths::{Segment, outline};
 
-use crate::theme::{Color, Theme};
+use crate::theme::{Color, HAIRLINE, HAIRLINE_GAP, Theme};
 
 pub const MATH_SIZE: f32 = 1.1;
-pub const INLINE_PAD: Pixels = px(2.0);
+pub const INLINE_PAD: Pixels = HAIRLINE_GAP;
 pub const DISPLAY_SPACE: f32 = 1.0;
 pub const EMPTY_SIZE: f32 = 0.875;
 pub const EMPTY_INLINE: &str = "Empty";
 pub const EMPTY_DISPLAY: &str = "Empty formula";
-pub const ERROR_UNDERLINE: Pixels = px(1.0);
+pub const ERROR_UNDERLINE: Pixels = HAIRLINE;
 const DANGER: &str = "var(--danger)";
 const TRANSPARENT: &str = "transparent";
 const ZERO_WIDTH: [char; 4] = ['\u{200b}', '\u{200c}', '\u{200d}', '\u{2060}'];
@@ -535,9 +535,9 @@ impl MathElement {
 }
 
 pub fn inline_extent(line: Pixels, text_baseline: Pixels, ascent: Pixels, depth: Pixels) -> (Pixels, Pixels, Pixels) {
-    let below = (line - text_baseline).max(px(0.0));
+    let below = (line - text_baseline).max(Pixels::ZERO);
     let top = text_baseline.max(ascent);
-    (top, top + below, (depth - below).max(px(0.0)))
+    (top, top + below, (depth - below).max(Pixels::ZERO))
 }
 
 impl Element for MathElement {
@@ -579,7 +579,7 @@ impl Element for MathElement {
             }
             Placement::Display => {
                 style.size = size(Length::from(width), Length::from(ascent + depth));
-                Placed { laid, em, left: px(0.0), baseline: ascent }
+                Placed { laid, em, left: Pixels::ZERO, baseline: ascent }
             }
         };
         (window.request_layout(style, [], cx), placed)
