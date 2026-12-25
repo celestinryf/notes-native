@@ -3,8 +3,8 @@ use std::time::Instant;
 
 use gpui_kit::{Bounds, Entity, HighlightStyle, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use notes_app::editor::NoteView;
-use notes_app::rendered::{CELL_PAD_X, Look, RenderedNote, column_aligns, drawn, table_grid};
-use notes_app::theme::LIGHT;
+use notes_app::rendered::{CELL_PAD_X, CELL_PAD_Y, Look, RenderedNote, column_aligns, drawn, table_grid};
+use notes_app::theme::{HAIRLINE, LIGHT, S2, S3};
 use notes_app::window::NotesWindow;
 use notes_core::markdown::{Align, BlockKind, parse};
 use serde_json::{Value, json};
@@ -55,6 +55,10 @@ fn show(cx: &mut VisualTestContext, window: &Entity<NotesWindow>, id: &str) -> E
 
 fn drawn_at(cx: &mut VisualTestContext, selector: &str) -> Option<Bounds<Pixels>> {
     cx.debug_bounds(selector.to_owned().leak())
+}
+
+fn close(a: Pixels, b: Pixels) -> bool {
+    (f32::from(a) - f32::from(b)).abs() < 0.01
 }
 
 fn bounds(cx: &mut VisualTestContext, selector: &str) -> Bounds<Pixels> {
@@ -176,6 +180,22 @@ fn table_columns_follow_their_alignment_and_a_short_row_gets_empty_cells(cx: &mu
     assert!(drawn_at(cx, "rendered-cell-box-2-2").is_some(), "the short row is filled out to the header's width");
     let widths: Vec<f32> = (0..3).map(|c| f32::from(bounds(cx, &format!("rendered-cell-box-1-{c}")).size.width)).collect();
     assert!(widths.iter().all(|w| (w - widths[0]).abs() < 1.0), "the columns share the width evenly: {widths:?}");
+}
+
+#[gpui_kit::test]
+fn table_cells_are_padded_s3_across_and_s2_down(cx: &mut TestAppContext) {
+    assert_eq!((CELL_PAD_X, CELL_PAD_Y), (S3, S2));
+    let body = "| Name | Kind |\n| --- | --- |\n| Oat milk | dairy-free |";
+    let (cx, window, _dir) = read_only(cx, |_| vec![note("n1", "Table", body)]);
+    show(cx, &window, "n1");
+    for (r, c) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        let cell = bounds(cx, &format!("rendered-cell-box-{r}-{c}"));
+        let text = bounds(cx, &format!("rendered-cell-{r}-{c}"));
+        assert!(close(text.left() - cell.left(), S3), "cell {r},{c} starts S3 inside its box");
+        assert!(close(text.top() - cell.top(), S2), "cell {r},{c} starts S2 below its top");
+        assert!(close(cell.bottom() - text.bottom(), S2 + HAIRLINE), "cell {r},{c} ends S2 above its rule");
+    }
+    assert!(drawn_at(cx, "rendered-cell-box-2-0").is_none(), "a two-row table draws no third row");
 }
 
 #[gpui_kit::test]

@@ -37,26 +37,28 @@ use crate::pictures::{PictureContext, Pictures, clipboard_picture};
 use crate::related::{RelatedEvent, RelatedPanel};
 use crate::rendered::{FollowFn, LinkTarget, RenderedNote, rendered_list, rendered_view};
 use crate::spelling::{CHECK_BUDGET, Prose, Spelling, words_for};
-use crate::theme::{CONTROL_H, Color, FONT_DISPLAY, FONT_MONO, FONT_SANS, Mode, S1, S2, S3, S4, S5, S7, T_LG, T_SM, T_XL, T_XS, Theme};
+use crate::theme::{
+    COLUMN_PAD_MAX, CONTROL_H, Color, EMPTY_STATE_W, FONT_DISPLAY, FONT_MONO, FONT_SANS, HAIRLINE, ICON, ICON_TEXT_INSET, Mode, NARROW_EDITOR_W, S1, S2, S3, S4, S5, S7, T_LG,
+    T_NARROW_TITLE, T_NOTE, T_SM, T_SOURCE, T_XL, T_XS, Theme,
+};
 
-pub const EDITOR_FONT: Pixels = px(16.0);
-pub const SOURCE_FONT: Pixels = px(15.0);
+pub const EDITOR_FONT: Pixels = T_NOTE;
+pub const SOURCE_FONT: Pixels = T_SOURCE;
 pub const GUTTER_MIN_DIGITS: usize = 3;
 pub const SAVE_PAUSE: Duration = Duration::from_millis(350);
 pub const SAVE_RETRY: Duration = Duration::from_millis(3000);
 pub const SOURCE_CONTEXT: &str = "NoteSource";
 pub const BODY_LINE_HEIGHT: f32 = 1.65;
 pub const TITLE_LINE_HEIGHT: f32 = 1.2;
-pub const NARROW_TITLE: Pixels = px(24.0);
-pub const NARROW_EDITOR: Pixels = px(600.0);
+pub const NARROW_TITLE: Pixels = T_NARROW_TITLE;
+pub const NARROW_EDITOR: Pixels = NARROW_EDITOR_W;
 pub const COLUMN_PAD_SHARE: f32 = 0.05;
-pub const COLUMN_PAD_MAX: Pixels = px(72.0);
-pub const CRUMB_ICON: Pixels = px(16.0);
-pub const CRUMB_PAD_LEFT: Pixels = px(28.0);
-pub const CRUMB_PAD_RIGHT: Pixels = px(6.0);
-pub const CRUMB_PULL: Pixels = px(8.0);
-pub const STATUS_H: Pixels = px(28.0);
-pub const EMPTY_WIDTH: Pixels = px(360.0);
+pub const CRUMB_ICON: Pixels = ICON;
+pub const CRUMB_PAD_LEFT: Pixels = ICON_TEXT_INSET;
+pub const CRUMB_PAD_RIGHT: Pixels = S2;
+pub const CRUMB_PULL: Pixels = S2;
+pub const STATUS_H: Pixels = CONTROL_H;
+pub const EMPTY_WIDTH: Pixels = EMPTY_STATE_W;
 pub const SELECTION_SHARE: f32 = 0.45;
 
 pub const EMPTY_TITLE: &str = "Nothing open";
@@ -306,11 +308,11 @@ impl Gutter {
 impl EditorLineNumberRenderer for Gutter {
     fn measure_line_numbers(&self, digits: usize, body: &TextStyle, window: &Window) -> (Pixels, Pixels) {
         if digits == 0 {
-            return (px(0.0), S3);
+            return (Pixels::ZERO, S3);
         }
         let style = Self::style(body);
         let font_id = window.text_system().resolve_font(&style.font());
-        let digit = "0123456789".chars().map(|d| window.text_system().layout_width(font_id, T_XS, d)).fold(px(0.0), Pixels::max);
+        let digit = "0123456789".chars().map(|d| window.text_system().layout_width(font_id, T_XS, d)).fold(Pixels::ZERO, Pixels::max);
         (digit * digits.max(GUTTER_MIN_DIGITS) as f32, S3)
     }
 
@@ -353,7 +355,7 @@ pub fn caret_color(t: &Theme) -> Color {
 }
 
 pub fn misspelled_style(t: &Theme) -> HighlightStyle {
-    HighlightStyle { underline: Some(UnderlineStyle { color: Some(t.danger.into()), thickness: px(1.0), wavy: true }), ..HighlightStyle::default() }
+    HighlightStyle { underline: Some(UnderlineStyle { color: Some(t.danger.into()), thickness: HAIRLINE, wavy: true }), ..HighlightStyle::default() }
 }
 
 pub fn front_matter_style(t: &Theme) -> HighlightStyle {
@@ -425,7 +427,7 @@ impl NoteView {
         let body = cx.new(|cx| {
             let mut state = TextareaState::new(window, cx);
             state.set_readonly(true, cx);
-            state.set_editor_paddings(Edges { top: S1, bottom: S5 + S7, left: px(0.0), right: px(0.0) });
+            state.set_editor_paddings(Edges { top: S1, bottom: S5 + S7, left: Pixels::ZERO, right: Pixels::ZERO });
             state
         });
         let source = cx.new(|cx| {
@@ -435,7 +437,7 @@ impl NoteView {
             state.set_auto_close(false, window, cx);
             state.set_active_line_only_when_focused(true, window, cx);
             state.set_wrapping_indent(WrappingIndent::None, window, cx);
-            state.set_editor_paddings(Edges { top: S1, bottom: S5, left: px(0.0), right: px(0.0) });
+            state.set_editor_paddings(Edges { top: S1, bottom: S5, left: Pixels::ZERO, right: Pixels::ZERO });
             state.set_readonly(true, cx);
             state
         });
@@ -1272,7 +1274,7 @@ impl NoteView {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.fg_2)
                         .child(svg().debug_selector(|| "note-crumb-icon".into()).path(icon).absolute().left(CRUMB_PULL).size(CRUMB_ICON).text_color(t.fg_3))
-                        .child(div().min_w_0().truncate().child(crumb.path)),
+                        .child(div().debug_selector(|| "note-crumb-text".into()).min_w_0().truncate().child(crumb.path)),
                 ),
             )
             .child(
@@ -1369,7 +1371,7 @@ impl NoteView {
             (settings.editor_width, settings.editor_align.clone())
         };
         let narrow = width < NARROW_EDITOR;
-        let container = (width - SCROLL_GUTTER).max(px(0.0));
+        let container = (width - SCROLL_GUTTER).max(Pixels::ZERO);
         let pad = if narrow { S4 } else { column_padding(container) };
         let max_width = if editor_width > 0 { px(editor_width as f32) } else { container };
         div()
