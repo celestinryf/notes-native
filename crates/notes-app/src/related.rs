@@ -1,19 +1,19 @@
 use std::time::Duration;
 
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, ClickEvent, Context, Div, EventEmitter, FontWeight, Pixels, Render, Role, SharedString, Task, TestSupportExt as _, Window, div, px, relative, svg};
+use gpui_kit::{AnyElement, ClickEvent, Context, Div, EventEmitter, FontWeight, Pixels, Render, Role, SharedString, Task, TestSupportExt as _, Window, div, relative, svg};
 use notes_core::store::{Related, RelatedItem};
 use notes_core::vault_links::link_names_of;
 
 use crate::library::SharedLibrary;
-use crate::theme::{CONTROL_H, S1, S3, S4, S6, T_SM, T_XS, Theme};
+use crate::theme::{CONTROL_H, HAIRLINE, ICON, S1, S2, S3, S4, S6, T_SM, T_XS, Theme};
 use crate::window::tip;
 
 pub const REFRESH_PAUSE: Duration = Duration::from_millis(400);
-pub const GROUP_GAP: Pixels = px(6.0);
-pub const PILL_PAD: Pixels = px(10.0);
-pub const LOCK_ICON: Pixels = px(13.0);
-pub const RULE: Pixels = px(1.0);
+pub const GROUP_GAP: Pixels = S2;
+pub const PILL_PAD: Pixels = S3;
+pub const LOCK_ICON: Pixels = ICON;
+pub const RULE: Pixels = HAIRLINE;
 pub const MISSING_FADE: f32 = 0.6;
 pub const PANEL_SHARE: f32 = 0.4;
 pub const LINKS_TO: &str = "Links to";

@@ -7,7 +7,7 @@ use gpui_kit::base::{Dialog, DialogPopup};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Render, Role,
-    SharedString, Stateful, Subscription, TestSupportExt as _, Window, div, px, relative, svg,
+    SharedString, Stateful, Subscription, TestSupportExt as _, Window, div, relative, svg,
 };
 use notes_core::dates::Dates;
 use notes_core::link_dialog::{LINK_ROWS, LinkChoice, LinkNote, link_choices, note_id_of};
@@ -17,13 +17,13 @@ use notes_core::store::{ListOpts, Store};
 use crate::inline_menu::icon_path;
 use crate::library::SharedLibrary;
 use crate::palette::{HAIRLINE, ICON, SIDE_ROOM};
-use crate::theme::{CONTROL_H, Color, FONT_DISPLAY, R_MD, R_SM, ROW_H, S1, S2, S3, S4, S5, T_LG, T_SM, T_XS, Theme};
+use crate::theme::{CONTROL_H, Color, DIALOG_SM_W, FONT_DISPLAY, R_MD, R_SM, ROW_H, S1, S2, S3, S4, S5, T_LG, T_SM, T_XS, Theme};
 use crate::window::FLOAT_LINE;
 
-pub const WIDTH: Pixels = px(420.0);
-pub const FIELD_GAP: Pixels = px(6.0);
-pub const FIELD_PAD: Pixels = px(10.0);
-pub const BUTTON_PAD: Pixels = px(10.0);
+pub const WIDTH: Pixels = DIALOG_SM_W;
+pub const FIELD_GAP: Pixels = S2;
+pub const FIELD_PAD: Pixels = S3;
+pub const BUTTON_PAD: Pixels = S3;
 pub const WHERE_SHARE: f32 = 0.4;
 pub const DISABLED: f32 = 0.5;
 pub const TITLE: &str = "Link";
@@ -367,9 +367,9 @@ impl LinkDialog {
                 .debug_selector(|| "link-input".into())
                 .flex()
                 .items_center()
-                .h(ROW_H)
+                .h(CONTROL_H)
                 .px(FIELD_PAD)
-                .rounded(R_MD)
+                .rounded(R_SM)
                 .border(HAIRLINE)
                 .border_color(if focused { t.focus } else { Color { a: 0.0, ..t.focus } })
                 .bg(if focused { t.field_bg } else { t.well })
@@ -431,7 +431,7 @@ impl Render for LinkDialog {
             return root;
         }
         let t = self.theme;
-        let width = WIDTH.min(window.viewport_size().width - SIDE_ROOM).max(px(0.0));
+        let width = WIDTH.min(window.viewport_size().width - SIDE_ROOM).max(Pixels::ZERO);
         let dialog = cx.entity().downgrade();
         let popup = DialogPopup::new()
             .w(width)

@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use gpui_kit::base::input::{EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, InputHighlighterFactory, Rope};
 use gpui_kit::component::highlighter::{LanguageRegistry, SyntaxHighlighter};
-use gpui_kit::{Context, FontStyle, FontWeight, HighlightStyle, Hsla, SharedString, StrikethroughStyle, Task, Window, px};
+use gpui_kit::{Context, FontStyle, FontWeight, HighlightStyle, Hsla, SharedString, StrikethroughStyle, Task, Window};
 use notes_core::files::ext_of;
 
-use crate::theme::Theme;
+use crate::theme::{HAIRLINE, Theme};
 
 pub const FIRST_PARSE_BUDGET: Duration = Duration::from_millis(16);
 pub const EDIT_PARSE_BUDGET: Duration = Duration::from_millis(2);
@@ -184,7 +184,7 @@ impl Syntax {
             Look::Heading => HighlightStyle { font_weight: Some(HEADING_WEIGHT), ..HighlightStyle::default() },
             Look::Strong => HighlightStyle { font_weight: Some(STRONG_WEIGHT), ..HighlightStyle::default() },
             Look::Emphasis => HighlightStyle { font_style: Some(FontStyle::Italic), ..HighlightStyle::default() },
-            Look::Strike => HighlightStyle { strikethrough: Some(StrikethroughStyle { thickness: px(1.0), color: None }), ..HighlightStyle::default() },
+            Look::Strike => HighlightStyle { strikethrough: Some(StrikethroughStyle { thickness: HAIRLINE, color: None }), ..HighlightStyle::default() },
         }
     }
 }

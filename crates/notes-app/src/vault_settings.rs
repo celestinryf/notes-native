@@ -8,7 +8,7 @@ use gpui_kit::base::{Dialog, DialogPopup};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable as _, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, PathPromptOptions, Pixels,
-    PromptLevel, Render, Role, SharedString, Subscription, TestSupportExt as _, Window, div, px, relative,
+    PromptLevel, Render, Role, SharedString, Subscription, TestSupportExt as _, Window, div, relative,
 };
 use notes_core::dates::Dates;
 use notes_core::model::Vault;
@@ -17,23 +17,23 @@ use serde_json::json;
 
 use crate::library::SharedLibrary;
 use crate::settings_dialog::{ButtonKind, CHECK_GAP, button_look, check_box};
-use crate::theme::{CONTROL_H, Color, FONT_DISPLAY, FONT_MONO, R_MD, R_SM, ROW_H, S1, S2, S4, S5, T_LG, T_MD, T_SM, T_XS, Theme};
+use crate::theme::{self, CONTROL_H, Color, DIALOG_MD_W, FIELD_MAX_W, FONT_DISPLAY, FONT_MONO, R_MD, R_SM, S1, S2, S3, S4, S5, S6, T_LG, T_MD, T_SM, T_XS, Theme};
 use crate::vaults::{
     Applied, Asked, CANCEL, CLONING, NEED_DEST, NEED_URL, NO_VAULTS, REMOTE_FOLDER, REMOTE_REPO, REMOVE, REMOVE_ASK, REMOVED, SYNCING, Snapshot, added_toast, apply, clone_dest,
     describe_status, rescan_toast, status_is_error, sync_toast, system_documents_dir, taken_text,
 };
 use crate::window::FLOAT_LINE;
 
-pub const ITEM_PAD_X: Pixels = px(10.0);
-pub const ACTION_GAP: Pixels = px(6.0);
-pub const REMOTE_MAX_W: Pixels = px(260.0);
-pub const FIELD_PAD: Pixels = px(10.0);
-pub const FIELD_GAP: Pixels = px(6.0);
-pub const HAIRLINE: Pixels = px(1.0);
+pub const ITEM_PAD_X: Pixels = S3;
+pub const ACTION_GAP: Pixels = S2;
+pub const REMOTE_MAX_W: Pixels = FIELD_MAX_W;
+pub const FIELD_PAD: Pixels = S3;
+pub const FIELD_GAP: Pixels = S2;
+pub const HAIRLINE: Pixels = theme::HAIRLINE;
 pub const DISABLED: f32 = 0.5;
 pub const HELP_LINE_HEIGHT: f32 = 1.45;
-pub const CLONE_WIDTH: Pixels = px(520.0);
-pub const SIDE_ROOM: Pixels = px(32.0);
+pub const CLONE_WIDTH: Pixels = DIALOG_MD_W;
+pub const SIDE_ROOM: Pixels = S6;
 
 pub const ADD_FOLDER: &str = "Add a folder";
 pub const CLONE_REPO: &str = "Clone a repository…";
@@ -804,9 +804,9 @@ impl CloneDialog {
                 .debug_selector(move || selector.into())
                 .flex()
                 .items_center()
-                .h(ROW_H)
+                .h(CONTROL_H)
                 .px(FIELD_PAD)
-                .rounded(R_MD)
+                .rounded(R_SM)
                 .border(HAIRLINE)
                 .border_color(if focused { t.focus } else { Color { a: 0.0, ..t.focus } })
                 .bg(if focused { t.field_bg } else { t.well })
@@ -839,7 +839,7 @@ impl Render for CloneDialog {
             return root;
         }
         let t = self.theme;
-        let width = CLONE_WIDTH.min(window.viewport_size().width - SIDE_ROOM).max(px(0.0));
+        let width = CLONE_WIDTH.min(window.viewport_size().width - SIDE_ROOM).max(Pixels::ZERO);
         let dialog = cx.entity().downgrade();
         let busy = self.busy;
         let popup = DialogPopup::new()
@@ -879,11 +879,11 @@ impl Render for CloneDialog {
                                         .debug_selector(|| "clone-dest".into())
                                         .flex_1()
                                         .min_w_0()
-                                        .h(ROW_H)
+                                        .h(CONTROL_H)
                                         .px(FIELD_PAD)
                                         .flex()
                                         .items_center()
-                                        .rounded(R_MD)
+                                        .rounded(R_SM)
                                         .bg(t.well)
                                         .text_size(T_SM)
                                         .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_start().child(self.dest.clone())),

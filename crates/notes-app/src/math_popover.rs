@@ -4,25 +4,25 @@ use gpui_kit::base::input::{InputEditorStyle, InputEvent, Textarea, TextareaStat
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, App, Bounds, BoxShadow, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Global, KeyDownEvent, MouseButton, MouseDownEvent, Pixels,
-    Render, Role, Stateful, Subscription, Task, TestSupportExt as _, Window, anchored, deferred, div, point, px, relative,
+    Render, Role, Stateful, Subscription, Task, TestSupportExt as _, Window, anchored, deferred, div, point, relative,
 };
 use notes_core::math_edit::FormulaKind;
 use notes_core::math_engine::MathEngine;
 
 use crate::palette::HAIRLINE;
-use crate::theme::{CONTROL_H, Color, FONT_MONO, FONT_SANS, R_MD, R_SM, S2, T_SM, T_XS, Theme};
+use crate::theme::{self, CONTROL_H, Color, FONT_MONO, FONT_SANS, POPOVER_W, R_MD, R_SM, S2, S3, T_SM, T_XS, Theme};
 use crate::window::FLOAT_LINE;
 
-pub const WIDTH: Pixels = px(340.0);
-pub const GAP: Pixels = px(8.0);
+pub const WIDTH: Pixels = POPOVER_W;
+pub const GAP: Pixels = S2;
 pub const MAX_LINES: usize = 8;
-pub const FIELD_MIN_H: Pixels = px(32.0);
-pub const FIELD_PAD_X: Pixels = px(10.0);
-pub const FIELD_PAD_Y: Pixels = px(8.0);
+pub const FIELD_MIN_H: Pixels = theme::MATH_SOURCE_MIN_H;
+pub const FIELD_PAD_X: Pixels = S3;
+pub const FIELD_PAD_Y: Pixels = S2;
 pub const SOURCE_LINE: f32 = 1.5;
 pub const FOOT_LINE: f32 = 1.4;
-pub const BUTTON_PAD: Pixels = px(10.0);
-pub const FOCUS_HALO: Pixels = px(3.0);
+pub const BUTTON_PAD: Pixels = S3;
+pub const FOCUS_HALO: Pixels = theme::FOCUS_HALO;
 pub const FOCUS_HALO_ALPHA: f32 = 0.22;
 pub const TITLE: &str = "Edit formula";
 pub const INLINE_LABEL: &str = "Formula in TeX";
@@ -262,14 +262,14 @@ impl MathPopover {
             .min_h(FIELD_MIN_H)
             .px(FIELD_PAD_X)
             .py(FIELD_PAD_Y)
-            .rounded(R_MD)
+            .rounded(R_SM)
             .border(HAIRLINE)
             .border_color(if focused { t.focus } else { t.field })
             .when(focused, |field| {
                 field.shadow(vec![BoxShadow {
                     color: Color { a: FOCUS_HALO_ALPHA, ..t.focus }.into(),
-                    offset: point(px(0.0), px(0.0)),
-                    blur_radius: px(0.0),
+                    offset: point(Pixels::ZERO, Pixels::ZERO),
+                    blur_radius: Pixels::ZERO,
                     spread_radius: FOCUS_HALO,
                     inset: false,
                 }])
@@ -335,10 +335,10 @@ impl Render for MathPopover {
         let root = div();
         let (true, Some(anchor)) = (self.open, self.anchor) else { return root };
         let t = self.theme;
-        let width = WIDTH.min(window.viewport_size().width - GAP * 2.0).max(px(0.0));
+        let width = WIDTH.min(window.viewport_size().width - GAP * 2.0).max(Pixels::ZERO);
         root.child(
             deferred(
-                anchored().anchor(Anchor::TopLeft).attach(anchor, Anchor::BottomLeft).offset(point(px(0.0), GAP)).child(
+                anchored().anchor(Anchor::TopLeft).attach(anchor, Anchor::BottomLeft).offset(point(Pixels::ZERO, GAP)).child(
                     div()
                         .id("math-popover")
                         .debug_selector(|| "math-popover".into())

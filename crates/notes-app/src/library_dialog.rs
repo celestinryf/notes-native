@@ -8,7 +8,7 @@ use gpui_kit::base::{Dialog, DialogPopup};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight, Global, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Render, Role, SharedString,
-    Stateful, Task, TestSupportExt as _, Window, div, px, relative, svg,
+    Stateful, Task, TestSupportExt as _, Window, div, relative, svg,
 };
 use notes_core::dates::{DateStyle, Dates};
 use notes_core::git::Git;
@@ -23,16 +23,19 @@ use serde_json::json;
 
 use crate::library::SharedLibrary;
 use crate::palette::SIDE_ROOM;
-use crate::theme::{CONTROL_H, FONT_DISPLAY, FONT_MONO, R_MD, R_SM, S1, S2, S3, S4, S5, S7, T_LG, T_SM, T_XS, Theme};
+use crate::theme::{
+    self, CONTROL_H, CONTROL_SM_H, DIALOG_BODY_H, DIALOG_LG_W, DIALOG_LIST_W, DIALOG_TEXT_MAX_W, FONT_DISPLAY, FONT_MONO, ICON, R_MD, R_SM, S1, S2, S3, S4, S5, S7, T_LG, T_SM,
+    T_XS, Theme,
+};
 use crate::window::FLOAT_LINE;
 
-pub const WIDTH: Pixels = px(860.0);
-pub const LIST_W: Pixels = px(240.0);
-pub const LAYOUT_H: Pixels = px(420.0);
+pub const WIDTH: Pixels = DIALOG_LG_W;
+pub const LIST_W: Pixels = DIALOG_LIST_W;
+pub const LAYOUT_H: Pixels = DIALOG_BODY_H;
 pub const LAYOUT_SHARE: f32 = 0.5;
-pub const ITEM_PAD: Pixels = px(10.0);
-pub const BUTTON_PAD: Pixels = px(10.0);
-pub const CHANGE_ROW_H: Pixels = px(40.0);
+pub const ITEM_PAD: Pixels = S3;
+pub const BUTTON_PAD: Pixels = S3;
+pub const CHANGE_ROW_H: Pixels = theme::CHANGE_ROW_MIN_H;
 pub const STATUS_LINE_HEIGHT: f32 = 1.5;
 pub const ACTIVE_WHEN: f32 = 0.8;
 pub const DISABLED: f32 = 0.5;
@@ -49,7 +52,7 @@ pub const CLOSE: &str = "Close";
 pub const OPEN_NOTE: &str = "Open note";
 pub const BRING_BACK: &str = "Bring back";
 pub const EMPTY: &str = "No versions yet. Save a version now to keep your notes as they are.";
-pub const STATUS_MAX_W: Pixels = px(480.0);
+pub const STATUS_MAX_W: Pixels = DIALOG_TEXT_MAX_W;
 pub const REFRESH_EVERY: Duration = Duration::from_secs(60);
 pub const READ_ONLY_NOTE: &str = "This library is open read-only, so history cannot be turned on, saved or brought back here.";
 pub const HISTORY_IS_OFF: &str = "History is off.";
@@ -69,9 +72,9 @@ pub const DRY_GITHUB: &str = "NOTES_APP_DRY_GITHUB";
 const NO_PROMPTS: [(&str, &str); 4] = [("GIT_TERMINAL_PROMPT", "0"), ("GCM_INTERACTIVE", "never"), ("GIT_ASKPASS", ""), ("SSH_ASKPASS_REQUIRE", "never")];
 pub const SYNC_EVERY_MS: i64 = 5 * 60 * 1000;
 pub const SYNC_ON_SHOW_MS: i64 = 60 * 1000;
-pub const DETAILS_ROW_H: Pixels = px(24.0);
-pub const DETAILS_ICON: Pixels = px(16.0);
-pub const DETAILS_MAX_H: Pixels = px(120.0);
+pub const DETAILS_ROW_H: Pixels = CONTROL_SM_H;
+pub const DETAILS_ICON: Pixels = ICON;
+pub const DETAILS_MAX_H: Pixels = theme::DETAILS_MAX_H;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryLook {
@@ -1336,7 +1339,7 @@ impl Render for LibraryDialog {
             return root;
         }
         let t = self.theme;
-        let width = WIDTH.min(window.viewport_size().width - SIDE_ROOM).max(px(0.0));
+        let width = WIDTH.min(window.viewport_size().width - SIDE_ROOM).max(Pixels::ZERO);
         let dialog = cx.entity().downgrade();
         let body = self.body(window, cx);
         let popup = DialogPopup::new()

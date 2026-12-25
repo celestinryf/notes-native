@@ -9,7 +9,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, App, Bounds, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable as _, FontWeight, HighlightStyle, KeyDownEvent, Keystroke,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, Pixels, Render, Role, ScrollHandle, SharedString, StyledText, Subscription, TestSupportExt as _, Window, anchored, canvas,
-    deferred, div, px, relative, svg,
+    deferred, div, relative, svg,
 };
 use notes_core::accelerator::{KeyEvent, Pressed, accelerator_from_event, display_accelerator, hotkey_text, parse_accelerator};
 use notes_core::github::{GithubStatus, account_sentence, github_button_label};
@@ -24,52 +24,55 @@ use crate::band::Os;
 use crate::library::SharedLibrary;
 use crate::note_list::key_text;
 use crate::system_settings::{HAS_LOGIN_ITEM, HAS_ON_TOP, System};
-use crate::theme::{CONTROL_H, Color, FONT_DISPLAY, Mode, R_MD, R_SM, R_XS, ROW_H, S1, S2, S3, S4, S5, S6, T_LG, T_MD, T_SM, T_XS, Theme, css_color};
+use crate::theme::{
+    self, CONTROL_H, CONTROL_SM_H, Color, DIALOG_SM_W, FIELD_SM_W, FONT_DISPLAY, GLYPH, HAIRLINE_GAP, ICON, Mode, R_MD, R_SM, R_XS, ROW_H, S1, S2, S3, S4, S5, S6, SETTINGS_H,
+    SETTINGS_NAV_W, SETTINGS_W, T_LG, T_MD, T_SM, T_XS, Theme, css_color,
+};
 use crate::vault_settings::{CloneDialog, CloneEvent, VaultEvent, VaultPanel};
 use crate::vaults::cloned_toast;
 use crate::window::FLOAT_LINE;
 
 pub const TITLE: &str = "Settings";
-pub const WIDTH: Pixels = px(780.0);
-pub const HEIGHT: Pixels = px(640.0);
+pub const WIDTH: Pixels = SETTINGS_W;
+pub const HEIGHT: Pixels = SETTINGS_H;
 pub const WIDTH_SHARE: f32 = 0.94;
-pub const HEIGHT_ROOM: Pixels = px(40.0);
-pub const NAV_W: Pixels = px(180.0);
-pub const NAV_ICON: Pixels = px(16.0);
-pub const NAV_GAP: Pixels = px(1.0);
-pub const SEARCH_H: Pixels = px(32.0);
-pub const SEARCH_TEXT_LEFT: Pixels = px(32.0);
-pub const SEARCH_ICON_LEFT: Pixels = px(10.0);
-pub const FIELD_H: Pixels = px(32.0);
-pub const FIELD_PAD: Pixels = px(10.0);
-pub const FIELD_GAP: Pixels = px(6.0);
+pub const HEIGHT_ROOM: Pixels = theme::SETTINGS_ROOM;
+pub const NAV_W: Pixels = SETTINGS_NAV_W;
+pub const NAV_ICON: Pixels = ICON;
+pub const NAV_GAP: Pixels = HAIRLINE_GAP;
+pub const SEARCH_H: Pixels = CONTROL_H;
+pub const SEARCH_TEXT_LEFT: Pixels = S6;
+pub const SEARCH_ICON_LEFT: Pixels = S2;
+pub const FIELD_H: Pixels = CONTROL_H;
+pub const FIELD_PAD: Pixels = S3;
+pub const FIELD_GAP: Pixels = S2;
 pub const HELP_LINE_HEIGHT: f32 = 1.45;
-pub const CHECK_GAP: Pixels = px(10.0);
-pub const CHECK_BOX: Pixels = px(16.0);
-pub const CHECK_ICON: Pixels = px(12.0);
-pub const HAIRLINE: Pixels = px(1.0);
-pub const FOCUS_RING: Pixels = px(2.0);
+pub const CHECK_GAP: Pixels = S3;
+pub const CHECK_BOX: Pixels = theme::CHECK_BOX;
+pub const CHECK_ICON: Pixels = GLYPH;
+pub const HAIRLINE: Pixels = theme::HAIRLINE;
+pub const FOCUS_RING: Pixels = theme::FOCUS_RING;
 pub const SWATCH_COLUMNS: usize = 4;
-pub const SWATCH_H: Pixels = px(48.0);
-pub const SWATCH_ACCENT_W: Pixels = px(24.0);
-pub const SWATCH_ACCENT_H: Pixels = px(8.0);
-pub const SWATCH_CHECK: Pixels = px(16.0);
-pub const SWATCH_NAME_PAD: Pixels = px(2.0);
-pub const COLOR_FIELD_W: Pixels = px(96.0);
-pub const SEG_PAD: Pixels = px(2.0);
-pub const SEG_H: Pixels = px(26.0);
-pub const SLIDER_H: Pixels = px(20.0);
-pub const SLIDER_TRACK_H: Pixels = px(4.0);
-pub const SLIDER_THUMB: Pixels = px(16.0);
-pub const SELECT_ICON: Pixels = px(14.0);
-pub const SELECT_MIN_W: Pixels = px(160.0);
-pub const SMALL_WIDTH: Pixels = px(420.0);
-pub const SIDE_ROOM: Pixels = px(32.0);
+pub const SWATCH_H: Pixels = theme::SWATCH_H;
+pub const SWATCH_ACCENT_W: Pixels = theme::SWATCH_ACCENT_W;
+pub const SWATCH_ACCENT_H: Pixels = theme::SWATCH_ACCENT_H;
+pub const SWATCH_CHECK: Pixels = ICON;
+pub const SWATCH_NAME_PAD: Pixels = HAIRLINE_GAP;
+pub const COLOR_FIELD_W: Pixels = FIELD_SM_W;
+pub const SEG_PAD: Pixels = HAIRLINE_GAP;
+pub const SEG_H: Pixels = CONTROL_SM_H;
+pub const SLIDER_H: Pixels = theme::SLIDER_H;
+pub const SLIDER_TRACK_H: Pixels = theme::SLIDER_TRACK_H;
+pub const SLIDER_THUMB: Pixels = theme::SLIDER_THUMB;
+pub const SELECT_ICON: Pixels = ICON;
+pub const SELECT_MIN_W: Pixels = theme::SELECT_MIN_W;
+pub const SMALL_WIDTH: Pixels = DIALOG_SM_W;
+pub const SIDE_ROOM: Pixels = S6;
 pub const DISABLED: f32 = 0.5;
 pub const DIM: f32 = 0.55;
 pub const MATCH_SHARE: f32 = 0.35;
-pub const ACTIVE_WHEN: Pixels = px(80.0);
-pub const SCROLL_END_SLACK: Pixels = px(4.0);
+pub const ACTIVE_WHEN: Pixels = theme::SECTION_ACTIVE_WHEN;
+pub const SCROLL_END_SLACK: Pixels = theme::SCROLL_END_SLACK;
 pub const WIDTH_MIN: f32 = 480.0;
 pub const WIDTH_MAX: f32 = 1600.0;
 pub const WIDTH_STEP: f32 = 20.0;
@@ -713,7 +716,7 @@ impl SettingsDialog {
         self.asking = false;
         self.theme_open = false;
         self.jumped = None;
-        self.scroll.set_offset(gpui_kit::point(px(0.0), px(0.0)));
+        self.scroll.set_offset(gpui_kit::point(Pixels::ZERO, Pixels::ZERO));
         self.hotkey_had_focus = false;
         self.synced_mode = mode_name(&self.draft.settings(), self.appearance);
         self.search.update(cx, |input, cx| input.focus(window, cx));
@@ -1075,7 +1078,7 @@ impl SettingsDialog {
         let first = shown.first().copied()?;
         let top = self.scroll.bounds().top();
         let max = self.scroll.max_offset().y;
-        if max > px(0.0) && -self.scroll.offset().y >= max - SCROLL_END_SLACK {
+        if max > Pixels::ZERO && -self.scroll.offset().y >= max - SCROLL_END_SLACK {
             return shown.last().copied();
         }
         let mut current = first;
@@ -1194,7 +1197,7 @@ impl SettingsDialog {
             .items_center()
             .h(FIELD_H)
             .px(FIELD_PAD)
-            .rounded(R_MD)
+            .rounded(R_SM)
             .border(HAIRLINE)
             .border_color(if focused { t.focus } else { Color { a: 0.0, ..t.focus } })
             .bg(if focused { t.field_bg } else { t.well })
@@ -1586,7 +1589,7 @@ impl SettingsDialog {
                     .items_center()
                     .h(SEG_H)
                     .px(S3)
-                    .rounded(R_SM)
+                    .rounded(R_XS)
                     .cursor_pointer()
                     .text_size(T_SM)
                     .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
@@ -1604,7 +1607,7 @@ impl SettingsDialog {
             .flex_col()
             .gap(FIELD_GAP)
             .child(self.label(row.label))
-            .child(div().flex().child(div().id("align-group").flex().p(SEG_PAD).rounded(R_MD).bg(t.well).role(Role::RadioGroup).aria_label(row.label).children(buttons)))
+            .child(div().flex().child(div().id("align-group").flex().p(SEG_PAD).rounded(R_SM).bg(t.well).role(Role::RadioGroup).aria_label(row.label).children(buttons)))
             .child(self.help(row.help))
             .into_any_element()
     }
@@ -1748,7 +1751,7 @@ impl SettingsDialog {
                 .h(SEARCH_H)
                 .pl(SEARCH_TEXT_LEFT)
                 .pr(FIELD_PAD)
-                .rounded(R_MD)
+                .rounded(R_SM)
                 .border(HAIRLINE)
                 .border_color(if focused { t.focus } else { Color { a: 0.0, ..t.focus } })
                 .bg(if focused { t.field_bg } else { t.well })
@@ -1969,8 +1972,8 @@ impl Render for SettingsDialog {
         }
         let t = self.theme;
         let viewport = window.viewport_size();
-        let width = WIDTH.min(viewport.width * WIDTH_SHARE).min(viewport.width - SIDE_ROOM).max(px(0.0));
-        let height = HEIGHT.min(viewport.height - HEIGHT_ROOM).max(px(0.0));
+        let width = WIDTH.min(viewport.width * WIDTH_SHARE).min(viewport.width - SIDE_ROOM).max(Pixels::ZERO);
+        let height = HEIGHT.min(viewport.height - HEIGHT_ROOM).max(Pixels::ZERO);
         let dialog = cx.entity().downgrade();
         let body = div().flex_1().min_w_0().h_full().flex().flex_col().child(self.search_field(window, cx)).child(self.sections(window, cx)).child(self.actions(cx));
         let popup = DialogPopup::new()

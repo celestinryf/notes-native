@@ -7,7 +7,7 @@ use gpui_kit::base::{Dialog, DialogPopup, POPUP_PRIORITY, Select};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable as _, FontWeight, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, Render, Role, SharedString, Subscription, TestSupportExt as _, Window, anchored, canvas, deferred, div, px, relative, svg,
+    MouseDownEvent, Pixels, Render, Role, SharedString, Subscription, TestSupportExt as _, Window, anchored, canvas, deferred, div, relative, svg,
 };
 use notes_core::github::{CodeShown, GITHUB_CANCELLED, GitHubSession, GithubStatus, Refusal, Repo, repo_name_problem};
 use serde_json::json;
@@ -15,21 +15,21 @@ use serde_json::json;
 use crate::band::Os;
 use crate::library::SharedLibrary;
 use crate::settings_dialog::{READ_ONLY_NOTE, localize};
-use crate::theme::{CONTROL_H, Color, FONT_DISPLAY, FONT_MONO, R_MD, R_SM, ROW_H, S1, S2, S3, S4, S5, T_LG, T_SM, T_XL, T_XS, Theme};
+use crate::theme::{self, CONTROL_H, Color, DIALOG_SM_W, FONT_DISPLAY, FONT_MONO, ICON, R_MD, R_SM, ROW_H, S1, S2, S3, S4, S5, S6, T_LG, T_SM, T_XL, T_XS, Theme};
 use crate::window::FLOAT_LINE;
 
 pub const TITLE: &str = "Sync with GitHub";
-pub const WIDTH: Pixels = px(420.0);
-pub const SIDE_ROOM: Pixels = px(32.0);
-pub const FIELD_GAP: Pixels = px(6.0);
-pub const FIELD_PAD: Pixels = px(10.0);
-pub const BUTTON_PAD: Pixels = px(10.0);
-pub const HAIRLINE: Pixels = px(1.0);
-pub const FOCUS_RING: Pixels = px(2.0);
-pub const SELECT_ICON: Pixels = px(14.0);
-pub const MENU_MAX_H: Pixels = px(240.0);
+pub const WIDTH: Pixels = DIALOG_SM_W;
+pub const SIDE_ROOM: Pixels = S6;
+pub const FIELD_GAP: Pixels = S2;
+pub const FIELD_PAD: Pixels = S3;
+pub const BUTTON_PAD: Pixels = S3;
+pub const HAIRLINE: Pixels = theme::HAIRLINE;
+pub const FOCUS_RING: Pixels = theme::FOCUS_RING;
+pub const SELECT_ICON: Pixels = ICON;
+pub const MENU_MAX_H: Pixels = theme::MENU_MAX_H;
 pub const HINT_LINE_HEIGHT: f32 = 1.45;
-pub const CODE_SPACING: Pixels = px(2.4);
+pub const CODE_SPACING: Pixels = theme::CODE_SPACING;
 pub const DISABLED: f32 = 0.5;
 pub const MINUTE_MS: i64 = 60_000;
 pub const WAIT_POLL: Duration = Duration::from_millis(250);
@@ -691,9 +691,9 @@ impl GithubDialog {
         div()
             .flex()
             .items_center()
-            .h(ROW_H)
+            .h(CONTROL_H)
             .px(FIELD_PAD)
-            .rounded(R_MD)
+            .rounded(R_SM)
             .border(HAIRLINE)
             .border_color(if focused { t.focus } else { Color { a: 0.0, ..t.focus } })
             .bg(if focused { t.field_bg } else { t.well })
@@ -927,7 +927,7 @@ impl Render for GithubDialog {
             return root;
         }
         let t = self.theme;
-        let width = WIDTH.min(window.viewport_size().width - SIDE_ROOM).max(px(0.0));
+        let width = WIDTH.min(window.viewport_size().width - SIDE_ROOM).max(Pixels::ZERO);
         let dialog = cx.entity().downgrade();
         let popup = DialogPopup::new()
             .w(width)

@@ -4,7 +4,9 @@ use gpui_kit::{Bounds, Decorations, Entity, Modifiers, MouseButton, MouseDownEve
 use notes_app::band::{Os, WindowCall};
 use notes_app::library::sample_library;
 use notes_app::panes::{EDITOR_MIN, LEAVE_DELAY, NARROW_W, PEEK_DELAY, PEEK_EDGE_PX, Panes, Peek, Resize, SidebarLayout, Widths, fit, is_narrow, near_edge, pane_budget};
-use notes_app::window::NotesWindow;
+use notes_app::theme::{CONTROL_H, S1, S2, S3, S4, S5};
+use notes_app::toast::Action;
+use notes_app::window::{FLOAT_LINE, NotesWindow};
 use notes_core::model::Settings;
 use notes_core::panes::Pane;
 use proptest::prelude::*;
@@ -549,6 +551,55 @@ fn the_cells_show_their_tooltips(cx: &mut TestAppContext) {
         wait(cx, Duration::from_secs(1));
         assert!(drawn(cx, "tooltip").is_some(), "{cell} shows its tooltip");
     }
+}
+
+#[gpui_kit::test]
+fn a_tooltip_pads_its_text_by_s2_across_and_s1_down(cx: &mut TestAppContext) {
+    let (cx, _view, _dir) = open(cx, WIDE);
+    let at = bounds(cx, "toggle-sidebar").center();
+    point_at(cx, f32::from(at.x), f32::from(at.y));
+    wait(cx, Duration::from_secs(1));
+    let tip = bounds(cx, "tooltip");
+    let text = bounds(cx, "tooltip-text");
+    assert_eq!(text.left() - tip.left(), FLOAT_LINE + S2);
+    assert_eq!(tip.right() - text.right(), FLOAT_LINE + S2);
+    assert_eq!(text.top() - tip.top(), FLOAT_LINE + S1);
+    assert_eq!(tip.bottom() - text.bottom(), FLOAT_LINE + S1);
+}
+
+#[gpui_kit::test]
+fn no_tooltip_shows_while_the_pointer_is_away_from_the_cells(cx: &mut TestAppContext) {
+    let (cx, _view, _dir) = open(cx, WIDE);
+    point_at(cx, 700.0, 400.0);
+    wait(cx, Duration::from_secs(1));
+    assert!(drawn(cx, "tooltip").is_none());
+    assert!(drawn(cx, "tooltip-text").is_none());
+}
+
+#[gpui_kit::test]
+fn a_toast_pads_its_message_on_the_spacing_scale(cx: &mut TestAppContext) {
+    let (cx, view, _dir) = open(cx, WIDE);
+    view.update(cx, |v, cx| v.show_toast("Saved a copy.", None, cx));
+    cx.run_until_parked();
+    let toast = bounds(cx, "toast");
+    let message = bounds(cx, "toast-message");
+    assert_eq!(message.left() - toast.left(), FLOAT_LINE + S4);
+    assert_eq!(toast.right() - message.right(), FLOAT_LINE + S4);
+    assert_eq!(message.top() - toast.top(), FLOAT_LINE + S2);
+    assert_eq!(WIDE.1 - f32::from(toast.bottom()), f32::from(S5));
+}
+
+#[gpui_kit::test]
+fn a_toast_with_an_action_keeps_s2_after_its_button(cx: &mut TestAppContext) {
+    let (cx, view, _dir) = open(cx, WIDE);
+    view.update(cx, |v, cx| v.show_toast("Moved to the trash.", Some(Action::new("Undo", |_, _| {})), cx));
+    cx.run_until_parked();
+    let toast = bounds(cx, "toast");
+    let message = bounds(cx, "toast-message");
+    let action = bounds(cx, "toast-action");
+    assert_eq!(action.left() - message.right(), S3);
+    assert_eq!(toast.right() - action.right(), FLOAT_LINE + S2);
+    assert_eq!(action.size.height, CONTROL_H);
 }
 
 #[gpui_kit::test]

@@ -6,7 +6,7 @@ use gpui_kit::base::{Dialog, DialogPopup};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, HighlightStyle, KeyDownEvent, MouseButton, MouseMoveEvent, Pixels, Render, Role,
-    ScrollHandle, SharedString, StyledText, Subscription, Task, TestSupportExt as _, UnderlineStyle, Window, div, px, relative, svg,
+    ScrollHandle, SharedString, StyledText, Subscription, Task, TestSupportExt as _, UnderlineStyle, Window, div, relative, svg,
 };
 use notes_core::palette::{PaletteNote, Ranked, commands_only, grouped, mark_query, marks, query_of, rank};
 
@@ -14,28 +14,30 @@ use crate::band::Os;
 use crate::commands::Command;
 use crate::library::SharedLibrary;
 use crate::note_list::key_text;
-use crate::theme::{Color, R_MD, R_SM, S1, S2, S3, S4, S5, T_MD, T_SM, T_XS, Theme};
+use crate::theme::{
+    CONTROL_H, Color, GLYPH, HAIRLINE as THEME_HAIRLINE, HAIRLINE_GAP, ICON as THEME_ICON, KEYCAP_H, KEYCAP_MIN_W as THEME_KEYCAP_MIN_W, PALETTE_FIELD_H, PALETTE_MAX_H, PALETTE_W,
+    R_MD, R_SM, ROW_H, S1, S2, S3, S4, S5, S6, T_FIELD, T_MD, T_SM, T_XS, Theme,
+};
 use crate::window::FLOAT_LINE;
 
-pub const WIDTH: Pixels = px(620.0);
-pub const SIDE_ROOM: Pixels = px(32.0);
-pub const MAX_HEIGHT: Pixels = px(520.0);
+pub const WIDTH: Pixels = PALETTE_W;
+pub const SIDE_ROOM: Pixels = S6;
+pub const MAX_HEIGHT: Pixels = PALETTE_MAX_H;
 pub const MAX_HEIGHT_SHARE: f32 = 0.76;
 pub const TOP_SHARE: f32 = 0.12;
-pub const FIELD_H: Pixels = px(52.0);
-pub const FIELD_TEXT_LEFT: Pixels = px(44.0);
-pub const FIELD_TEXT: Pixels = px(16.0);
-pub const ICON: Pixels = px(16.0);
-pub const HAIRLINE: Pixels = px(1.0);
-pub const ITEM_H: Pixels = px(36.0);
-pub const ITEM_GAP: Pixels = px(10.0);
+pub const FIELD_H: Pixels = PALETTE_FIELD_H;
+pub const FIELD_TEXT: Pixels = T_FIELD;
+pub const ICON: Pixels = THEME_ICON;
+pub const HAIRLINE: Pixels = THEME_HAIRLINE;
+pub const ITEM_H: Pixels = ROW_H;
+pub const ITEM_GAP: Pixels = S3;
 pub const HINT_SHARE: f32 = 0.4;
-pub const KEYCAP_MIN_W: Pixels = px(20.0);
-pub const KEYCAP_PAD: Pixels = px(4.0);
-pub const KEYCAP_LINE_H: Pixels = px(18.0);
-pub const KEYCAP_GAP: Pixels = px(2.0);
-pub const KEYCAP_ARROW: Pixels = px(12.0);
-pub const MARK_LINE: Pixels = px(2.0);
+pub const KEYCAP_MIN_W: Pixels = THEME_KEYCAP_MIN_W;
+pub const KEYCAP_PAD: Pixels = S1;
+pub const KEYCAP_LINE_H: Pixels = KEYCAP_H;
+pub const KEYCAP_GAP: Pixels = HAIRLINE_GAP;
+pub const KEYCAP_ARROW: Pixels = GLYPH;
+pub const MARK_LINE: Pixels = HAIRLINE_GAP;
 pub const MARK_SHARE: f32 = 0.7;
 pub const PAGE: usize = 8;
 pub const PLACEHOLDER: &str = "Find a note, or type a command";
@@ -530,14 +532,15 @@ impl Palette {
             .flex()
             .items_center()
             .h(FIELD_H)
-            .pl(FIELD_TEXT_LEFT)
+            .py(S3)
+            .pl(S4 + ICON + S3)
             .pr(S4)
             .border_b(HAIRLINE)
             .border_color(t.line_2)
             .text_size(FIELD_TEXT)
             .text_color(t.fg)
             .child(svg().path("icons/search.svg").absolute().left(S4).size(ICON).text_color(t.fg_3))
-            .child(div().debug_selector(|| "palette-input".into()).flex_1().min_w_0().child(Input::new(&self.input)))
+            .child(div().debug_selector(|| "palette-input".into()).flex_1().min_w_0().h(CONTROL_H).flex().items_center().child(Input::new(&self.input)))
     }
 }
 
@@ -549,7 +552,7 @@ impl Render for Palette {
         }
         let t = self.theme;
         let viewport = window.viewport_size();
-        let width = WIDTH.min(viewport.width - SIDE_ROOM).max(px(0.0));
+        let width = WIDTH.min(viewport.width - SIDE_ROOM).max(Pixels::ZERO);
         let height = MAX_HEIGHT.min(viewport.height * MAX_HEIGHT_SHARE);
         let palette = cx.entity().downgrade();
         let popup = DialogPopup::new()

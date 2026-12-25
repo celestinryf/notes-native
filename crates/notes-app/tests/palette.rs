@@ -6,6 +6,7 @@ use notes_app::commands::{Act, Chord, Facts, FolderFact, commands, keyed, lookup
 use notes_app::library::sample_library;
 use notes_app::palette::{EMPTY, Item, Palette, empty_text, no_match_text};
 use notes_app::sidebar::View;
+use notes_app::theme::{CONTROL_H, HAIRLINE, PALETTE_FIELD_H, ROW_H, S3};
 use notes_app::window::NotesWindow;
 use notes_core::menu_commands::{menu_command, menu_command_list};
 use serde_json::{Value, json};
@@ -102,6 +103,31 @@ fn ctrl_p_opens_the_palette_with_six_notes_then_the_commands_and_ctrl_p_closes_i
     keys(cx, "primary-p");
     assert!(!is_open(cx, &window));
     assert!(cx.debug_bounds("palette").is_none());
+}
+
+#[gpui_kit::test]
+fn palette_rows_are_row_height_and_the_field_holds_a_control_inside_its_padding(cx: &mut TestAppContext) {
+    let (cx, _window, _dir) = open(cx, sample_library(NOW));
+    keys(cx, "primary-p");
+    let field = cx.debug_bounds("palette-field").expect("the field");
+    let input = cx.debug_bounds("palette-input").expect("the input");
+    assert_eq!(field.size.height, PALETTE_FIELD_H);
+    assert_eq!(input.size.height, CONTROL_H);
+    assert_eq!(input.top() - field.top(), S3);
+    assert_eq!(field.bottom() - input.bottom(), S3 + HAIRLINE);
+    for at in 0..10 {
+        let row = cx.debug_bounds(format!("palette-item-{at}").leak()).unwrap_or_else(|| panic!("row {at}"));
+        assert_eq!(row.size.height, ROW_H, "row {at}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_palette_with_nothing_matching_draws_no_rows(cx: &mut TestAppContext) {
+    let (cx, _window, _dir) = open(cx, sample_library(NOW));
+    keys(cx, "primary-p");
+    type_in(cx, "zzzz no such thing");
+    assert!(cx.debug_bounds("palette-item-0").is_none());
+    assert_eq!(cx.debug_bounds("palette-field").expect("the field").size.height, PALETTE_FIELD_H);
 }
 
 #[gpui_kit::test]
