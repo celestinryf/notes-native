@@ -10,6 +10,7 @@ use gpui_kit::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Result, Role, ScrollHandle, SharedString, Size, Stateful, Subscription, Task, TestSupportExt as _,
     TitlebarOptions, Toggled, Window, WindowAppearance, WindowBounds, WindowControlArea, WindowOptions, canvas, div, linear_color_stop, linear_gradient, point, px, size, svg,
 };
+use notes_core::control::note_row_of;
 use notes_core::dates::Dates;
 use notes_core::github::GithubStatus;
 use notes_core::links::{is_openable_link, new_note_name, wiki_link_label, wiki_link_name};
@@ -19,6 +20,7 @@ use notes_core::sorting::SortKey;
 use notes_core::store::NoteInput;
 use notes_core::store::{FolderNode, ListOpts};
 use notes_core::text::derive_title;
+use serde_json::json;
 
 use crate::app_menu::RunCommand;
 use crate::background::{Background, CloseAction, SystemToggle};
@@ -28,6 +30,7 @@ use crate::band::{
 };
 use crate::bot_panel::{self, BotPanel, BotPanelEvent};
 use crate::commands::{self, Act, Chord, Facts, FolderFact};
+use crate::control_host::{HostCall, VERSION};
 use crate::editor::{NoteSaved, NoteView, Reloaded, SHOW_RENDERED, SHOW_SOURCE, bind_source_keys};
 use crate::github_dialog::{APPLICATIONS, GithubDialog, GithubEvent, OPEN, SIGNED_OUT};
 use crate::library::{OpenLibrary, SharedLibrary};
@@ -54,6 +57,8 @@ use crate::theme::{
 use crate::toast::{Action, Toast};
 
 pub const TITLE: &str = "Notes";
+pub const CONTROL_READ_ONLY: &str = "This library is open read-only, so it cannot be changed.";
+pub const AGENT_CLEARED_REMOTE: &str = "An agent cleared the history remote.";
 pub const DEFAULT_SIZE: (f32, f32) = (1100.0, 720.0);
 pub const MIN_SIZE: (f32, f32) = (760.0, 480.0);
 pub const TAB_MAX: Pixels = theme::TAB_MAX;
@@ -839,18 +844,28 @@ impl NotesWindow {
         self.note_history.update(cx, |dialog, cx| dialog.open(&note.id, history, window, cx));
     }
 
-    pub fn set_keep_out(&mut self, id: &str, on: bool, undoable: bool, cx: &mut Context<Self>) {
+    fn keep_out_now(&mut self, id: &str, on: bool, cx: &mut Context<Self>) -> Result<Option<Arc<Note>>, String> {
         let saved = self.library.borrow_mut().store.set_keep_out_of_history(id, on);
         let note = match saved {
             Ok(Some(note)) => note,
-            Ok(None) => return,
-            Err(err) => {
-                self.show_toast(format!("Could not change that: {}", err.message), None, cx);
-                return;
-            }
+            Ok(None) => return Ok(None),
+            Err(err) => return Err(format!("Could not change that: {}", err.message)),
         };
         self.library_dialog.read(cx).history().feed(&self.library.borrow().store);
         self.note_history.update(cx, |dialog, cx| dialog.set_kept_out(id, note.keep_out_of_history, cx));
+        cx.notify();
+        Ok(Some(note))
+    }
+
+    pub fn set_keep_out(&mut self, id: &str, on: bool, undoable: bool, cx: &mut Context<Self>) {
+        match self.keep_out_now(id, on, cx) {
+            Ok(Some(_)) => {}
+            Ok(None) => return,
+            Err(error) => {
+                self.show_toast(error, None, cx);
+                return;
+            }
+        }
         let undo = undoable.then(|| {
             let this = cx.entity().downgrade();
             let id = id.to_owned();
@@ -860,6 +875,43 @@ impl NotesWindow {
         });
         self.show_toast(if on { KEPT_OUT_TOAST } else { RECORDED_TOAST }, undo, cx);
         cx.notify();
+    }
+
+    pub fn control_call(&mut self, call: HostCall, window: &mut Window, cx: &mut Context<Self>) {
+        match call {
+            HostCall::Status(reply) => {
+                let library = self.library.borrow();
+                let settings = library.store.settings();
+                let _ = reply
+                    .send(json!({ "version": VERSION, "notes": library.store.library.notes.len(), "historyEnabled": settings.git_enabled, "historyRemote": settings.git_remote }));
+            }
+            HostCall::Notes(reply) => {
+                let _ = reply.send(self.library.borrow().store.library.notes.iter().map(|note| note_row_of(note)).collect());
+            }
+            HostCall::KeepOut(id, on, reply) => {
+                let done = if self.library.borrow().is_writable() { self.keep_out_now(&id, on, cx).map(|_| ()) } else { Err(CONTROL_READ_ONLY.to_owned()) };
+                let _ = reply.send(done);
+            }
+            HostCall::Remote(reply) => {
+                let _ = reply.send(self.library.borrow().store.settings().git_remote.clone());
+            }
+            HostCall::SetRemote(url, reply) => {
+                let _ = reply.send(self.control_set_remote(&url, window, cx));
+            }
+        }
+    }
+
+    fn control_set_remote(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if !self.library.borrow().is_writable() {
+            return Err(CONTROL_READ_ONLY.to_owned());
+        }
+        let saved = self.library.borrow_mut().store.set_settings(&json!({ "gitRemote": url }));
+        saved.map_err(|err| format!("Could not save the history remote: {}", err.message))?;
+        self.library_dialog.update(cx, |dialog, cx| dialog.settings_saved(cx));
+        self.settings_dialog.update(cx, |dialog, cx| dialog.saved_changed(window, cx));
+        let notice = if url.is_empty() { AGENT_CLEARED_REMOTE.to_owned() } else { format!("An agent set the history remote to {url}") };
+        self.show_toast(notice, None, cx);
+        Ok(())
     }
 
     fn restorable(&self, id: &str) -> Option<Arc<Note>> {

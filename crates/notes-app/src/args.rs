@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
-pub const USAGE: &str = "usage: notes [--dir <path> | --sample] [--hidden]";
+pub const USAGE: &str = "usage: notes [--dir <path> | --sample] [--hidden]\n       notes ctl <command> [json | --name value ...]";
+pub const CTL: &str = "ctl";
 pub const HIDDEN: &str = "--hidden";
 pub const SAMPLE: &str = "--sample";
 
@@ -20,6 +21,13 @@ impl Launch {
             out.push(dir.to_string_lossy().into_owned());
         }
         out
+    }
+}
+
+pub fn ctl(args: &[String]) -> Option<&[String]> {
+    match args.split_first() {
+        Some((first, rest)) if first == CTL => Some(rest),
+        _ => None,
     }
 }
 

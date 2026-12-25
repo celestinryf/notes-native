@@ -3,6 +3,8 @@ pub mod attachments;
 pub mod books;
 pub mod bot;
 pub mod claude_bin;
+pub mod control;
+pub mod control_client;
 pub mod dates;
 pub mod disk;
 pub mod files;

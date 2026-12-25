@@ -5,6 +5,7 @@ pub mod background;
 pub mod band;
 pub mod bot_panel;
 pub mod commands;
+pub mod control_host;
 pub mod data_folder;
 pub mod editor;
 pub mod folder_tree;
