@@ -176,6 +176,11 @@ impl Changes {
         self.lock().due
     }
 
+    pub fn waiting(&self) -> bool {
+        let p = self.lock();
+        p.enabled && (p.due.is_some() || p.pending)
+    }
+
     pub fn pending_since(&self) -> Option<i64> {
         self.lock().clock.pending_since
     }

@@ -936,3 +936,23 @@ fn a_picture_listing_that_fails_stops_the_version_so_no_picture_over_the_cap_sli
     assert_eq!(h.commit(T0, None), CommitResult::Committed);
     assert_eq!(tracked(&h), ["note.md"], "once the listing works the big picture stays out");
 }
+
+#[test]
+fn a_change_waits_until_its_version_is_saved_and_never_while_history_is_off() {
+    let dir = tmp();
+    write(&dir.path().join("notes.json"), r#"{"v":1}"#);
+    let mut h = history(dir.path());
+    let changes = h.changes();
+    h.configure(false, "");
+    h.note_changed(T0);
+    assert!(!changes.waiting(), "history is off");
+    h.configure(true, "");
+    assert!(!changes.waiting());
+    h.note_changed(T0);
+    assert!(changes.waiting());
+    assert_eq!(h.flush(T0), Some(CommitResult::Committed));
+    assert!(!changes.waiting());
+    h.note_changed(T0);
+    h.configure(false, "");
+    assert!(!changes.waiting(), "turning history off stops the wait");
+}
