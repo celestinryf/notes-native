@@ -15,7 +15,7 @@ fn windows_resource() {
     resource.set("FileDescription", "Notes Native");
     resource.set("InternalName", "notes");
     resource.set("OriginalFilename", "notes.exe");
-    if let Err(err) = resource.compile() {
+    if let Err(err) = resource.compile_for("notes") {
         panic!("the Windows resource for the icon and version did not compile: {err}");
     }
 }

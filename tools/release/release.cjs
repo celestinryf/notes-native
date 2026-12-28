@@ -4,8 +4,13 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..', '..');
-const ALLOWED_ASSET_LICENCES = ['OFL-1.1', 'MIT', 'ISC'];
-const ASSET_DIRS = ['crates/notes-app/assets/fonts', 'crates/notes-app/assets/icons'];
+const ALLOWED_ASSET_LICENCES = ['OFL-1.1', 'MIT', 'ISC', 'Apache-2.0'];
+const ASSET_DIRS = ['crates/notes-app/assets/fonts', 'crates/notes-app/assets/icons', 'crates/notes-core/assets/katex'];
+
+function velopackVersion(cargoToml) {
+  const found = /^velopack\s*=\s*"=([^"]+)"\s*$/m.exec(cargoToml);
+  return found ? found[1] : null;
+}
 
 function workspaceVersion(cargoToml) {
   let inSection = false;
@@ -35,6 +40,7 @@ function licenceOf(text) {
   if (/SIL Open Font License,? Version 1\.1/i.test(head)) return 'OFL-1.1';
   if (/^\s*(The )?MIT License/i.test(head)) return 'MIT';
   if (/^\s*ISC License/i.test(head)) return 'ISC';
+  if (/Licensed under the Apache License,? Version 2\.0/i.test(head)) return 'Apache-2.0';
   return null;
 }
 
@@ -49,7 +55,7 @@ function assetNotices(dirs, read = (file) => fs.readFileSync(file, 'utf8'), list
   const parts = [];
   for (const dir of dirs) {
     const names = list(dir).sort();
-    const licences = names.filter((name) => name === 'LICENSE' || /\.txt$/.test(name));
+    const licences = names.filter((name) => /^LICENSE/.test(name) || /\.txt$/.test(name));
     const fonts = names.filter((name) => /\.(ttf|otf)$/i.test(name));
     const covered = new Set();
     for (const file of licences) {
@@ -85,6 +91,15 @@ function main(argv) {
     console.log(version);
     return 0;
   }
+  if (command === 'velopack') {
+    const pinned = velopackVersion(fs.readFileSync(path.join(ROOT, 'Cargo.toml'), 'utf8'));
+    if (!pinned) {
+      console.error('release: Cargo.toml does not pin velopack to one exact version (velopack = "=x.y.z")');
+      return 1;
+    }
+    console.log(pinned);
+    return 0;
+  }
   if (command === 'prerelease') {
     console.log(String(isPrerelease(version)));
     return 0;
@@ -97,10 +112,10 @@ function main(argv) {
     else process.stdout.write(text);
     return 0;
   }
-  console.error('usage: node tools/release/release.cjs version [tag] | prerelease | assets [file]');
+  console.error('usage: node tools/release/release.cjs version [tag] | velopack | prerelease | assets [file]');
   return 2;
 }
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
-module.exports = { workspaceVersion, tagProblem, isPrerelease, licenceOf, familyOf, assetNotices, main, ALLOWED_ASSET_LICENCES };
+module.exports = { velopackVersion, workspaceVersion, tagProblem, isPrerelease, licenceOf, familyOf, assetNotices, main, ALLOWED_ASSET_LICENCES };

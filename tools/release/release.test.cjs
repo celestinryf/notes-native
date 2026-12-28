@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const { workspaceVersion, tagProblem, isPrerelease, licenceOf, familyOf, assetNotices } = require('./release.cjs');
+const { velopackVersion, workspaceVersion, tagProblem, isPrerelease, licenceOf, familyOf, assetNotices } = require('./release.cjs');
 
 const SCRIPT = path.join(__dirname, 'release.cjs');
 const ROOT = path.join(__dirname, '..', '..');
@@ -51,6 +51,7 @@ test('asset licences are recognised by their own text', () => {
   assert.equal(licenceOf('The MIT License (MIT)\n\nCopyright (c) 2013'), 'MIT');
   assert.equal(licenceOf('MIT License\n\nCopyright'), 'MIT');
   assert.equal(licenceOf('ISC License\n\nCopyright (c) 2026 Lucide'), 'ISC');
+  assert.equal(licenceOf('mhchem.min.js is the mhchem extension.\n\nLicensed under the Apache License, Version 2.0 (the "License");'), 'Apache-2.0');
   assert.equal(licenceOf('GNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007'), null);
   assert.equal(licenceOf('GNU AFFERO GENERAL PUBLIC LICENSE\nVersion 3'), null);
   assert.equal(familyOf('OFL-Geist.txt'), 'Geist');
@@ -80,7 +81,17 @@ test('a font under GPL, or with no licence file for its family, fails the check'
 test('the fonts and icons that ship all have an allowed licence, and the notices hold each licence text', () => {
   const run = spawnSync(process.execPath, [SCRIPT, 'assets'], { encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
-  for (const name of ['OFL-Geist.txt (OFL-1.1)', 'OFL-Fraunces.txt (OFL-1.1)', 'MIT-KaTeX.txt (MIT)', 'icons/LICENSE (ISC)']) {
+  for (const name of ['OFL-Geist.txt (OFL-1.1)', 'OFL-Fraunces.txt (OFL-1.1)', 'MIT-KaTeX.txt (MIT)', 'icons/LICENSE (ISC)', 'katex/LICENSE (MIT)', 'katex/LICENSE-mhchem (Apache-2.0)']) {
     assert.ok(run.stdout.includes(name), name);
   }
+});
+
+test('the vpk tool is installed at the exact velopack version Cargo.toml pins', () => {
+  assert.equal(velopackVersion('[workspace.dependencies]\nsha2 = "0.11.3"\nvelopack = "=1.3.39-g8d2844f"\n'), '1.3.39-g8d2844f');
+  assert.equal(velopackVersion('velopack = "1.3.39"\n'), null, 'a range is not one exact version');
+  const pinned = velopackVersion(fs.readFileSync(path.join(ROOT, 'Cargo.toml'), 'utf8'));
+  assert.match(pinned, /^\d+\.\d+\.\d+/);
+  assert.equal(execFileSync(process.execPath, [SCRIPT, 'velopack'], { encoding: 'utf8' }).trim(), pinned);
+  const workflow = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'release.yml'), 'utf8');
+  assert.doesNotMatch(workflow, /VPK_VERSION|--version\s+"?\d/, 'the workflow takes the vpk version from Cargo.toml');
 });

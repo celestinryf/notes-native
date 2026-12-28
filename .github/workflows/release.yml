@@ -9,7 +9,13 @@ on:
       - .github/workflows/release.yml
       - packaging/**
       - tools/release/**
+      - Cargo.toml
+      - Cargo.lock
+      - crates/notes-app/Cargo.toml
       - crates/notes-app/build.rs
+      - crates/notes-app/src/main.rs
+      - crates/notes-app/assets/**
+      - crates/notes-core/assets/**
 
 permissions:
   contents: read
@@ -19,7 +25,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  VPK_VERSION: 1.3.39-g8d2844f
   CARGO_ABOUT_VERSION: 0.9.3
   APP_ID: com.celestinryf.notes-native
   APP_TITLE: Notes Native
@@ -32,21 +37,26 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
+      vpk: ${{ steps.version.outputs.vpk }}
     steps:
       - uses: actions/checkout@v7
       - name: the version from Cargo.toml, and on a tag the tag must match it
         id: version
         shell: bash
         run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = tag ]; then
             version=$(node tools/release/release.cjs version "$GITHUB_REF_NAME")
           else
             version=$(node tools/release/release.cjs version)
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "prerelease=$(node tools/release/release.cjs prerelease)" >> "$GITHUB_OUTPUT"
+          echo "vpk=$(node tools/release/release.cjs velopack)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
       - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cargo-about
       - run: cargo install cargo-about --version "$CARGO_ABOUT_VERSION" --locked
       - name: third-party notices, failing for any licence that is not on the list
         shell: bash
@@ -55,7 +65,7 @@ jobs:
           node tools/release/release.cjs assets assets-notices.txt
           {
             cat crates-notices.txt
-            printf '\n\nFonts and icons\n\n'
+            printf '\n\nFonts, icons and the KaTeX scripts\n\n'
             cat assets-notices.txt
           } > THIRD-PARTY-NOTICES.txt
       - uses: actions/upload-artifact@v6
@@ -70,6 +80,7 @@ jobs:
     timeout-minutes: 75
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
+      VPK: ${{ needs.prepare.outputs.vpk }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -84,7 +95,7 @@ jobs:
       - run: cargo build --release --locked -p notes-app --bin notes
       - shell: bash
         run: cp target/release/notes.exe dist/notes.exe
-      - run: dotnet tool install --global vpk --version "$env:VPK_VERSION"
+      - run: dotnet tool install --global vpk --version "$env:VPK"
       - name: vpk pack
         run: vpk pack --packId "$env:APP_ID" --packVersion "$env:VERSION" --packDir dist --mainExe notes.exe --packTitle "$env:APP_TITLE" --packAuthors "$env:APP_AUTHORS" --icon packaging/icon.ico --channel win-x64 --shortcuts StartMenuRoot --outputDir releases
       - name: install silently, start, uninstall, and check that the library was left alone
@@ -118,6 +129,8 @@ jobs:
     timeout-minutes: 75
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
+      VPK: ${{ needs.prepare.outputs.vpk }}
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -145,7 +158,7 @@ jobs:
             sips -z "$double" "$double" packaging/icon-mac.png --out "icon.iconset/icon_${size}x${size}@2x.png" > /dev/null
           done
           iconutil -c icns icon.iconset -o "$app/Contents/Resources/icon.icns"
-      - run: dotnet tool install --global vpk --version "$VPK_VERSION"
+      - run: dotnet tool install --global vpk --version "$VPK"
       - name: vpk pack, signed ad hoc as notes-app is
         shell: bash
         run: vpk pack --packId "$APP_ID" --packVersion "$VERSION" --packDir "dist/$APP_TITLE.app" --mainExe notes --packTitle "$APP_TITLE" --packAuthors "$APP_AUTHORS" --channel "${{ matrix.rid }}" --runtime "${{ matrix.rid }}" --signAppIdentity - --outputDir releases
@@ -180,7 +193,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [prepare, windows, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 15

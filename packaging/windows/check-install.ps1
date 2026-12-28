@@ -7,6 +7,7 @@ $ErrorActionPreference = 'Stop'
 $env:NOTES_NO_LOGIN_ITEM = '1'
 
 Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Windows.Forms
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -34,7 +35,16 @@ function Wait-ForWindow([System.Diagnostics.Process]$Process, [int]$Seconds) {
     throw "notes.exe showed no window within $Seconds seconds"
 }
 
-function Test-WindowDraws([IntPtr]$Handle, [string]$Picture) {
+function Get-Screen {
+    $screen = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    $bitmap = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+    $graphics.CopyFromScreen($screen.Left, $screen.Top, 0, 0, $bitmap.Size)
+    $graphics.Dispose()
+    @{ Bitmap = $bitmap; Left = $screen.Left; Top = $screen.Top }
+}
+
+function Test-WindowDraws([IntPtr]$Handle, $Before, [string]$Picture) {
     [NotesWindow]::SetForegroundWindow($Handle) | Out-Null
     Start-Sleep -Seconds 3
     $rect = New-Object NotesWindow+Rect
@@ -42,26 +52,38 @@ function Test-WindowDraws([IntPtr]$Handle, [string]$Picture) {
     $width = $rect.Right - $rect.Left
     $height = $rect.Bottom - $rect.Top
     if ($width -lt 200 -or $height -lt 200) { throw "the window is only $width by $height" }
-    $bitmap = New-Object System.Drawing.Bitmap $width, $height
-    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-    $graphics.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bitmap.Size)
-    $bitmap.Save($Picture, [System.Drawing.Imaging.ImageFormat]::Png)
+    $after = Get-Screen
+    $after.Bitmap.Save($Picture, [System.Drawing.Imaging.ImageFormat]::Png)
     $colours = @{}
-    for ($x = 0; $x -lt $width; $x += 7) {
-        for ($y = 0; $y -lt $height; $y += 7) { $colours[$bitmap.GetPixel($x, $y).ToArgb()] = $true }
+    $sampled = 0
+    $changed = 0
+    for ($x = $rect.Left; $x -lt $rect.Right; $x += 7) {
+        for ($y = $rect.Top; $y -lt $rect.Bottom; $y += 7) {
+            $ax = $x - $after.Left
+            $ay = $y - $after.Top
+            if ($ax -lt 0 -or $ay -lt 0 -or $ax -ge $after.Bitmap.Width -or $ay -ge $after.Bitmap.Height) { continue }
+            $now = $after.Bitmap.GetPixel($ax, $ay).ToArgb()
+            $colours[$now] = $true
+            $sampled += 1
+            if ($now -ne $Before.Bitmap.GetPixel($ax, $ay).ToArgb()) { $changed += 1 }
+        }
     }
-    $graphics.Dispose()
-    $bitmap.Dispose()
+    $after.Bitmap.Dispose()
+    if ($sampled -eq 0) { throw 'the window is off the screen' }
+    $share = [math]::Round(100 * $changed / $sampled)
+    if ($share -lt 60) { throw "only $share% of the window differs from the screen before it opened, so it did not draw the app" }
     if ($colours.Count -lt 8) { throw "the window shows only $($colours.Count) colours, so it did not draw the app" }
-    Write-Host "the window is $width by $height and shows $($colours.Count) colours"
+    Write-Host "the window is $width by $height, $share% of it changed from the screen before, and it shows $($colours.Count) colours"
 }
 
 function Start-Notes([string]$Exe, [string[]]$Arguments, [string]$Picture) {
+    $before = Get-Screen
     $process = Start-Process -FilePath $Exe -ArgumentList $Arguments -PassThru
     try {
         $handle = Wait-ForWindow $process 60
-        Test-WindowDraws $handle $Picture
+        Test-WindowDraws $handle $before $Picture
     } finally {
+        $before.Bitmap.Dispose()
         if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
         $process.WaitForExit(30000) | Out-Null
     }
@@ -70,6 +92,10 @@ function Start-Notes([string]$Exe, [string[]]$Arguments, [string]$Picture) {
 $library = Join-Path $env:APPDATA 'notes-app'
 $notesApp = Join-Path $env:LOCALAPPDATA 'Programs\notes-app'
 $root = Join-Path $env:LOCALAPPDATA $AppId
+New-Item -ItemType Directory -Force -Path $library | Out-Null
+Set-Content -Path (Join-Path $library 'install-check-note.md') -Value 'This note must still be here after Notes Native is installed and uninstalled.'
+New-Item -ItemType Directory -Force -Path $notesApp | Out-Null
+Set-Content -Path (Join-Path $notesApp 'install-check.txt') -Value 'This file stands in for notes-app and must still be here afterwards.'
 $before = Get-Snapshot $library
 $notesAppBefore = Get-Snapshot $notesApp
 if (Test-Path $root) { throw "$root is already there before the install" }
@@ -100,6 +126,7 @@ if ($uninstall.ExitCode -ne 0) { throw "Update.exe uninstall ended with code $($
 $deadline = (Get-Date).AddSeconds(60)
 while ((Test-Path $exe) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
 if (Test-Path $exe) { throw "the program is still at $exe after the uninstall" }
+if (Test-Path $shortcut.FullName) { throw "the Start menu entry $($shortcut.FullName) is still there after the uninstall" }
 
 if ((Get-Snapshot $library) -ne $before) { throw "the library folder $library changed" }
 if ((Get-Snapshot $notesApp) -ne $notesAppBefore) { throw "notes-app's folder $notesApp changed" }
