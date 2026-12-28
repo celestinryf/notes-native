@@ -16,6 +16,32 @@ fn names(tabs: &Tabs) -> Vec<Option<&str>> {
 }
 
 #[test]
+fn blanking_the_current_tab_keeps_the_others_and_its_place() {
+    let mut tabs = bar(&["a", "b", "c"], "b");
+    tabs.blank_current();
+    assert_eq!(names(&tabs), vec![Some("a"), None, Some("c")]);
+    assert_eq!(tabs.at(), 1);
+    let mut empty = Tabs::default();
+    empty.blank_current();
+    assert!(empty.is_empty());
+}
+
+#[test]
+fn forgetting_a_note_blanks_its_shown_tab_and_closes_every_other_tab_of_it() {
+    let mut tabs = bar(&["a", "b", "a", "c", "a"], "c");
+    tabs.forget("a");
+    assert_eq!(names(&tabs), vec![Some("b"), Some("c")]);
+    assert_eq!(tabs.current(), Some("c"));
+    let mut shown = bar(&["a", "b", "a"], "a");
+    shown.forget("a");
+    assert_eq!(names(&shown), vec![None, Some("b")]);
+    assert_eq!(shown.at(), 0);
+    let mut none = bar(&["b"], "b");
+    none.forget("a");
+    assert_eq!(names(&none), vec![Some("b")]);
+}
+
+#[test]
 fn placing_into_an_empty_bar_makes_one_tab() {
     let mut tabs = Tabs::default();
     tabs.place("a", false);
@@ -190,6 +216,8 @@ enum Step {
     Close(u8),
     Cycle(bool),
     Show(u8),
+    Blank,
+    Forget(u8),
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -199,6 +227,8 @@ fn step() -> impl Strategy<Value = Step> {
         (0u8..8).prop_map(Step::Close),
         any::<bool>().prop_map(Step::Cycle),
         (0u8..8).prop_map(Step::Show),
+        Just(Step::Blank),
+        (0u8..6).prop_map(Step::Forget),
     ]
 }
 
@@ -223,6 +253,24 @@ proptest! {
                 Step::Close(i) => { tabs.close(usize::from(i)); }
                 Step::Cycle(forward) => { tabs.cycle(if forward { 1 } else { -1 }); }
                 Step::Show(i) => { tabs.show(usize::from(i)); }
+                Step::Blank => {
+                    tabs.blank_current();
+                    prop_assert_eq!(tabs.len(), before.len());
+                    prop_assert_eq!(tabs.current(), None);
+                }
+                Step::Forget(id) => {
+                    let id = format!("n{id}");
+                    tabs.forget(&id);
+                    prop_assert_eq!(tabs.position(&id), None);
+                    let kept: Vec<Option<String>> = before
+                        .ids()
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, tab)| tab.as_deref() != Some(id.as_str()) || *i == before.at())
+                        .map(|(i, tab)| if i == before.at() && tab.as_deref() == Some(id.as_str()) { None } else { tab.clone() })
+                        .collect();
+                    prop_assert_eq!(tabs.ids(), kept.as_slice());
+                }
             }
             if tabs.is_empty() {
                 prop_assert_eq!(tabs.at(), 0);

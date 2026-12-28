@@ -339,6 +339,11 @@ fn sample_facts() -> Facts {
         keep_out: Some(false),
         github_signed_in: false,
         writable: true,
+        pinned: Some(false),
+        note_changes: true,
+        note_file: false,
+        trash_label: "Move to trash".into(),
+        file_manager: "Explorer",
     }
 }
 
@@ -355,6 +360,9 @@ fn the_registry_holds_each_command_once_in_notes_app_order() {
             "botBtn",
             "historyBtn",
             "historyKeepBtn",
+            "pinBtn",
+            "duplicateBtn",
+            "deleteBtn",
             "sidebar",
             "list",
             "new-tab",
@@ -472,7 +480,10 @@ fn keys_find_their_command_and_only_with_the_right_modifiers() {
     assert_eq!(keyed("p", Chord { secondary: true, shift: false, alt: true }), None);
     assert_eq!(keyed("f", primary(false)), None);
     for spec in specs().filter(|s| !s.keys.is_empty()) {
-        let key = spec.keys.rsplit('+').next().expect("a key").to_lowercase();
+        let key = match spec.keys.rsplit('+').next().expect("a key").to_lowercase().as_str() {
+            "del" => "delete".to_owned(),
+            other => other.to_owned(),
+        };
         let chord = Chord { secondary: spec.keys.contains("Ctrl"), shift: spec.keys.contains("Shift"), alt: spec.keys.contains("Alt") };
         assert_eq!(keyed(&key, chord), Some(spec.id), "{}", spec.keys);
     }

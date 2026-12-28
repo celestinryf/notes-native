@@ -166,6 +166,11 @@ mod scenes {
         Shot { name: "github-repo", library: Library::Writable, size: FULL, scene: github_repo, pointer: None, switch_view: false, hover: false },
         Shot { name: "bot-panel", library: Library::Writable, size: FULL, scene: bot_panel, pointer: None, switch_view: false, hover: false },
         Shot { name: "bot-panel-run", library: Library::Writable, size: FULL, scene: bot_panel_run, pointer: None, switch_view: false, hover: false },
+        Shot { name: "more-menu", library: Library::Writable, size: FULL, scene: more_menu, pointer: None, switch_view: false, hover: false },
+        Shot { name: "more-menu-vault-file", library: Library::Vault, size: FULL, scene: more_menu_vault_file, pointer: None, switch_view: false, hover: false },
+        Shot { name: "list-row-menu", library: Library::Writable, size: FULL, scene: list_row_menu, pointer: None, switch_view: false, hover: false },
+        Shot { name: "trashed-toast", library: Library::Vault, size: FULL, scene: trashed_toast, pointer: None, switch_view: false, hover: false },
+        Shot { name: "band-pinned", library: Library::Writable, size: FULL, scene: band_pinned, pointer: None, switch_view: false, hover: false },
     ];
 
     fn session_for(shot: &str) -> Arc<GitHubSession> {
@@ -353,6 +358,31 @@ mod scenes {
 
     fn open_q4_planning(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         view.open_note("n-plan", false, window, cx);
+    }
+
+    fn more_menu(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_q4_planning(view, window, cx);
+        view.toggle_more(window, cx);
+    }
+
+    fn more_menu_vault_file(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-garden-ideas", false, window, cx);
+        view.toggle_more(window, cx);
+    }
+
+    fn list_row_menu(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_q4_planning(view, window, cx);
+        view.open_note_menu("n-reading", notes_app::menu::Place::At(point(px(380.0), px(206.0))), window, cx);
+    }
+
+    fn trashed_toast(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-garden-ideas", false, window, cx);
+        view.run_command("deleteBtn", window, cx);
+    }
+
+    fn band_pinned(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_q4_planning(view, window, cx);
+        view.run_command("pinBtn", window, cx);
     }
 
     fn caret_at(view: &mut NotesWindow, find: &str, into: usize, window: &mut Window, cx: &mut Context<NotesWindow>) {
