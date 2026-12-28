@@ -59,6 +59,7 @@ fn ctl(argv: &[String]) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    velopack::VelopackApp::build().run();
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if let Some(rest) = args::ctl(&argv) {
         return ctl(rest);

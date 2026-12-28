@@ -1,0 +1,12 @@
+Notes Native third-party notices
+
+Notes Native is built with the Rust crates below. Each licence is given once, with the crates it covers.
+{{#each licenses}}
+
+================================================================================
+{{{name}}} ({{{id}}})
+Used by:{{#each used_by}} {{crate.name}} {{crate.version}}{{#unless @last}},{{/unless}}{{/each}}
+================================================================================
+
+{{{text}}}
+{{/each}}
