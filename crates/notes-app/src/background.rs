@@ -86,6 +86,22 @@ pub fn toggle_action(visible: bool, focused: bool) -> Shown {
     if visible && focused { Shown::Hide } else { Shown::Show }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Quitting {
+    #[default]
+    No,
+    Waiting,
+    Done,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuitStep {
+    SaveTyping,
+    SaveVersion,
+}
+
+pub const QUIT_STEPS: [QuitStep; 2] = [QuitStep::SaveTyping, QuitStep::SaveVersion];
+
 pub fn close_action(hides_on_close: bool, quitting: bool) -> CloseAction {
     if hides_on_close && !quitting { CloseAction::Hide } else { CloseAction::Close }
 }
@@ -98,7 +114,7 @@ type SettingsCallback = Rc<dyn Fn(&Settings, &mut App)>;
 
 pub struct Background {
     hides_on_close: bool,
-    quitting: bool,
+    quitting: Quitting,
     hidden: bool,
     window: Option<AnyWindowHandle>,
     view: Option<WeakEntity<NotesWindow>>,
@@ -121,7 +137,7 @@ impl Background {
     pub fn install(registrar: Box<dyn Registrar>, shower: Shower, hides_on_close: bool, cx: &mut App) {
         cx.set_global(Self {
             hides_on_close,
-            quitting: false,
+            quitting: Quitting::No,
             hidden: false,
             window: None,
             view: None,
@@ -144,7 +160,15 @@ impl Background {
     }
 
     pub fn is_quitting(cx: &App) -> bool {
-        cx.try_global::<Self>().is_some_and(|this| this.quitting)
+        Self::quitting(cx) != Quitting::No
+    }
+
+    pub fn quitting(cx: &App) -> Quitting {
+        cx.try_global::<Self>().map_or(Quitting::No, |this| this.quitting)
+    }
+
+    pub fn has_quit(cx: &App) -> bool {
+        cx.try_global::<Self>().is_none_or(|this| this.quitting == Quitting::Done)
     }
 
     pub fn on_hotkey_change(callback: impl Fn(&HotkeyState, &mut App) + 'static, cx: &mut App) {
@@ -213,7 +237,22 @@ impl Background {
     }
 
     pub fn close_action(cx: &App) -> CloseAction {
-        cx.try_global::<Self>().map_or(CloseAction::Close, |this| close_action(this.hides_on_close, this.quitting))
+        cx.try_global::<Self>().map_or(CloseAction::Close, |this| close_action(this.hides_on_close, this.quitting != Quitting::No))
+    }
+
+    pub fn close_requested(window: &mut Window, cx: &mut App) -> bool {
+        match Self::close_action(cx) {
+            CloseAction::Close => {
+                if !Self::is_quitting(cx) {
+                    Self::quit(cx);
+                }
+                Self::has_quit(cx)
+            }
+            CloseAction::Hide => {
+                Self::hide(window, cx);
+                false
+            }
+        }
     }
 
     fn set(shown: Shown, window: &mut Window, cx: &mut App) {
@@ -250,8 +289,33 @@ impl Background {
     }
 
     pub fn quit(cx: &mut App) {
+        let Some(this) = Self::state(cx) else {
+            cx.quit();
+            return;
+        };
+        if this.quitting != Quitting::No {
+            return;
+        }
+        this.quitting = Quitting::Waiting;
+        let view = this.view.clone();
+        Self::run_quit_steps(view, &QUIT_STEPS, cx);
+    }
+
+    fn run_quit_steps(view: Option<WeakEntity<NotesWindow>>, steps: &'static [QuitStep], cx: &mut App) {
+        for (i, step) in steps.iter().enumerate() {
+            let waits = view.as_ref().and_then(|view| view.update(cx, |view, cx| view.quit_step(*step, cx)).ok().flatten());
+            if let Some(waits) = waits {
+                let rest = &steps[i + 1..];
+                cx.spawn(async move |cx| {
+                    waits.await;
+                    cx.update(|cx| Self::run_quit_steps(view, rest, cx));
+                })
+                .detach();
+                return;
+            }
+        }
         if let Some(this) = Self::state(cx) {
-            this.quitting = true;
+            this.quitting = Quitting::Done;
         }
         cx.quit();
     }

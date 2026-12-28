@@ -1,4 +1,4 @@
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -1014,9 +1014,10 @@ fn answering(reply: &'static str) -> (u16, thread::JoinHandle<()>) {
     let port = listener.local_addr().expect("its port").port();
     let worker = thread::spawn(move || {
         if let Ok((mut socket, _)) = listener.accept() {
-            let mut one = [0_u8; 1];
-            let _ = socket.read(&mut one);
+            let mut request = String::new();
+            let _ = BufReader::new(&socket).read_line(&mut request);
             let _ = socket.write_all(reply.as_bytes());
+            let _ = socket.shutdown(Shutdown::Write);
         }
     });
     (port, worker)

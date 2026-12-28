@@ -294,6 +294,8 @@ pub struct ExportedNote {
 
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
+pub type ContentChanged = Arc<dyn Fn(i64) + Send + Sync>;
+
 fn system_clock() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
@@ -320,6 +322,7 @@ pub struct Store {
     taken: Option<Taken>,
     unreadable: Option<Stamp>,
     unannounced: Vec<OutsideEdit>,
+    content_changed: Option<ContentChanged>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -430,6 +433,10 @@ impl Change {
     fn is_empty(&self) -> bool {
         self.notes.is_empty() && self.dropped.is_empty() && !self.folders && !self.vaults && !self.settings
     }
+
+    fn touches_content(&self) -> bool {
+        !self.notes.is_empty() || !self.dropped.is_empty() || self.folders
+    }
 }
 
 fn row_body(n: &Note) -> &str {
@@ -466,6 +473,7 @@ impl Store {
             taken: None,
             unreadable: None,
             unannounced: Vec::new(),
+            content_changed: None,
         }
     }
 
@@ -506,6 +514,16 @@ impl Store {
 
     pub fn now(&self) -> i64 {
         (self.now)()
+    }
+
+    pub fn on_content_changed(&mut self, hook: ContentChanged) {
+        self.content_changed = Some(hook);
+    }
+
+    fn content_changed(&self, now: i64) {
+        if let Some(hook) = &self.content_changed {
+            hook(now);
+        }
     }
 
     pub fn load(mut self) -> Self {
@@ -799,6 +817,9 @@ impl Store {
         let folders = doc.get("folders").and_then(Value::as_array).is_some_and(|rows| self.merge_folders(rows));
         let settings = doc.get("settings").and_then(Value::as_object).map(|raw| self.merge_settings(raw)).unwrap_or_default();
         repair_links(&mut self.library);
+        if !notes.is_empty() || !dropped.is_empty() {
+            self.content_changed(self.now());
+        }
         OutsideEdit::Merged { notes, dropped, refresh, settings, settings_before, folders }
     }
 
@@ -1174,6 +1195,9 @@ impl Store {
         }
         if let Some(files) = files {
             files.finish();
+        }
+        if change.as_ref().is_none_or(Change::touches_content) {
+            self.content_changed(now);
         }
         Ok(result)
     }
