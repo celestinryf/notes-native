@@ -57,7 +57,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: cargo-about
-      - run: cargo install cargo-about --version "$CARGO_ABOUT_VERSION" --locked
+      - run: cargo install cargo-about --version "$CARGO_ABOUT_VERSION" --locked --features cli
       - name: third-party notices, failing for any licence that is not on the list
         shell: bash
         run: |
