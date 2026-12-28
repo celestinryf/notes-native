@@ -23,7 +23,7 @@ use notes_core::text::derive_title;
 use serde_json::json;
 
 use crate::app_menu::RunCommand;
-use crate::background::{Background, CloseAction, SystemToggle};
+use crate::background::{Background, QuitStep, SystemToggle};
 use crate::band::{
     CAPTION_CELL_W, CAPTION_H, Caption, LINE_H, LUCIDE_ICON_SIZE, Os, SEGOE_GLYPH_SIZE, TRAFFIC_LIGHTS, WINDOWS_CLOSE_HOVER, WINDOWS_CLOSE_HOVER_GLYPH, WindowCall,
     segoe_caption_font,
@@ -325,13 +325,7 @@ impl NotesWindow {
         let closing = note_view.downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             let _ = closing.update(cx, |view, cx| view.flush(cx));
-            match Background::close_action(cx) {
-                CloseAction::Close => true,
-                CloseAction::Hide => {
-                    Background::hide(window, cx);
-                    false
-                }
-            }
+            Background::close_requested(window, cx)
         });
         let quitting = cx.on_app_quit(|this: &mut Self, cx| {
             this.note_view.update(cx, |view, cx| view.flush(cx));
@@ -956,6 +950,16 @@ impl NotesWindow {
         self.show_toast(message, None, cx);
     }
 
+    pub fn quit_step(&mut self, step: QuitStep, cx: &mut Context<Self>) -> Option<Task<()>> {
+        match step {
+            QuitStep::SaveTyping => {
+                self.note_view.update(cx, |view, cx| view.flush(cx));
+                None
+            }
+            QuitStep::SaveVersion => self.library_dialog.update(cx, |dialog, cx| dialog.version_on_quit(cx)),
+        }
+    }
+
     pub fn library_dialog(&self) -> &Entity<LibraryDialog> {
         &self.library_dialog
     }
@@ -1353,6 +1357,20 @@ impl NotesWindow {
         (self.calls)(call, window);
     }
 
+    fn caption_pressed(&mut self, caption: Caption, window: &mut Window, cx: &mut Context<Self>) {
+        if caption != Caption::Close {
+            self.run(caption.call(), window);
+            return;
+        }
+        self.note_view.update(cx, |view, cx| view.flush(cx));
+        let calls = Rc::clone(&self.calls);
+        window.defer(cx, move |window, cx| {
+            if Background::close_requested(window, cx) {
+                calls(WindowCall::Close, window);
+            }
+        });
+    }
+
     fn caption_cell(&self, caption: Caption, maximized: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let (hover_fill, hover_fg) = match caption {
@@ -1379,7 +1397,7 @@ impl NotesWindow {
                 .child(div().font(segoe_caption_font()).text_size(SEGOE_GLYPH_SIZE).line_height(SEGOE_GLYPH_SIZE).child(caption.segoe_glyph(maximized).to_string())),
             Os::Linux | Os::MacOs => cell
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, window, _| this.run(caption.call(), window)))
+                .on_click(cx.listener(move |this, _, window, cx| this.caption_pressed(caption, window, cx)))
                 .child(svg().path(caption.lucide_icon()).size(LUCIDE_ICON_SIZE).flex_none().text_color(t.fg).group_hover(caption.id(), move |style| style.text_color(hover_fg))),
         };
         cell.test_support()

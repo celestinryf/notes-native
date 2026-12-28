@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::thread;
 use std::time::Duration;
 
 use gpui_kit::base::{Dialog, DialogPopup};
@@ -17,7 +19,7 @@ use notes_core::github::{
     system_token_store,
 };
 use notes_core::history::views::{LibraryVersion, VersionChange, bring_back, library_versions};
-use notes_core::history::{CommitResult, History, HistoryOptions, HistoryState, Hooks, KeptOut, LinkedFile, Pulled, SyncResult};
+use notes_core::history::{Changes, CommitResult, History, HistoryOptions, HistoryState, Hooks, KeptOut, LinkedFile, Pulled, SyncResult};
 use notes_core::store::{OutsideEdit, ScanOpts, Store, StoreResult};
 use serde_json::json;
 
@@ -54,6 +56,8 @@ pub const BRING_BACK: &str = "Bring back";
 pub const EMPTY: &str = "No versions yet. Save a version now to keep your notes as they are.";
 pub const STATUS_MAX_W: Pixels = DIALOG_TEXT_MAX_W;
 pub const REFRESH_EVERY: Duration = Duration::from_secs(60);
+pub const QUIT_WAIT: Duration = Duration::from_secs(8);
+pub const QUIT_POLL: Duration = Duration::from_millis(50);
 pub const READ_ONLY_NOTE: &str = "This library is open read-only, so history cannot be turned on, saved or brought back here.";
 pub const HISTORY_IS_OFF: &str = "History is off.";
 pub const SAVED: &str = "Saved a version";
@@ -75,6 +79,21 @@ pub const SYNC_ON_SHOW_MS: i64 = 60 * 1000;
 pub const DETAILS_ROW_H: Pixels = CONTROL_SM_H;
 pub const DETAILS_ICON: Pixels = ICON;
 pub const DETAILS_MAX_H: Pixels = theme::DETAILS_MAX_H;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VersionWake {
+    Idle,
+    Sleep { until: i64, wait: Duration },
+    Save,
+}
+
+pub fn version_wake(due: Option<i64>, now: i64) -> VersionWake {
+    match due {
+        None => VersionWake::Idle,
+        Some(until) if until > now => VersionWake::Sleep { until, wait: Duration::from_millis(u64::try_from(until - now).unwrap_or(0)) },
+        Some(_) => VersionWake::Save,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryLook {
@@ -254,6 +273,7 @@ impl HistoryInputs {
 #[derive(Clone)]
 pub struct SharedHistory {
     history: Arc<Mutex<History>>,
+    changes: Changes,
     inputs: Arc<Mutex<HistoryInputs>>,
     pulled: Arc<Mutex<Vec<Pulled>>>,
     github: Arc<GitHubSession>,
@@ -283,7 +303,12 @@ impl SharedHistory {
             ..Hooks::default()
         };
         let history = History::new(store.dir.clone(), HistoryOptions { git: git.clone(), hooks, ..HistoryOptions::default() });
-        Self { history: Arc::new(Mutex::new(history)), inputs, pulled, github, git }
+        let changes = history.changes();
+        Self { history: Arc::new(Mutex::new(history)), changes, inputs, pulled, github, git }
+    }
+
+    pub fn changes(&self) -> &Changes {
+        &self.changes
     }
 
     pub fn github(&self) -> &Arc<GitHubSession> {
@@ -379,13 +404,30 @@ pub struct LibraryDialog {
     more: bool,
     saving: bool,
     syncing: bool,
+    versioning: bool,
+    held: Vec<i64>,
     details_open: bool,
     account_status: Option<GithubStatus>,
     hint: String,
+    armed_for: Option<i64>,
+    changed: async_channel::Receiver<i64>,
+    _content: Task<()>,
 }
 
 impl LibraryDialog {
     pub fn new(library: SharedLibrary, history: SharedHistory, theme: &'static Theme, cx: &mut Context<Self>) -> Self {
+        let (send, changed) = async_channel::unbounded::<i64>();
+        library.borrow_mut().store.on_content_changed(Arc::new(move |now| {
+            let _ = send.try_send(now);
+        }));
+        let listened = changed.clone();
+        let content = cx.spawn(async move |this, cx| {
+            while let Ok(now) = listened.recv().await {
+                if this.update(cx, |this, cx| this.content_changed(now, cx)).is_err() {
+                    break;
+                }
+            }
+        });
         Self {
             theme,
             library,
@@ -400,9 +442,14 @@ impl LibraryDialog {
             more: false,
             saving: false,
             syncing: false,
+            versioning: false,
+            held: Vec::new(),
             details_open: false,
             account_status: None,
             hint: String::new(),
+            armed_for: None,
+            changed,
+            _content: content,
         }
     }
 
@@ -791,6 +838,7 @@ impl LibraryDialog {
                 if settled.pulled {
                     cx.emit(LibraryEvent::Pulled);
                 }
+                this.settled(cx);
             });
         })
         .detach();
@@ -885,13 +933,162 @@ impl LibraryDialog {
             return;
         }
         self.history.feed(&self.library.borrow().store);
+        let now = self.now();
+        self.content_changed(now, cx);
+    }
+
+    fn content_changed(&mut self, now: i64, cx: &mut Context<Self>) {
+        if !self.writable() {
+            return;
+        }
+        if self.busy() {
+            self.held.push(now);
+            return;
+        }
+        if self.history.changes().note_changed(now).is_some() {
+            self.arm(cx);
+            self.refresh_status(cx);
+        }
+    }
+
+    fn busy(&self) -> bool {
+        self.saving || self.syncing || self.versioning
+    }
+
+    fn note_held(&mut self) -> bool {
+        let mut noted = false;
+        for now in std::mem::take(&mut self.held) {
+            noted |= self.history.changes().note_changed(now).is_some();
+        }
+        noted
+    }
+
+    fn settled(&mut self, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        if self.note_held() {
+            self.refresh_status(cx);
+        }
+        self.arm(cx);
+    }
+
+    pub fn armed_for(&self) -> Option<i64> {
+        self.armed_for
+    }
+
+    fn arm(&mut self, cx: &mut Context<Self>) {
+        if self.busy() || !self.writable() {
+            return;
+        }
+        match version_wake(self.history.changes().due(), self.now()) {
+            VersionWake::Idle => {}
+            VersionWake::Save => self.save_version(cx),
+            VersionWake::Sleep { until, wait } => {
+                if self.armed_for.is_some_and(|at| at <= until) {
+                    return;
+                }
+                self.armed_for = Some(until);
+                let timer = cx.background_executor().timer(wait);
+                cx.spawn(async move |this, cx| {
+                    timer.await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.armed_for == Some(until) {
+                            this.armed_for = None;
+                        }
+                        this.arm(cx);
+                    });
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn flush_for_version(&mut self, cx: &mut Context<Self>) -> bool {
+        let flushed = {
+            let mut library = self.library.borrow_mut();
+            let flushed = flush_store(&mut library.store, cx);
+            self.history.feed(&library.store);
+            flushed
+        };
+        let Err(err) = flushed else { return true };
+        if let Some(mut history) = self.history.try_lock() {
+            history.state.last_error = Some(format!("snapshot failed: {}", err.message));
+        }
+        self.refresh_status(cx);
+        false
+    }
+
+    fn save_version(&mut self, cx: &mut Context<Self>) {
+        if !self.flush_for_version(cx) {
+            return;
+        }
+        self.versioning = true;
+        self.refresh_status(cx);
         let history = self.history.clone();
         let now = self.now();
-        cx.background_executor()
-            .spawn(async move {
-                history.lock().note_changed(now);
+        let rejected_before = self.rejected_now();
+        let task = cx.background_executor().spawn(async move {
+            let result = history.lock().tick(now);
+            (result, history.github().status())
+        });
+        cx.spawn(async move |this, cx| {
+            let (_, account) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.versioning = false;
+                let settled = this.settle(account, rejected_before, cx);
+                if let Some((text, then)) = settled.notice {
+                    this.say(text, then, cx);
+                }
+                if settled.pulled {
+                    cx.emit(LibraryEvent::Pulled);
+                }
+                this.settled(cx);
+            });
+        })
+        .detach();
+    }
+
+    pub fn version_on_quit(&mut self, cx: &mut Context<Self>) -> Option<Task<()>> {
+        if !self.writable() {
+            return None;
+        }
+        while let Ok(now) = self.changed.try_recv() {
+            self.held.push(now);
+        }
+        self.note_held();
+        if !self.history.changes().waiting() && !self.busy() {
+            return None;
+        }
+        let version = self.flush_for_version(cx);
+        if !version && !self.busy() {
+            return None;
+        }
+        self.saving = true;
+        self.refresh_status(cx);
+        let history = self.history.clone();
+        let now = self.now();
+        let (done, finished) = mpsc::channel();
+        thread::Builder::new()
+            .name("notes-quit-version".to_owned())
+            .spawn(move || {
+                let mut history = history.lock();
+                if version {
+                    history.flush(now);
+                }
+                drop(history);
+                let _ = done.send(());
             })
-            .detach();
+            .ok()?;
+        let executor = cx.background_executor().clone();
+        Some(cx.spawn(async move |_, _| {
+            for _ in 0..QUIT_WAIT.as_millis().div_ceil(QUIT_POLL.as_millis()) {
+                if !matches!(finished.try_recv(), Err(TryRecvError::Empty)) {
+                    return;
+                }
+                executor.timer(QUIT_POLL).await;
+            }
+        }))
     }
 
     pub fn save_now(&mut self, cx: &mut Context<Self>) {
@@ -926,6 +1123,7 @@ impl LibraryDialog {
                 if settled.pulled {
                     cx.emit(LibraryEvent::Pulled);
                 }
+                this.settled(cx);
             });
         })
         .detach();
@@ -954,6 +1152,7 @@ impl LibraryDialog {
             let _ = this.update(cx, |this, cx| {
                 this.saving = false;
                 this.refresh_status(cx);
+                this.settled(cx);
             });
             result.ok()
         }))
@@ -989,7 +1188,7 @@ impl LibraryDialog {
     }
 
     pub fn bring_back(&mut self, version: usize, change: usize, cx: &mut Context<Self>) {
-        if !self.writable() || self.saving || self.syncing {
+        if !self.writable() || self.busy() {
             return;
         }
         let (Some(v), Some(c)) = (self.versions.get(version).cloned(), self.change(version, change)) else { return };
