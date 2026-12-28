@@ -124,8 +124,8 @@ fn the_band_button_opens_and_closes_the_panel_and_shows_pressed(cx: &mut TestApp
     let button = cx.debug_bounds("bot-button").expect("the bot button is drawn");
     let band = cx.debug_bounds("band").expect("the band");
     assert_eq!((button.top(), button.size.width, button.size.height), (band.top() + px(6.0), px(32.0), px(27.0)));
-    let source = cx.debug_bounds("source-button").expect("the source button is drawn");
-    assert_eq!(button.left() - source.right(), px(4.0), "the bot button sits 4 after Source");
+    let star = cx.debug_bounds("pin-button").expect("the pin button is drawn");
+    assert_eq!(button.left() - star.right(), px(4.0), "the bot button sits 4 after the star");
     assert!(cx.debug_bounds("bot-panel").is_none());
     click(cx, "bot-button");
     assert!(is_open(cx, &window));

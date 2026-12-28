@@ -18,6 +18,13 @@ pub enum Act {
     SaveVersion,
     NoteHistory,
     KeepOut,
+    Pin,
+    Duplicate,
+    CopyName,
+    CopyPath,
+    Reveal,
+    OpenFile,
+    Trash,
     Settings,
     Github,
     GithubSignOut,
@@ -68,6 +75,11 @@ pub struct Facts {
     pub keep_out: Option<bool>,
     pub github_signed_in: bool,
     pub writable: bool,
+    pub pinned: Option<bool>,
+    pub note_changes: bool,
+    pub note_file: bool,
+    pub trash_label: String,
+    pub file_manager: &'static str,
 }
 
 pub struct Spec {
@@ -95,7 +107,7 @@ fn menu_label(id: &str) -> String {
     menu_command(id).map(|c| c.label.to_owned()).unwrap_or_default()
 }
 
-pub const REGISTRY: [Entry; 22] = [
+pub const REGISTRY: [Entry; 29] = [
     Entry::One(Spec {
         id: "filter-list",
         group: "Go to",
@@ -195,6 +207,76 @@ pub const REGISTRY: [Entry; 22] = [
         title: |f| if f.keep_out == Some(true) { "Record in history again" } else { "Keep out of history" }.to_owned(),
         ok: |f| f.keep_out.is_some(),
         act: || Act::KeepOut,
+    }),
+    Entry::One(Spec {
+        id: "pinBtn",
+        group: "This note",
+        icon: "icons/star.svg",
+        keys: "Ctrl+D",
+        keywords: "",
+        title: |f| crate::note_menu::pin_title(f.pinned == Some(true)).to_owned(),
+        ok: |f| f.pinned.is_some(),
+        act: || Act::Pin,
+    }),
+    Entry::One(Spec {
+        id: "duplicateBtn",
+        group: "This note",
+        icon: "icons/copy.svg",
+        keys: "",
+        keywords: "",
+        title: |_| "Duplicate".to_owned(),
+        ok: |f| f.note_changes,
+        act: || Act::Duplicate,
+    }),
+    Entry::One(Spec {
+        id: "copyNameBtn",
+        group: "This note",
+        icon: "icons/file-text.svg",
+        keys: "",
+        keywords: "",
+        title: |_| "Copy file name".to_owned(),
+        ok: |f| f.note_file,
+        act: || Act::CopyName,
+    }),
+    Entry::One(Spec {
+        id: "copyPathBtn",
+        group: "This note",
+        icon: "icons/folder.svg",
+        keys: "",
+        keywords: "",
+        title: |_| "Copy path".to_owned(),
+        ok: |f| f.note_file,
+        act: || Act::CopyPath,
+    }),
+    Entry::One(Spec {
+        id: "fileRevealBtn",
+        group: "This note",
+        icon: "icons/folder-open.svg",
+        keys: "",
+        keywords: "",
+        title: |f| format!("Show in {}", f.file_manager),
+        ok: |f| f.note_file,
+        act: || Act::Reveal,
+    }),
+    Entry::One(Spec {
+        id: "fileOpenBtn",
+        group: "This note",
+        icon: "icons/external-link.svg",
+        keys: "",
+        keywords: "",
+        title: |_| "Open in default app".to_owned(),
+        ok: |f| f.note_file,
+        act: || Act::OpenFile,
+    }),
+    Entry::One(Spec {
+        id: "deleteBtn",
+        group: "This note",
+        icon: "icons/trash-2.svg",
+        keys: "Ctrl+Shift+Del",
+        keywords: "",
+        title: |f| f.trash_label.clone(),
+        ok: |f| f.note_changes,
+        act: || Act::Trash,
     }),
     Entry::One(Spec {
         id: "sidebar",
@@ -339,7 +421,11 @@ pub struct Chord {
 fn key_of(keys: &str) -> Option<(Chord, String)> {
     let (mods, key) = keys.rsplit_once('+')?;
     let has = |name: &str| mods.split('+').any(|m| m == name);
-    Some((Chord { secondary: has("Ctrl"), shift: has("Shift"), alt: has("Alt") }, key.to_lowercase()))
+    let key = match key.to_lowercase().as_str() {
+        "del" => "delete".to_owned(),
+        other => other.to_owned(),
+    };
+    Some((Chord { secondary: has("Ctrl"), shift: has("Shift"), alt: has("Alt") }, key))
 }
 
 pub fn keyed(key: &str, chord: Chord) -> Option<&'static str> {

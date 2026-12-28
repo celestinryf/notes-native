@@ -59,6 +59,22 @@ impl Tabs {
         }
     }
 
+    pub fn blank_current(&mut self) {
+        if let Some(tab) = self.ids.get_mut(self.at) {
+            *tab = None;
+        }
+    }
+
+    pub fn forget(&mut self, id: &str) {
+        while let Some(i) = self.position(id) {
+            if i == self.at {
+                self.ids[i] = None;
+            } else {
+                self.remove_at(i);
+            }
+        }
+    }
+
     pub fn place(&mut self, id: &str, new_tab: bool) {
         if let Some(i) = self.position(id) {
             self.at = i;

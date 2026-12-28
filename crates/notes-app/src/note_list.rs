@@ -8,8 +8,8 @@ use gpui_kit::base::input::{Input, InputEditorStyle, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, Bounds, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, HighlightStyle, KeyDownEvent, ListAlignment, ListState, MouseButton,
-    MouseDownEvent, Pixels, Render, Role, ScrollStrategy, SharedString, StyledText, Subscription, Task, TestSupportExt as _, UniformListScrollHandle, Window, anchored, canvas,
-    deferred, div, list, px, relative, svg, uniform_list,
+    MouseDownEvent, Pixels, Point, Render, Role, ScrollStrategy, SharedString, StyledText, Subscription, Task, TestSupportExt as _, UniformListScrollHandle, Window, anchored,
+    canvas, deferred, div, list, px, relative, svg, uniform_list,
 };
 use notes_core::dates::Dates;
 use notes_core::files::{FileKind, FileRef, ext_of, is_plain_text_file, is_table_file, is_web_link_file};
@@ -235,6 +235,7 @@ pub struct NoteList {
     open: HashSet<String>,
     show_all: HashSet<String>,
     selected: Option<String>,
+    menu_for: Option<String>,
     active_key: Option<String>,
     tab_key: Option<String>,
     rows: Vec<TreeRow>,
@@ -255,7 +256,14 @@ pub struct NoteList {
     _filter: Subscription,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoteMenu {
+    pub id: String,
+    pub at: Point<Pixels>,
+}
+
 impl EventEmitter<OpenNote> for NoteList {}
+impl EventEmitter<NoteMenu> for NoteList {}
 impl EventEmitter<ScopeToNote> for NoteList {}
 
 impl NoteList {
@@ -283,6 +291,7 @@ impl NoteList {
             open,
             show_all: HashSet::new(),
             selected: None,
+            menu_for: None,
             active_key: None,
             tab_key: None,
             rows: Vec::new(),
@@ -423,8 +432,12 @@ impl NoteList {
         cx.stop_propagation();
     }
 
-    fn first_id(&self) -> Option<String> {
-        if self.tree_mode() { self.library.borrow().store.page(&self.opts(), None, &[], 0).ids.into_iter().next() } else { self.card_ids.first().cloned() }
+    pub fn first_id(&self) -> Option<String> {
+        let library = self.library.borrow();
+        if self.tree_mode() {
+            return library.store.page(&self.opts(), None, &[], 0).ids.into_iter().next();
+        }
+        self.card_ids.iter().find(|id| library.store.get(id).is_some_and(|note| !note.is_trashed())).cloned()
     }
 
     pub fn filter_field(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -604,6 +617,17 @@ impl NoteList {
 
     pub fn select(&mut self, id: &str, cx: &mut Context<Self>) {
         self.set_selected(Some(id), cx);
+    }
+
+    pub fn set_menu_for(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+        if self.menu_for.as_deref() != id {
+            self.menu_for = id.map(str::to_owned);
+            cx.notify();
+        }
+    }
+
+    pub fn menu_for(&self) -> Option<&str> {
+        self.menu_for.as_deref()
     }
 
     pub fn set_selected(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
@@ -959,13 +983,27 @@ impl NoteList {
                 .child(spacer())
                 .children(self.title_line(note, away.as_ref(), false, true, active))
                 .when(active, |row| row.bg(t.selected).text_color(t.selected_fg).font_weight(FontWeight::SEMIBOLD))
-                .when(!active, |row| row.hover(move |style| style.bg(t.hover).text_color(t.fg))),
+                .when(!active, |row| row.hover(move |style| style.bg(t.hover).text_color(t.fg)))
+                .when(!active && self.menu_for.as_deref() == Some(note.id.as_str()), |row| row.bg(t.hover).text_color(t.fg)),
         };
         let row_el = row_el.when(ring == Some(row.key.as_str()), |row_el| {
             let selector = format!("list-focus-ring-{}", row.key);
             row_el.child(div().debug_selector(move || selector.clone()).absolute().inset_0().rounded(R_SM).border(FOCUS_RING).border_color(t.focus))
         });
+        let menu_for = match &row.kind {
+            RowKind::Note { note, .. } => Some(note.id.clone()),
+            RowKind::Folder { .. } | RowKind::More { .. } => None,
+        };
         row_el
+            .when_some(menu_for, |row_el, id| {
+                row_el.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(NoteMenu { id: id.clone(), at: event.position });
+                    }),
+                )
+            })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.focus.focus(window, cx);
                 this.activate(at, event.modifiers().secondary(cx), cx);
@@ -1019,6 +1057,7 @@ impl NoteList {
             .text_color(t.fg_2)
             .when(active, |card| card.bg(t.selected).text_color(t.selected_fg).font_weight(FontWeight::SEMIBOLD))
             .when(!active, |card| card.hover(move |style| style.bg(t.hover).text_color(t.fg)))
+            .when(!active && self.menu_for.as_deref() == Some(id.as_str()), |card| card.bg(t.hover).text_color(t.fg))
             .when(line_shown, |card| card.child(div().debug_selector(move || line_selector.clone()).absolute().top(-CARD_LINE).left(S3).right(S3).h(CARD_LINE).bg(t.line)))
             .child(
                 div()
@@ -1066,6 +1105,16 @@ impl NoteList {
                     cx.notify();
                 }
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener({
+                    let id = id.clone();
+                    move |_, event: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(NoteMenu { id: id.clone(), at: event.position });
+                    }
+                }),
+            )
             .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| cx.emit(OpenNote { id: id.clone(), new_tab: event.modifiers().secondary(cx), focus: false })))
             .test_support()
             .into_any_element()
