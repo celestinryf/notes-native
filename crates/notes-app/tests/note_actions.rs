@@ -705,6 +705,20 @@ impl Disk for NoMoves {
 }
 
 #[gpui_kit::test]
+fn a_note_gone_for_good_from_a_tab_that_is_not_shown_closes_that_tab(cx: &mut TestAppContext) {
+    let f = Fixture::new(Kind::Home);
+    let id = f.note("Plan", "Four beds.");
+    let other = f.note("Groceries", "Milk.");
+    let (cx, window, _) = window_on(cx, f.open_with(Arc::new(GoneBin)), Os::Windows);
+    open_note(cx, &window, &id, false);
+    open_note(cx, &window, &other, true);
+    window.update_in(cx, |w, window, cx| w.note_action("deleteBtn", &id, window, cx));
+    cx.run_until_parked();
+    assert!(note(cx, &window, &id).is_none());
+    assert_eq!(tabs(cx, &window), (vec![Some(other)], 0), "the tab of a note that no longer exists closes, and the shown note stays");
+}
+
+#[gpui_kit::test]
 fn when_the_file_step_fails_the_note_stays_and_the_reason_shows(cx: &mut TestAppContext) {
     let f = Fixture::new(Kind::Home);
     let id = f.note("Plan", "Four beds.");

@@ -212,7 +212,7 @@ impl NotesWindow {
             self.tabs.forget(id);
         }
         self.notes_changed(cx);
-        if current && let Some(first) = self.note_list.read(cx).first_id().filter(|first| first != id) {
+        if current && let Some(first) = self.note_list.read(cx).first_id() {
             self.tabs.place(&first, false);
         }
         self.tabs_changed(window, cx);
