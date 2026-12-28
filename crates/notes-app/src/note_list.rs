@@ -235,6 +235,7 @@ pub struct NoteList {
     open: HashSet<String>,
     show_all: HashSet<String>,
     selected: Option<String>,
+    menu_for: Option<String>,
     active_key: Option<String>,
     tab_key: Option<String>,
     rows: Vec<TreeRow>,
@@ -290,6 +291,7 @@ impl NoteList {
             open,
             show_all: HashSet::new(),
             selected: None,
+            menu_for: None,
             active_key: None,
             tab_key: None,
             rows: Vec::new(),
@@ -615,6 +617,17 @@ impl NoteList {
 
     pub fn select(&mut self, id: &str, cx: &mut Context<Self>) {
         self.set_selected(Some(id), cx);
+    }
+
+    pub fn set_menu_for(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+        if self.menu_for.as_deref() != id {
+            self.menu_for = id.map(str::to_owned);
+            cx.notify();
+        }
+    }
+
+    pub fn menu_for(&self) -> Option<&str> {
+        self.menu_for.as_deref()
     }
 
     pub fn set_selected(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
@@ -970,7 +983,8 @@ impl NoteList {
                 .child(spacer())
                 .children(self.title_line(note, away.as_ref(), false, true, active))
                 .when(active, |row| row.bg(t.selected).text_color(t.selected_fg).font_weight(FontWeight::SEMIBOLD))
-                .when(!active, |row| row.hover(move |style| style.bg(t.hover).text_color(t.fg))),
+                .when(!active, |row| row.hover(move |style| style.bg(t.hover).text_color(t.fg)))
+                .when(!active && self.menu_for.as_deref() == Some(note.id.as_str()), |row| row.bg(t.hover).text_color(t.fg)),
         };
         let row_el = row_el.when(ring == Some(row.key.as_str()), |row_el| {
             let selector = format!("list-focus-ring-{}", row.key);
@@ -1043,6 +1057,7 @@ impl NoteList {
             .text_color(t.fg_2)
             .when(active, |card| card.bg(t.selected).text_color(t.selected_fg).font_weight(FontWeight::SEMIBOLD))
             .when(!active, |card| card.hover(move |style| style.bg(t.hover).text_color(t.fg)))
+            .when(!active && self.menu_for.as_deref() == Some(id.as_str()), |card| card.bg(t.hover).text_color(t.fg))
             .when(line_shown, |card| card.child(div().debug_selector(move || line_selector.clone()).absolute().top(-CARD_LINE).left(S3).right(S3).h(CARD_LINE).bg(t.line)))
             .child(
                 div()

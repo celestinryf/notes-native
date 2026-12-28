@@ -69,16 +69,20 @@ impl NotesWindow {
     pub fn open_note_menu(&mut self, id: &str, place: Place, window: &mut Window, cx: &mut Context<Self>) {
         let Some(note) = self.library.borrow().store.get(id).cloned() else { return };
         let groups = menu_groups(&self.menu_facts(&note, matches!(place, Place::Below(_))), self.os);
+        let from_list = matches!(place, Place::At(_));
         self.menu_note = Some(note.id.clone());
         self.menu.update(cx, |menu, cx| menu.open(MENU_LABEL, groups, place, window, cx));
         if !self.menu.read(cx).is_open() {
             self.menu_note = None;
         }
+        let marked = self.menu_note.clone().filter(|_| from_list);
+        self.note_list.update(cx, |list, cx| list.set_menu_for(marked.as_deref(), cx));
         cx.notify();
     }
 
     pub(super) fn menu_event(&mut self, event: &MenuEvent, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.menu_note.take();
+        self.note_list.update(cx, |list, cx| list.set_menu_for(None, cx));
         if let (MenuEvent::Chose(action), Some(id)) = (event, id) {
             self.note_action(action, &id, window, cx);
         }

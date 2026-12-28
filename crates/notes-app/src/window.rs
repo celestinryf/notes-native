@@ -1711,8 +1711,8 @@ impl NotesWindow {
         let pinned = self.pinned_now()?;
         let t = self.theme;
         let (icon, fg, label, title) =
-            if pinned { ("icons/star-filled.svg", t.accent, PIN_ON_LABEL, PIN_ON_TITLE) } else { ("icons/star.svg", t.fg_2, PIN_OFF_LABEL, PIN_OFF_TITLE) };
-        let hover_fg = if pinned { t.accent } else { t.fg };
+            if pinned { ("icons/star-filled.svg", t.accent_text, PIN_ON_LABEL, PIN_ON_TITLE) } else { ("icons/star.svg", t.fg_2, PIN_OFF_LABEL, PIN_OFF_TITLE) };
+        let hover_fg = if pinned { t.accent_text } else { t.fg };
         Some(
             band_slot(
                 div()
@@ -1817,7 +1817,10 @@ impl NotesWindow {
         }
         let Some(id) = self.tabs.current().map(str::to_owned).filter(|_| self.more_shown()) else { return };
         match self.more_bounds {
-            Some(bounds) => self.open_note_menu(&id, Place::Below(bounds), window, cx),
+            Some(bounds) => {
+                let below_band = Bounds { origin: bounds.origin, size: size(bounds.size.width, (BAND_H - bounds.origin.y).max(bounds.size.height)) };
+                self.open_note_menu(&id, Place::Below(below_band), window, cx)
+            }
             None => {
                 self.more_wanted = true;
                 cx.notify();

@@ -232,7 +232,7 @@ impl Menu {
 
     fn line(&self, at: usize) -> impl IntoElement + use<> {
         let selector = format!("menu-line-{at}");
-        div().debug_selector(move || selector.clone()).flex_none().my(S1).mx(S2).h(HAIRLINE).bg(self.theme.line)
+        div().debug_selector(move || selector.clone()).flex_none().my(S1).h(HAIRLINE).bg(self.theme.line_2)
     }
 }
 

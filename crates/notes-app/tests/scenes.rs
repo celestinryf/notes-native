@@ -381,7 +381,7 @@ mod scenes {
     }
 
     fn band_pinned(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
-        open_q4_planning(view, window, cx);
+        view.open_note("n-reading", false, window, cx);
         view.run_command("pinBtn", window, cx);
     }
 

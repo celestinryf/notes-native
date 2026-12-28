@@ -386,6 +386,11 @@ fn the_star_in_the_band_pins_the_open_note_and_fills_in(cx: &mut TestAppContext)
     let id = f.note("Plan", "Four beds.");
     let (cx, window, _) = window_on(cx, f.writable(), Os::Windows);
     open_note(cx, &window, &id, false);
+    let star = cx.debug_bounds("pin-button").expect("the star");
+    let bot = cx.debug_bounds("bot-button").expect("the bot button");
+    let more = cx.debug_bounds("more-button").expect("the more button");
+    assert_eq!((star.size.width, star.size.height), (px(32.0), px(27.0)));
+    assert_eq!((bot.left() - star.right(), more.left() - bot.right()), (px(4.0), px(4.0)), "band buttons sit 4 apart");
     click(cx, "pin-button");
     assert!(note(cx, &window, &id).is_some_and(|n| n.pinned));
     assert_eq!(toast(cx, &window), Some((PINNED.to_owned(), None)));
@@ -404,6 +409,8 @@ fn the_more_button_opens_the_menu_below_it_and_runs_a_row(cx: &mut TestAppContex
     assert!(menu_open(cx, &window));
     let button = cx.debug_bounds("more-button").expect("the button");
     let menu = cx.debug_bounds("menu").expect("the menu");
+    let band = cx.debug_bounds("band").expect("the band");
+    assert_eq!(menu.top(), band.bottom() + px(4.0), "the menu opens 4 below the band, clear of its hairline");
     assert!(menu.top() >= button.bottom(), "the menu opens below the button");
     assert!((menu.right() - button.right()).abs() < px(1.0), "the menu lines up with the button's right edge");
     assert_eq!(menu_ids(cx, &window), ["historyBtn", "historyKeepBtn", "duplicateBtn", "deleteBtn"]);
@@ -440,7 +447,9 @@ fn a_right_click_on_a_note_that_is_not_open_acts_on_that_note_and_does_not_open_
     assert!(menu_open(cx, &window));
     assert_eq!(window.read_with(cx, |w, _| w.menu_note().map(str::to_owned)), Some(other.clone()));
     assert_eq!(tabs(cx, &window).0, vec![Some(open_id.clone())], "the right-click does not open the note");
+    assert_eq!(window.read_with(cx, |w, cx| w.note_list().read(cx).menu_for().map(str::to_owned)), Some(other.clone()), "the row the menu is for is marked");
     choose(cx, "pinBtn");
+    assert_eq!(window.read_with(cx, |w, cx| w.note_list().read(cx).menu_for().map(str::to_owned)), None, "the mark goes when the menu closes");
     assert!(note(cx, &window, &other).is_some_and(|n| n.pinned));
     assert!(note(cx, &window, &open_id).is_some_and(|n| !n.pinned));
     assert_eq!(tabs(cx, &window).0, vec![Some(open_id)]);
