@@ -197,6 +197,32 @@ fn an_edit_to_a_note_kept_in_the_library_file_is_in_the_automatic_version(cx: &m
 }
 
 #[gpui_kit::test]
+fn an_edit_typed_while_a_version_is_being_saved_gets_the_next_version(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let data = dir.path().join("data");
+    let inside = {
+        let mut store = Store::new(&data).load();
+        store.set_settings(&json!({ "gitEnabled": true })).expect("settings");
+        store.create(NoteInput { title: Some("Inside".to_owned()), body: Some("inside".to_owned()), ..NoteInput::default() }).expect("a note").id.clone()
+    };
+    let f = Fixture { _dir: dir, home: data.join("no-home"), data, time: Arc::new(AtomicI64::new(START)) };
+    let (cx, window) = window_on(cx, f.writable());
+    type_into(cx, &window, &inside, " before");
+    let d = window.read_with(cx, |w, _| w.library_dialog().clone());
+    d.update(cx, |d, cx| d.save_now(cx));
+    let live = window.read_with(cx, |w, cx| w.note_view().read(cx).live_note().cloned()).expect("the note is open");
+    live.update(cx, |live, cx| live.type_text(" during", cx));
+    window.update(cx, |w, cx| w.note_view().update(cx, |view, cx| view.flush(cx)));
+    cx.run_until_parked();
+    assert_eq!(f.versions(), 1);
+    assert!(f.saved("notes.json").is_some_and(|text| !text.contains(" during")), "the save took the library as it was when it started");
+    assert!(armed(cx, &window).is_some(), "the edit made during the save waits for its own version");
+    f.pass(cx, DEFAULT_TIMING.quiet_ms);
+    assert_eq!(f.versions(), 2);
+    assert!(f.saved("notes.json").is_some_and(|text| text.contains(" during")), "{:?}", f.saved("notes.json"));
+}
+
+#[gpui_kit::test]
 fn an_edit_every_minute_gets_a_version_at_the_thirty_minute_limit(cx: &mut TestAppContext) {
     let f = Fixture::new(true);
     let (cx, window) = window_on(cx, f.writable());
