@@ -3,8 +3,8 @@ use std::sync::Arc;
 use gpui_kit::base::input::{InputEditorStyle, InputEvent, Textarea, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, Bounds, BoxShadow, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Global, KeyDownEvent, MouseButton, MouseDownEvent, Pixels,
-    Render, Role, Stateful, Subscription, Task, TestSupportExt as _, Window, anchored, deferred, div, point, relative,
+    AnyElement, App, BoxShadow, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Global, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Render, Role,
+    Stateful, Subscription, Task, TestSupportExt as _, Window, div, point, relative,
 };
 use notes_core::math_edit::FormulaKind;
 use notes_core::math_engine::MathEngine;
@@ -60,7 +60,6 @@ pub struct MathPopover {
     checker: Checker,
     open: bool,
     kind: FormulaKind,
-    anchor: Option<Bounds<Pixels>>,
     error: Option<String>,
     last: String,
     checking: Option<Task<()>>,
@@ -89,8 +88,7 @@ impl MathPopover {
                 _ => {}
             }
         });
-        let popover =
-            Self { theme, input, checker: checker_for(cx), open: false, kind: FormulaKind::Inline, anchor: None, error: None, last: String::new(), checking: None, _input: events };
+        let popover = Self { theme, input, checker: checker_for(cx), open: false, kind: FormulaKind::Inline, error: None, last: String::new(), checking: None, _input: events };
         popover.style_input(cx);
         popover
     }
@@ -133,10 +131,6 @@ impl MathPopover {
         self.error.as_deref()
     }
 
-    pub fn anchor(&self) -> Option<Bounds<Pixels>> {
-        self.anchor
-    }
-
     pub fn input(&self) -> &Entity<TextareaState> {
         &self.input
     }
@@ -145,9 +139,8 @@ impl MathPopover {
         self.input.read(cx).value().to_string()
     }
 
-    pub fn open(&mut self, latex: &str, kind: FormulaKind, anchor: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open(&mut self, latex: &str, kind: FormulaKind, window: &mut Window, cx: &mut Context<Self>) {
         self.kind = kind;
-        self.anchor = anchor;
         self.error = None;
         self.open = true;
         self.last = latex.to_owned();
@@ -171,13 +164,6 @@ impl MathPopover {
             self.last = latex.to_owned();
             self.check(cx);
             cx.emit(MathPopoverEvent::Preview(latex.to_owned()));
-        }
-    }
-
-    pub fn set_anchor(&mut self, anchor: Bounds<Pixels>, cx: &mut Context<Self>) {
-        if self.anchor != Some(anchor) {
-            self.anchor = Some(anchor);
-            cx.notify();
         }
     }
 
@@ -332,40 +318,31 @@ impl Focusable for MathPopover {
 
 impl Render for MathPopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = div();
-        let (true, Some(anchor)) = (self.open, self.anchor) else { return root };
         let t = self.theme;
         let width = WIDTH.min(window.viewport_size().width - GAP * 2.0).max(Pixels::ZERO);
-        root.child(
-            deferred(
-                anchored().anchor(Anchor::TopLeft).attach(anchor, Anchor::BottomLeft).offset(point(Pixels::ZERO, GAP)).child(
-                    div()
-                        .id("math-popover")
-                        .debug_selector(|| "math-popover".into())
-                        .role(Role::Dialog)
-                        .aria_label(TITLE)
-                        .occlude()
-                        .w(width)
-                        .flex()
-                        .flex_col()
-                        .gap(S2)
-                        .p(S2)
-                        .bg(t.raised)
-                        .border(FLOAT_LINE)
-                        .border_color(t.float_line)
-                        .rounded(R_MD)
-                        .shadow(t.float_shadows())
-                        .font_family(FONT_SANS)
-                        .text_size(T_SM)
-                        .text_color(t.fg)
-                        .cursor_default()
-                        .capture_key_down(cx.listener(Self::key))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(self.field(window, cx))
-                        .child(self.foot(cx)),
-                ),
-            )
-            .with_priority(gpui_kit::base::POPUP_PRIORITY),
-        )
+        div()
+            .id("math-popover")
+            .debug_selector(|| "math-popover".into())
+            .role(Role::Dialog)
+            .aria_label(TITLE)
+            .occlude()
+            .w(width)
+            .flex()
+            .flex_col()
+            .gap(S2)
+            .p(S2)
+            .bg(t.raised)
+            .border(FLOAT_LINE)
+            .border_color(t.float_line)
+            .rounded(R_MD)
+            .shadow(t.float_shadows())
+            .font_family(FONT_SANS)
+            .text_size(T_SM)
+            .text_color(t.fg)
+            .cursor_default()
+            .capture_key_down(cx.listener(Self::key))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(self.field(window, cx))
+            .child(self.foot(cx))
     }
 }

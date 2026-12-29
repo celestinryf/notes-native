@@ -503,17 +503,17 @@ fn live_piece(range: &Range<usize>, inlines: &[Inline], look: &Look, live: &Live
     let text = if d.text.is_empty() { " ".to_owned() } else { d.text };
     let styled = StyledText::new(text).with_highlights(d.runs).with_font_family_overrides(mono);
     let layout = styled.layout().clone();
+    let drawn = layout.clone();
     let hits = live.hits.clone();
     let source = range.clone();
     div().relative().child(styled).child(
         canvas(
-            |_, _, _| {},
+            move |_, _, _| hits.borrow_mut().push(Hit { source, map, layout }),
             move |_, _, window, _| {
-                hits.borrow_mut().push(Hit { source: source.clone(), map: map.clone(), layout: layout.clone() });
                 if let Some(at) = caret
-                    && let Some(p) = layout.position_for_index(at)
+                    && let Some(p) = drawn.position_for_index(at)
                 {
-                    window.paint_quad(fill(gpui_kit::Bounds { origin: point(p.x, p.y), size: size(CARET_W, layout.line_height()) }, caret_color));
+                    window.paint_quad(fill(gpui_kit::Bounds { origin: point(p.x, p.y), size: size(CARET_W, drawn.line_height()) }, caret_color));
                 }
             },
         )
