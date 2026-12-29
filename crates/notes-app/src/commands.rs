@@ -1,3 +1,4 @@
+use notes_core::dashboard::{DashboardSort, DashboardView, Layout};
 use notes_core::menu_commands::{menu_command, menu_command_list};
 use notes_core::palette::PaletteCommand;
 
@@ -30,6 +31,8 @@ pub enum Act {
     GithubSignOut,
     Bot,
     CopyCode,
+    DashboardLayout(Layout),
+    DashboardSort(DashboardSort),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +85,7 @@ pub struct Facts {
     pub note_file: bool,
     pub trash_label: String,
     pub file_manager: &'static str,
+    pub dashboard: Option<DashboardView>,
 }
 
 pub struct Spec {
@@ -109,7 +113,23 @@ fn menu_label(id: &str) -> String {
     menu_command(id).map(|c| c.label.to_owned()).unwrap_or_default()
 }
 
-pub const REGISTRY: [Entry; 30] = [
+const fn dashboard_layout(id: &'static str, icon: &'static str, title: fn(&Facts) -> String, ok: fn(&Facts) -> bool, act: fn() -> Act) -> Entry {
+    Entry::One(Spec { id, group: "View", icon, keys: "", keywords: "dashboard folder page cards layout", title, ok, act })
+}
+
+const fn dashboard_sort(id: &'static str, title: fn(&Facts) -> String, ok: fn(&Facts) -> bool, act: fn() -> Act) -> Entry {
+    Entry::One(Spec { id, group: "View", icon: "icons/layout-grid.svg", keys: "", keywords: "folder page order arrange", title, ok, act })
+}
+
+fn other_layout(facts: &Facts, layout: Layout) -> bool {
+    facts.dashboard.is_some_and(|view| view.layout != layout)
+}
+
+fn other_sort(facts: &Facts, sort: DashboardSort) -> bool {
+    facts.dashboard.is_some_and(|view| view.sort != sort)
+}
+
+pub const REGISTRY: [Entry; 38] = [
     Entry::One(Spec {
         id: "filter-list",
         group: "Go to",
@@ -317,10 +337,38 @@ pub const REGISTRY: [Entry; 30] = [
         icon: "icons/x.svg",
         keys: "Ctrl+W",
         keywords: "",
-        title: |_| menu_label("close-tab"),
-        ok: |f| f.tabs > 0,
+        title: |f| if f.dashboard.is_some() { "Close this page".to_owned() } else { menu_label("close-tab") },
+        ok: |f| f.tabs > 0 || f.dashboard.is_some(),
         act: || Act::CloseTab,
     }),
+    dashboard_layout("dashboard-grid", "icons/layout-grid.svg", |_| "Show as grid".to_owned(), |f| other_layout(f, Layout::Grid), || Act::DashboardLayout(Layout::Grid)),
+    dashboard_layout("dashboard-list", "icons/list.svg", |_| "Show as list".to_owned(), |f| other_layout(f, Layout::List), || Act::DashboardLayout(Layout::List)),
+    dashboard_sort(
+        "dashboard-sort-updated",
+        |_| "Sort dashboard by last edited".to_owned(),
+        |f| other_sort(f, DashboardSort::Updated),
+        || Act::DashboardSort(DashboardSort::Updated),
+    ),
+    dashboard_sort(
+        "dashboard-sort-created",
+        |_| "Sort dashboard by date created".to_owned(),
+        |f| other_sort(f, DashboardSort::Created),
+        || Act::DashboardSort(DashboardSort::Created),
+    ),
+    dashboard_sort("dashboard-sort-opened", |_| "Sort dashboard by last opened".to_owned(), |f| other_sort(f, DashboardSort::Opened), || Act::DashboardSort(DashboardSort::Opened)),
+    dashboard_sort("dashboard-sort-title", |_| "Sort dashboard by A to Z".to_owned(), |f| other_sort(f, DashboardSort::Title), || Act::DashboardSort(DashboardSort::Title)),
+    dashboard_sort(
+        "dashboard-sort-title-desc",
+        |_| "Sort dashboard by Z to A".to_owned(),
+        |f| other_sort(f, DashboardSort::TitleDesc),
+        || Act::DashboardSort(DashboardSort::TitleDesc),
+    ),
+    dashboard_sort(
+        "dashboard-sort-manual",
+        |_| "Sort dashboard by manual order".to_owned(),
+        |f| other_sort(f, DashboardSort::Manual),
+        || Act::DashboardSort(DashboardSort::Manual),
+    ),
     Entry::One(Spec {
         id: "go-all",
         group: "Go to",

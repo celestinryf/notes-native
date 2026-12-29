@@ -295,8 +295,11 @@ impl Store {
     }
 
     pub fn dashboard(&self, folder_id: &str) -> Option<Dashboard> {
+        self.dashboard_in(folder_id, self.view_of(folder_id))
+    }
+
+    pub fn dashboard_in(&self, folder_id: &str, view: DashboardView) -> Option<Dashboard> {
         let node = find_node(self.folder_tree(), folder_id)?;
-        let view = self.view_of(folder_id);
         let ranks = self.opened_ranks();
         let mut inside = HashSet::new();
         collect_ids(&node, &mut inside);

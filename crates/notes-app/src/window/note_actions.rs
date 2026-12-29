@@ -99,7 +99,7 @@ impl NotesWindow {
             "fileOpenBtn" => self.open_file(id, cx),
             "deleteBtn" => self.trash_note(id, window, cx),
             "historyBtn" => {
-                if self.tabs.current() != Some(id) {
+                if self.current_id(cx) != Some(id) {
                     self.open_note(id, false, window, cx);
                 }
                 self.open_note_history(window, cx);
@@ -247,11 +247,11 @@ impl NotesWindow {
         note_menu::trash_label(side(note), system_bin(self.os))
     }
 
-    pub(super) fn pinned_now(&self) -> Option<bool> {
-        self.current_note().filter(|note| !note.is_trashed() && self.library.borrow().is_writable()).map(|note| note.pinned)
+    pub(super) fn pinned_now(&self, cx: &App) -> Option<bool> {
+        self.current_note(cx).filter(|note| !note.is_trashed() && self.library.borrow().is_writable()).map(|note| note.pinned)
     }
 
-    pub(super) fn more_shown(&self) -> bool {
-        self.current_note().is_some_and(|note| !menu_groups(&self.menu_facts(&note, true), self.os).is_empty())
+    pub(super) fn more_shown(&self, cx: &App) -> bool {
+        self.current_note(cx).is_some_and(|note| !menu_groups(&self.menu_facts(&note, true), self.os).is_empty())
     }
 }

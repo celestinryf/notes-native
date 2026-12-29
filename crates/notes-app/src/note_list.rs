@@ -216,6 +216,9 @@ pub struct OpenNote {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScopeToNote;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Refreshed;
+
 struct SortMenu {
     open: bool,
     cursor: usize,
@@ -266,6 +269,7 @@ pub struct NoteMenu {
 impl EventEmitter<OpenNote> for NoteList {}
 impl EventEmitter<NoteMenu> for NoteList {}
 impl EventEmitter<ScopeToNote> for NoteList {}
+impl EventEmitter<Refreshed> for NoteList {}
 
 impl NoteList {
     pub fn new(library: SharedLibrary, theme: &'static Theme, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -687,6 +691,7 @@ impl NoteList {
             }
             self.cards.clear();
         }
+        cx.emit(Refreshed);
         cx.notify();
     }
 

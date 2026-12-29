@@ -31,6 +31,7 @@ use crate::band::{
 use crate::bot_panel::{self, BotPanel, BotPanelEvent};
 use crate::commands::{self, Act, Chord, Facts, FolderFact};
 use crate::control_host::{Answer, Backup, HostCall, VERSION};
+use crate::dashboard::{DashboardPage, PageEvent};
 use crate::document_texts::{DocumentEvent, DocumentTexts};
 use crate::editor::{ConflictKept, NoteSaved, NoteView, OPEN_COPY, Reloaded, SHOW_RENDERED, SHOW_SOURCE, bind_source_keys};
 use crate::github_dialog::{APPLICATIONS, GithubDialog, GithubEvent, OPEN, SIGNED_OUT};
@@ -41,7 +42,7 @@ use crate::library_dialog::{
 use crate::live::LiveRequest;
 use crate::menu::{Menu, MenuEvent, Place};
 use crate::note_history::{CANNOT_RESTORE, IN_TRASH, KEPT_OUT_TOAST, NOT_SAVED_YET, NoteHistory, NoteHistoryEvent, RECORDED_TOAST, UNDO};
-use crate::note_list::{NoteList, NoteMenu, OpenNote, ScopeToNote, key_text};
+use crate::note_list::{NoteList, NoteMenu, OpenNote, Refreshed, ScopeToNote, key_text};
 use crate::palette::{NoteItem, Palette, PaletteEvent};
 use crate::panes::{
     BUSY_RETRY, HIDE_LIST_LABEL, HIDE_LIST_TITLE, LEAVE_DELAY, PEEK_DELAY, Panes, Peek, RESIZER_TITLE, Resize, SidebarLayout, TOGGLE_LIST_LABEL, TOGGLE_LIST_TITLE,
@@ -58,8 +59,10 @@ use crate::theme::{
 };
 use crate::toast::{Action, Toast};
 
+mod dashboards;
 mod note_actions;
 
+pub use dashboards::NOT_SAVED;
 pub use note_actions::{FileCall, FileCalls, MENU_LABEL, NOT_COPIED, NOT_MOVED};
 
 pub const TITLE: &str = "Notes";
@@ -192,6 +195,7 @@ pub struct NotesWindow {
     sidebar: Entity<Sidebar>,
     note_list: Entity<NoteList>,
     note_view: Entity<NoteView>,
+    dashboard: Entity<DashboardPage>,
     palette: Entity<Palette>,
     toast: Entity<Toast>,
     library_dialog: Entity<LibraryDialog>,
@@ -242,6 +246,9 @@ pub struct NotesWindow {
     _bot: Subscription,
     _menu: Subscription,
     _note_menu: Subscription,
+    _chosen: Subscription,
+    _refreshed: Subscription,
+    _dashboard: Subscription,
 }
 
 impl NotesWindow {
@@ -349,6 +356,10 @@ impl NotesWindow {
             }
         });
         let scope = cx.subscribe(&note_list, |this: &mut Self, _, _: &ScopeToNote, cx| this.scope_list_to_note(cx));
+        let chosen_view = cx.subscribe_in(&sidebar, window, |this: &mut Self, _, _: &sidebar::Chosen, window, cx| this.view_chosen(window, cx));
+        let refreshed = cx.subscribe_in(&note_list, window, |this: &mut Self, _, _: &Refreshed, window, cx| this.refresh_dashboard(window, cx));
+        let dashboard = cx.new(|cx| DashboardPage::new(library.clone(), theme, cx));
+        let dashboard_events = cx.subscribe_in(&dashboard, window, |this: &mut Self, _, event: &PageEvent, window, cx| this.dashboard_event(event, window, cx));
         let menu = cx.new(|cx| Menu::new(theme, cx));
         let menu_events = cx.subscribe_in(&menu, window, |this: &mut Self, _, event: &MenuEvent, window, cx| this.menu_event(event, window, cx));
         let note_menu = cx.subscribe_in(&note_list, window, |this: &mut Self, _, event: &NoteMenu, window, cx| this.open_note_menu(&event.id, Place::At(event.at), window, cx));
@@ -373,6 +384,7 @@ impl NotesWindow {
             sidebar,
             note_list,
             note_view,
+            dashboard,
             palette,
             toast,
             library_dialog,
@@ -423,6 +435,9 @@ impl NotesWindow {
             _bot: bot_events,
             _menu: menu_events,
             _note_menu: note_menu,
+            _chosen: chosen_view,
+            _refreshed: refreshed,
+            _dashboard: dashboard_events,
         };
         this.tabs_changed(window, cx);
         this.library_dialog.update(cx, |dialog, cx| {
@@ -542,10 +557,8 @@ impl NotesWindow {
                 self.settings_dialog.update(cx, |dialog, cx| dialog.set_covered(false, cx));
                 if self.settings_dialog.read(cx).is_open() {
                     self.settings_dialog.update(cx, |dialog, cx| dialog.focus_dialog(window, cx));
-                } else if self.tabs.current().is_some() {
-                    self.note_view.update(cx, |view, cx| view.focus_body(window, cx));
                 } else {
-                    self.focus.focus(window, cx);
+                    self.focus_main(window, cx);
                 }
             }
         }
@@ -591,8 +604,8 @@ impl NotesWindow {
                 return;
             }
             SettingsEvent::ShowFolder(id) => {
-                self.sidebar.update(cx, |sidebar, cx| sidebar.choose_folder(id, cx));
-                cx.notify();
+                self.open_dashboard(id, window, cx);
+                self.focus_main(window, cx);
                 return;
             }
             SettingsEvent::Preview(settings) => {
@@ -618,11 +631,7 @@ impl NotesWindow {
             }
         }
         if !self.settings_dialog.read(cx).is_open() && !matches!(event, SettingsEvent::Preview(_)) {
-            if self.tabs.current().is_some() {
-                self.note_view.update(cx, |view, cx| view.focus_body(window, cx));
-            } else {
-                self.focus.focus(window, cx);
-            }
+            self.focus_main(window, cx);
         }
         cx.notify();
     }
@@ -639,6 +648,7 @@ impl NotesWindow {
             self.sidebar.update(cx, |sidebar, cx| sidebar.set_theme(theme, cx));
             self.note_list.update(cx, |list, cx| list.set_theme(theme, cx));
             self.note_view.update(cx, |view, cx| view.set_theme(theme, cx));
+            self.dashboard.update(cx, |page, cx| page.set_theme(theme, cx));
             self.palette.update(cx, |palette, cx| palette.set_theme(theme, cx));
             self.toast.update(cx, |toast, cx| toast.set_theme(theme, cx));
             self.library_dialog.update(cx, |dialog, cx| dialog.set_theme(theme, cx));
@@ -684,14 +694,19 @@ impl NotesWindow {
     }
 
     fn tabs_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.tabs.current().map(str::to_owned);
-        self.note_view.update(cx, |view, cx| view.show(current.as_deref(), window, cx));
+        let tab = self.tabs.current().map(str::to_owned);
+        self.note_view.update(cx, |view, cx| view.show(tab.as_deref(), window, cx));
+        let current = self.current_id(cx).map(str::to_owned);
         self.note_list.update(cx, |list, cx| list.set_selected(current.as_deref(), cx));
         if self.bot_panel.read(cx).is_open() {
-            self.bot_panel.update(cx, |panel, cx| panel.set_note(current.as_deref(), cx));
+            self.bot_panel.update(cx, |panel, cx| panel.set_note(tab.as_deref(), cx));
         }
         if !self.tabs.is_empty() {
             self.tab_scroll.scroll_to_item(self.tabs.at());
+        }
+        let page = self.dashboard.read(cx);
+        if !page.is_open() && page.has_focus(window, cx) {
+            self.focus_main(window, cx);
         }
         cx.notify();
     }
@@ -701,17 +716,20 @@ impl NotesWindow {
             return;
         }
         self.tabs.place(id, new_tab);
+        self.hide_dashboard(cx);
         self.tabs_changed(window, cx);
     }
 
     pub fn show_tab(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs.show(i) != Show::Nothing {
+        let hidden = i < self.tabs.len() && self.hide_dashboard(cx);
+        if self.tabs.show(i) != Show::Nothing || hidden {
             self.tabs_changed(window, cx);
         }
     }
 
     pub fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs.new_empty() {
+        let hidden = self.hide_dashboard(cx);
+        if self.tabs.new_empty() || hidden {
             self.tabs_changed(window, cx);
         }
     }
@@ -725,6 +743,7 @@ impl NotesWindow {
 
     pub fn cycle_tab(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.cycle(step) != Show::Nothing {
+            self.hide_dashboard(cx);
             self.tabs_changed(window, cx);
         }
     }
@@ -774,15 +793,15 @@ impl NotesWindow {
         let sidebar = self.sidebar.read(cx);
         let mut folders = Vec::new();
         flatten(sidebar.tree().roots(), &mut folders);
-        let note = self.current_note().map(|n| self.menu_facts(&n, false));
+        let note = self.current_note(cx).map(|n| self.menu_facts(&n, false));
         Facts {
             sidebar_docked: self.panes.layout(viewport_width(window)) == SidebarLayout::Docked,
-            list_hidden: self.panes.list_hidden(self.tabs.current().is_some()),
+            list_hidden: self.list_hidden(cx),
             tabs: self.tabs.len(),
             palette_open: self.palette.read(cx).is_open(),
-            switches_view: self.note_view.read(cx).switches_view(),
+            switches_view: !self.dashboard.read(cx).is_open() && self.note_view.read(cx).switches_view(),
             shows_source: self.note_view.read(cx).shows_markdown_source(),
-            code_at_caret: self.note_view.read(cx).has_code_at_caret(cx),
+            code_at_caret: !self.dashboard.read(cx).is_open() && self.note_view.read(cx).has_code_at_caret(cx),
             folders,
             tags: sidebar.tags().iter().map(|tag| tag.tag.clone()).collect(),
             history_on: self.library.borrow().is_writable() && self.library_dialog.read(cx).status().is_some_and(|s| s.enabled && s.available != Some(false)),
@@ -791,11 +810,12 @@ impl NotesWindow {
             syncs: self.library.borrow().is_writable() && self.library_dialog.read(cx).status().is_some_and(|s| s.enabled && s.available != Some(false) && !s.remote.is_empty()),
             github_signed_in: self.github_dialog.read(cx).status().is_some_and(|s| s.signed_in),
             writable: self.library.borrow().is_writable(),
-            pinned: self.pinned_now(),
-            note_changes: self.pinned_now().is_some(),
-            note_file: self.current_note().is_some_and(|n| !n.is_trashed() && n.file_path.as_deref().is_some_and(|p| !p.is_empty())),
-            trash_label: self.current_note().map(|n| self.trash_label_of(&n)).unwrap_or_default(),
+            pinned: self.pinned_now(cx),
+            note_changes: self.pinned_now(cx).is_some(),
+            note_file: self.current_note(cx).is_some_and(|n| !n.is_trashed() && n.file_path.as_deref().is_some_and(|p| !p.is_empty())),
+            trash_label: self.current_note(cx).map(|n| self.trash_label_of(&n)).unwrap_or_default(),
             file_manager: crate::note_menu::file_manager_name(self.os),
+            dashboard: self.dashboard.read(cx).is_open().then(|| self.dashboard.read(cx).view()),
         }
     }
 
@@ -818,8 +838,14 @@ impl NotesWindow {
             Act::Sidebar => self.toggle_sidebar(window, cx),
             Act::List => self.toggle_list(cx),
             Act::NewTab => self.new_tab(window, cx),
-            Act::CloseTab => self.close_tab(self.tabs.at(), window, cx),
-            Act::Go(view) => self.sidebar.update(cx, |sidebar, cx| sidebar.set_view(view, cx)),
+            Act::CloseTab => {
+                if !self.close_dashboard(window, cx) {
+                    self.close_tab(self.tabs.at(), window, cx);
+                }
+            }
+            Act::Go(view) => self.go(view, window, cx),
+            Act::DashboardLayout(layout) => self.dashboard.update(cx, |page, cx| page.set_layout(layout, cx)),
+            Act::DashboardSort(sort) => self.dashboard.update(cx, |page, cx| page.set_sort(sort, cx)),
             Act::Palette => self.open_palette(window, cx),
             Act::SwitchView => self.switch_view(window, cx),
             Act::Library => self.open_library(window, cx),
@@ -831,12 +857,12 @@ impl NotesWindow {
             Act::Bot => self.toggle_bot(window, cx),
             Act::CopyCode => self.note_view.update(cx, |view, cx| view.copy_code_at_caret(cx)),
             Act::KeepOut => {
-                if let Some(note) = self.current_note() {
+                if let Some(note) = self.current_note(cx) {
                     self.set_keep_out(&note.id, !note.keep_out_of_history, true, cx);
                 }
             }
             Act::Pin | Act::Duplicate | Act::CopyName | Act::CopyPath | Act::Reveal | Act::OpenFile | Act::Trash => {
-                let Some(id) = self.tabs.current().map(str::to_owned) else { return };
+                let Some(id) = self.current_id(cx).map(str::to_owned) else { return };
                 let action = match act {
                     Act::Pin => "pinBtn",
                     Act::Duplicate => "duplicateBtn",
@@ -860,9 +886,9 @@ impl NotesWindow {
     }
 
     pub fn toggle_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.tabs.current().map(str::to_owned);
+        let tab = self.tabs.current().map(str::to_owned);
         let open = self.bot_panel.update(cx, |panel, cx| {
-            panel.toggle(None, current.as_deref(), window, cx);
+            panel.toggle(None, tab.as_deref(), window, cx);
             panel.is_open()
         });
         if !open {
@@ -875,8 +901,8 @@ impl NotesWindow {
         match event {
             BotPanelEvent::RunPressed => {
                 self.note_view.update(cx, |view, cx| view.flush(cx));
-                let current = self.tabs.current().map(str::to_owned);
-                self.bot_panel.update(cx, |panel, cx| panel.run(current.as_deref(), cx));
+                let tab = self.tabs.current().map(str::to_owned);
+                self.bot_panel.update(cx, |panel, cx| panel.run(tab.as_deref(), cx));
             }
             BotPanelEvent::Finished { vault_id } => {
                 if vault_id.is_some() {
@@ -894,8 +920,8 @@ impl NotesWindow {
         cx.notify();
     }
 
-    fn current_note(&self) -> Option<Arc<Note>> {
-        let id = self.tabs.current()?;
+    fn current_note(&self, cx: &App) -> Option<Arc<Note>> {
+        let id = self.current_id(cx)?;
         self.library.borrow().store.get(id).cloned()
     }
 
@@ -904,7 +930,7 @@ impl NotesWindow {
     }
 
     pub fn open_note_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(note) = self.current_note() else { return };
+        let Some(note) = self.current_note(cx) else { return };
         if note.is_trashed() {
             self.show_toast(IN_TRASH, None, cx);
             return;
@@ -1036,7 +1062,7 @@ impl NotesWindow {
     }
 
     fn restorable(&self, id: &str) -> Option<Arc<Note>> {
-        self.current_note().filter(|n| n.id == id && !n.is_trashed() && n.lock.is_none())
+        self.tab_note().filter(|n| n.id == id && !n.is_trashed() && n.lock.is_none())
     }
 
     pub fn restore_version(&mut self, id: &str, body: &str, at: i64, window: &mut Window, cx: &mut Context<Self>) {
@@ -1073,7 +1099,7 @@ impl NotesWindow {
             Some(false) => NOT_SAVED_YET.to_owned(),
         };
         self.note_list.update(cx, |list, cx| list.refresh(cx));
-        self.note_view.update(cx, |view, cx| view.focus_body(window, cx));
+        self.focus_main(window, cx);
         self.show_toast(message, None, cx);
     }
 
@@ -1143,6 +1169,9 @@ impl NotesWindow {
     }
 
     pub fn switch_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dashboard.read(cx).is_open() {
+            return;
+        }
         self.note_view.update(cx, |view, cx| view.switch_view(window, cx));
         cx.notify();
     }
@@ -1240,7 +1269,7 @@ impl NotesWindow {
         let library = self.library.borrow();
         let store = &library.store;
         let now = store.now();
-        let current = self.tabs.current();
+        let current = self.current_id(cx);
         store
             .rows(&ListOpts { sort: Some(SortKey::Updated), ..ListOpts::default() }, None)
             .into_iter()
@@ -1275,7 +1304,11 @@ impl NotesWindow {
     fn palette_chose(&mut self, event: &PaletteEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             PaletteEvent::Run(id) => {
+                let on_page = self.dashboard.read(cx).is_open();
                 self.run_command(id, window, cx);
+                if on_page && self.palette.read(cx).has_focus(window, cx) {
+                    self.focus_main(window, cx);
+                }
             }
             PaletteEvent::OpenNote { id, new_tab } => {
                 if !new_tab {
@@ -1311,7 +1344,7 @@ impl NotesWindow {
     }
 
     fn scope_list_to_note(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.tabs.current().map(str::to_owned) {
+        if let Some(id) = self.current_id(cx).map(str::to_owned) {
             self.scope_list_to(&id, cx);
         }
     }
@@ -1554,7 +1587,7 @@ impl NotesWindow {
 
     fn tab(&self, i: usize, clipped: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let active = i == self.tabs.at();
+        let active = i == self.tabs.at() && !self.dashboard.read(cx).is_open();
         let title = self.tab_title(i).unwrap_or_default();
         let group: SharedString = format!("tab-{i}").into();
         let selector = format!("tab-{i}");
@@ -1761,7 +1794,7 @@ impl NotesWindow {
     fn bot_cell(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.theme;
         let pressed = self.bot_panel.read(cx).is_open();
-        if !pressed && self.tabs.current().is_none() {
+        if !pressed && self.current_id(cx).is_none() {
             return None;
         }
         let fg = if pressed { t.fg } else { t.fg_2 };
@@ -1807,7 +1840,7 @@ impl NotesWindow {
     }
 
     fn star_cell(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let pinned = self.pinned_now()?;
+        let pinned = self.pinned_now(cx)?;
         let t = self.theme;
         let (icon, fg, label, title) =
             if pinned { ("icons/star-filled.svg", t.accent_text, PIN_ON_LABEL, PIN_ON_TITLE) } else { ("icons/star.svg", t.fg_2, PIN_OFF_LABEL, PIN_OFF_TITLE) };
@@ -1836,7 +1869,7 @@ impl NotesWindow {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        if let Some(id) = this.tabs.current().map(str::to_owned) {
+                        if let Some(id) = this.current_id(cx).map(str::to_owned) {
                             this.toggle_pin(&id, cx);
                         }
                     }))
@@ -1848,7 +1881,7 @@ impl NotesWindow {
     }
 
     fn more_cell(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.more_shown() {
+        if !self.more_shown(cx) {
             return None;
         }
         let t = self.theme;
@@ -1914,7 +1947,7 @@ impl NotesWindow {
             self.menu.update(cx, |menu, cx| menu.close(window, cx));
             return;
         }
-        let Some(id) = self.tabs.current().map(str::to_owned).filter(|_| self.more_shown()) else { return };
+        let Some(id) = self.current_id(cx).map(str::to_owned).filter(|_| self.more_shown(cx)) else { return };
         match self.more_bounds {
             Some(bounds) => {
                 let below_band = Bounds { origin: bounds.origin, size: size(bounds.size.width, (BAND_H - bounds.origin.y).max(bounds.size.height)) };
@@ -1929,7 +1962,7 @@ impl NotesWindow {
 
     fn source_cell(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let view = self.note_view.read(cx);
-        if !view.switches_view() {
+        if !view.switches_view() || self.dashboard.read(cx).is_open() {
             return None;
         }
         let t = self.theme;
@@ -2228,12 +2261,13 @@ impl Render for NotesWindow {
         let layout = self.panes.layout(width);
         let shown = self.panes.shown(width);
         let sidebar = (layout == SidebarLayout::Docked).then(|| px(shown.sidebar as f32));
-        let list = (!self.panes.list_hidden(self.tabs.current().is_some())).then(|| px(shown.list as f32));
+        let list = (!self.list_hidden(cx)).then(|| px(shown.list as f32));
         let editor = editor_width(viewport.width, sidebar, list);
         self.note_view.update(cx, |view, _| view.set_width(editor));
+        self.dashboard.update(cx, |page, _| page.set_width(editor));
         let floating = self.floating(viewport);
         self.more_bounds = None;
-        if !self.more_shown() {
+        if !self.more_shown(cx) {
             self.more_wanted = false;
         }
         div()
@@ -2305,7 +2339,13 @@ impl Render for NotesWindow {
                             .flex()
                             .flex_col()
                             .bg(t.paper)
-                            .child(div().flex_1().min_h_0().w_full().child(self.note_view.clone()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .map(|main| if self.dashboard.read(cx).is_open() { main.child(self.dashboard.clone()) } else { main.child(self.note_view.clone()) }),
+                            )
                             .child(self.bot_panel.clone()),
                     ),
             )
