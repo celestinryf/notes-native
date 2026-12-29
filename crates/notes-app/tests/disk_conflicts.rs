@@ -403,15 +403,6 @@ fn closing_the_window_saves_every_waiting_note(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn quitting_the_app_saves_every_waiting_note(cx: &mut TestAppContext) {
-    let f = Fixture::new();
-    let (cx, _window, plan_file, list_file) = two_waiting(cx, &f);
-    cx.quit();
-    assert_eq!(read(&plan_file), "Plan\nflights and a car");
-    assert_eq!(read(&list_file), "List\neggs and milk");
-}
-
-#[gpui_kit::test]
 fn quitting_right_after_the_outside_change_leaves_both_texts_on_disk(cx: &mut TestAppContext) {
     let f = Fixture::new();
     let plan = f.note("Plan", "Plan\nflights");

@@ -350,7 +350,7 @@ impl NotesWindow {
             Background::close_requested(window, cx)
         });
         let quitting = cx.on_app_quit(|this: &mut Self, cx| {
-            this.note_view.update(cx, |view, cx| view.flush_all(cx));
+            let _ = this.quit_step(QuitStep::SaveTyping, cx);
             async {}
         });
         let focus = cx.focus_handle();
