@@ -101,7 +101,11 @@ fn a_home_note_gets_its_conflict_copy_in_its_own_folder_with_its_tags_and_histor
     let file = copy.file_path.as_deref().expect("the copy is a file in the notes folder");
     assert!(Path::new(file).starts_with(h.at(&["Trips"])));
     assert_eq!(fs::read_to_string(file).expect("copy text"), typed);
-    assert_eq!(fs::read_to_string(note.file_path.as_deref().expect("file")).expect("theirs"), "---\ntags: [travel]\n---\nhotel booked by phone\n", "the edit made outside stays on disk");
+    assert_eq!(
+        fs::read_to_string(note.file_path.as_deref().expect("file")).expect("theirs"),
+        "---\ntags: [travel]\n---\nhotel booked by phone\n",
+        "the edit made outside stays on disk"
+    );
 }
 
 #[test]

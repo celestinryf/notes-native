@@ -144,7 +144,10 @@ fn quit_now(cx: &mut VisualTestContext, window: &Entity<NotesWindow>) {
 #[test]
 fn the_conflict_message_names_both_notes_and_cuts_long_titles_at_thirty() {
     assert_eq!(conflict_message("Plan", "Plan (conflict 2026-12-25)"), "\"Plan\" changed outside Notes while you were typing. Your text is in \"Plan (conflict 2026-12-25)\".");
-    assert_eq!(conflict_message("Plan", "Plan (conflict 2026-12-25 14-03)"), "\"Plan\" changed outside Notes while you were typing. Your text is in \"Plan (conflict 2026-12-25 14-…\".");
+    assert_eq!(
+        conflict_message("Plan", "Plan (conflict 2026-12-25 14-03)"),
+        "\"Plan\" changed outside Notes while you were typing. Your text is in \"Plan (conflict 2026-12-25 14-…\"."
+    );
     let long = conflict_message("A title that runs on far past thirty characters", "A title that runs on far past thirty characters (conflict 2026-12-25 14-03)");
     assert!(long.starts_with("\"A title that runs on far past"), "{long}");
     assert!(!long.contains("thirty characters"), "{long}");

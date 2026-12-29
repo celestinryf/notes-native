@@ -289,11 +289,7 @@ pub const NOTE_GONE_FOR_COPY: &str = "the note is no longer in the library";
 pub const OPEN_COPY: &str = "Open";
 
 pub fn conflict_message(title: &str, copy_title: &str) -> String {
-    format!(
-        "\"{}\" changed outside Notes while you were typing. Your text is in \"{}\".",
-        truncate(title, CONFLICT_TITLE_MAX),
-        truncate(copy_title, CONFLICT_TITLE_MAX)
-    )
+    format!("\"{}\" changed outside Notes while you were typing. Your text is in \"{}\".", truncate(title, CONFLICT_TITLE_MAX), truncate(copy_title, CONFLICT_TITLE_MAX))
 }
 
 pub const PICTURE_FAILED: &str = "Could not add the picture: ";
