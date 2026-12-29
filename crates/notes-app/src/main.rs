@@ -12,6 +12,7 @@ use notes_app::app_menu;
 use notes_app::args::{self, CrashTest, Launch};
 use notes_app::assets::{Assets, load_fonts};
 use notes_app::background::{Background, HIDES_ON_CLOSE, Quit, Wake, starts_hidden, system_shower};
+use notes_app::clipboard_html;
 use notes_app::control_host::{self, Control, VERSION};
 use notes_app::data_folder::{Os, default_folder, notes_app_folder, system_env};
 use notes_app::hotkey::SystemHotkeys;
@@ -168,6 +169,7 @@ fn main() -> ExitCode {
         System::install(system_calls(), login, cx);
         cx.on_action(|_: &Quit, cx| Background::quit(cx));
         app_menu::install("Notes", cx);
+        clipboard_html::install(cx);
         let (send, wakes) = async_channel::unbounded();
         let hotkeys = send.clone();
         GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {

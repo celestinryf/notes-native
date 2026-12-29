@@ -4,6 +4,7 @@ pub mod assets;
 pub mod background;
 pub mod band;
 pub mod bot_panel;
+pub mod clipboard_html;
 pub mod code_blocks;
 pub mod commands;
 pub mod confirm_dialog;
