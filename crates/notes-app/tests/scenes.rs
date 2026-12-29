@@ -162,6 +162,9 @@ mod scenes {
         Shot { name: "link-dialog-web", library: Library::Writable, size: FULL, scene: link_dialog_web, pointer: None, switch_view: false, hover: false },
         Shot { name: "link-dialog-existing", library: Library::Writable, size: FULL, scene: link_dialog_existing, pointer: None, switch_view: false, hover: false },
         Shot { name: "link-dialog-none", library: Library::Writable, size: FULL, scene: link_dialog_none, pointer: None, switch_view: false, hover: false },
+        Shot { name: "remind-dialog", library: Library::Writable, size: FULL, scene: remind_dialog, pointer: None, switch_view: false, hover: false },
+        Shot { name: "remind-dialog-set", library: Library::Writable, size: FULL, scene: remind_dialog_set, pointer: None, switch_view: false, hover: false },
+        Shot { name: "remind-dialog-unreadable", library: Library::Writable, size: FULL, scene: remind_dialog_unreadable, pointer: None, switch_view: false, hover: false },
         Shot { name: "library", library: Library::History, size: FULL, scene: library_open, pointer: None, switch_view: false, hover: false },
         Shot { name: "library-off", library: Library::Writable, size: FULL, scene: library_open, pointer: None, switch_view: false, hover: false },
         Shot { name: "library-nogit", library: Library::History, size: FULL, scene: library_nogit, pointer: None, switch_view: false, hover: false },
@@ -704,6 +707,23 @@ mod scenes {
             live.set_selection(at + "[before".len()..at + "[before".len(), cx);
             live.open_link_dialog(window, cx);
         });
+    }
+
+    fn remind_dialog(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.sidebar().update(cx, |sidebar, cx| sidebar.choose_folder("f-home", cx));
+        view.open_note("n-groceries", false, window, cx);
+        view.open_remind_dialog("n-groceries", window, cx);
+    }
+
+    fn remind_dialog_set(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.set_reminder("n-groceries", Some(SCENE_NOW + 26 * 60 * 60 * 1000), cx);
+        view.toast().update(cx, |toast, cx| toast.hide(cx));
+        remind_dialog(view, window, cx);
+    }
+
+    fn remind_dialog_unreadable(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        remind_dialog(view, window, cx);
+        view.remind_dialog().update(cx, |dialog, cx| dialog.set_text("sometime next week", window, cx));
     }
 
     fn caret_in_bold(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {

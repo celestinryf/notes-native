@@ -58,6 +58,7 @@ impl NotesWindow {
             trashed,
             writable,
             pinned: note.pinned,
+            remind: (writable && !trashed).then(|| self.remind_label(note)),
             from_band,
             vault_id: note.vault_id.clone(),
             file_path: note.file_path.clone(),
@@ -92,6 +93,7 @@ impl NotesWindow {
     pub fn note_action(&mut self, action: &str, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             "pinBtn" => self.toggle_pin(id, cx),
+            "remindBtn" => self.open_remind_dialog(id, window, cx),
             "duplicateBtn" => self.duplicate_note(id, window, cx),
             "copyNameBtn" => self.copy_file_info(id, false, cx),
             "copyPathBtn" => self.copy_file_info(id, true, cx),
@@ -113,7 +115,7 @@ impl NotesWindow {
         }
     }
 
-    fn writable_note(&self, id: &str) -> Option<Arc<Note>> {
+    pub(super) fn writable_note(&self, id: &str) -> Option<Arc<Note>> {
         let library = self.library.borrow();
         library.store.get(id).filter(|note| library.is_writable() && !note.is_trashed()).cloned()
     }

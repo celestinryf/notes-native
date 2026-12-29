@@ -56,3 +56,4 @@ pub mod vault_links;
 pub mod vault_repos;
 pub mod vault_watch;
 pub mod version_timing;
+pub mod when_text;

@@ -59,6 +59,7 @@ pub struct OpenLibrary {
     search: Option<Search>,
     pub preview: Option<Settings>,
     pub file_errors: HashMap<String, String>,
+    pub unshown_reminders: HashMap<String, (i64, String)>,
 }
 
 pub type SharedLibrary = Rc<RefCell<OpenLibrary>>;
@@ -106,13 +107,22 @@ pub fn open_read_only(dir: impl Into<PathBuf>) -> OpenLibrary {
 fn read_only(dir: PathBuf, reason: ReadOnlyReason) -> OpenLibrary {
     let disk = Arc::new(ReadOnlyDisk::default());
     let store = Store::new(dir).with_disk(disk.clone()).load();
-    OpenLibrary { store, disk: Some(disk), mode: Mode::ReadOnly { reason }, lock: None, search: None, preview: None, file_errors: HashMap::new() }
+    OpenLibrary {
+        store,
+        disk: Some(disk),
+        mode: Mode::ReadOnly { reason },
+        lock: None,
+        search: None,
+        preview: None,
+        file_errors: HashMap::new(),
+        unshown_reminders: HashMap::new(),
+    }
 }
 
 fn writable(dir: PathBuf, lock: Option<File>) -> OpenLibrary {
     let disk = Arc::new(RealDisk);
     let store = Store::new(dir).with_disk(disk.clone()).with_file_text(Arc::new(OfficeText::new(disk))).load();
-    OpenLibrary { store, disk: None, mode: Mode::Writable, lock, search: None, preview: None, file_errors: HashMap::new() }
+    OpenLibrary { store, disk: None, mode: Mode::Writable, lock, search: None, preview: None, file_errors: HashMap::new(), unshown_reminders: HashMap::new() }
 }
 
 pub fn notes_app_running(dir: &Path, is_alive: &dyn Fn(u32) -> io::Result<bool>) -> bool {

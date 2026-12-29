@@ -43,11 +43,13 @@ use crate::live::LiveRequest;
 use crate::menu::{Menu, MenuEvent, Place};
 use crate::note_history::{CANNOT_RESTORE, IN_TRASH, KEPT_OUT_TOAST, NOT_SAVED_YET, NoteHistory, NoteHistoryEvent, RECORDED_TOAST, UNDO};
 use crate::note_list::{NoteList, NoteMenu, OpenNote, Refreshed, ScopeToNote, key_text};
+use crate::notifier::Notifications;
 use crate::palette::{NoteItem, Palette, PaletteEvent};
 use crate::panes::{
     BUSY_RETRY, HIDE_LIST_LABEL, HIDE_LIST_TITLE, LEAVE_DELAY, PEEK_DELAY, Panes, Peek, RESIZER_TITLE, Resize, SidebarLayout, TOGGLE_LIST_LABEL, TOGGLE_LIST_TITLE,
     TOGGLE_SIDEBAR_LABEL, near_edge,
 };
+use crate::remind_dialog::{RemindDialog, RemindEvent};
 use crate::rendered::LinkTarget;
 use crate::settings_dialog::{SettingsDialog, SettingsEvent};
 use crate::sidebar::{self, OpenPalette, OpenSettings, Sidebar, View};
@@ -61,9 +63,11 @@ use crate::toast::{Action, Toast};
 
 mod dashboards;
 mod note_actions;
+mod reminders;
 
 pub use dashboards::NOT_SAVED;
 pub use note_actions::{FileCall, FileCalls, MENU_LABEL, NOT_COPIED, NOT_MOVED};
+pub use reminders::{LONGEST_SLEEP, OPEN_REMINDER, REMINDER_CLEARED, SHOW_REMINDERS, TRY_AGAIN, sleep_until};
 
 pub const TITLE: &str = "Notes";
 pub const CONTROL_READ_ONLY: &str = "This library is open read-only, so it cannot be changed.";
@@ -204,6 +208,8 @@ pub struct NotesWindow {
     settings_dialog: Entity<SettingsDialog>,
     github_dialog: Entity<GithubDialog>,
     bot_panel: Entity<BotPanel>,
+    remind_dialog: Entity<RemindDialog>,
+    reminders: reminders::Reminders,
     menu: Entity<Menu>,
     menu_note: Option<String>,
     more_bounds: Option<Bounds<Pixels>>,
@@ -249,6 +255,7 @@ pub struct NotesWindow {
     _chosen: Subscription,
     _refreshed: Subscription,
     _dashboard: Subscription,
+    _remind: Subscription,
 }
 
 impl NotesWindow {
@@ -320,6 +327,8 @@ impl NotesWindow {
             if this.sign_in_notice_waits {
                 this.notice_sign_in_stopped(cx);
             }
+            this.follow_system_zone(cx);
+            this.tell_reminders(cx);
             this.sync_in_background(SYNC_ON_SHOW_MS, cx);
             this.read_documents(cx);
         });
@@ -331,6 +340,8 @@ impl NotesWindow {
         let github_events = cx.subscribe_in(&github_dialog, window, |this: &mut Self, _, event: &GithubEvent, window, cx| this.github_event(event, window, cx));
         let bot_panel = cx.new(|cx| BotPanel::new(library.clone(), theme, window, cx));
         let bot_events = cx.subscribe_in(&bot_panel, window, |this: &mut Self, _, event: &BotPanelEvent, window, cx| this.bot_event(event, window, cx));
+        let remind_dialog = cx.new(|cx| RemindDialog::new(library.clone(), theme, window, cx));
+        let remind_events = cx.subscribe_in(&remind_dialog, window, |this: &mut Self, _, event: &RemindEvent, window, cx| this.remind_event(event, window, cx));
         let history_click = cx.subscribe_in(&sidebar, window, |this: &mut Self, _, _: &sidebar::OpenLibrary, window, cx| this.open_library(window, cx));
         let requests = cx.subscribe_in(&note_view, window, |this: &mut Self, _, request: &LiveRequest, window, cx| match request {
             LiveRequest::Follow(target) => this.follow_link(target.clone(), window, cx),
@@ -357,7 +368,10 @@ impl NotesWindow {
         });
         let scope = cx.subscribe(&note_list, |this: &mut Self, _, _: &ScopeToNote, cx| this.scope_list_to_note(cx));
         let chosen_view = cx.subscribe_in(&sidebar, window, |this: &mut Self, _, _: &sidebar::Chosen, window, cx| this.view_chosen(window, cx));
-        let refreshed = cx.subscribe_in(&note_list, window, |this: &mut Self, _, _: &Refreshed, window, cx| this.refresh_dashboard(window, cx));
+        let refreshed = cx.subscribe_in(&note_list, window, |this: &mut Self, _, _: &Refreshed, window, cx| {
+            this.refresh_dashboard(window, cx);
+            this.look_at_reminders(cx);
+        });
         let dashboard = cx.new(|cx| DashboardPage::new(library.clone(), theme, cx));
         let dashboard_events = cx.subscribe_in(&dashboard, window, |this: &mut Self, _, event: &PageEvent, window, cx| this.dashboard_event(event, window, cx));
         let menu = cx.new(|cx| Menu::new(theme, cx));
@@ -375,6 +389,9 @@ impl NotesWindow {
         });
         let quitting = cx.on_app_quit(|this: &mut Self, cx| {
             let _ = this.quit_step(QuitStep::SaveTyping, cx);
+            if let Some(notifier) = Notifications::notifier(cx) {
+                notifier.close();
+            }
             async {}
         });
         let focus = cx.focus_handle();
@@ -392,6 +409,8 @@ impl NotesWindow {
             settings_dialog,
             github_dialog,
             bot_panel,
+            remind_dialog,
+            reminders: reminders::Reminders::new(window, cx),
             note_history,
             menu,
             menu_note: None,
@@ -438,6 +457,7 @@ impl NotesWindow {
             _chosen: chosen_view,
             _refreshed: refreshed,
             _dashboard: dashboard_events,
+            _remind: remind_events,
         };
         this.tabs_changed(window, cx);
         this.library_dialog.update(cx, |dialog, cx| {
@@ -447,6 +467,7 @@ impl NotesWindow {
         this.apply_system(window, cx);
         this.refresh_github_status(cx);
         this.read_documents(cx);
+        this.look_at_reminders(cx);
         this
     }
 
@@ -656,6 +677,7 @@ impl NotesWindow {
             self.settings_dialog.update(cx, |dialog, cx| dialog.set_theme(theme, cx));
             self.github_dialog.update(cx, |dialog, cx| dialog.set_theme(theme, cx));
             self.bot_panel.update(cx, |panel, cx| panel.set_theme(theme, cx));
+            self.remind_dialog.update(cx, |dialog, cx| dialog.set_theme(theme, cx));
             self.menu.update(cx, |menu, cx| menu.set_theme(theme, cx));
             cx.notify();
         }
@@ -766,7 +788,7 @@ impl NotesWindow {
         if self.menu.read(cx).is_open() {
             return;
         }
-        if self.note_history.read(cx).is_open() || self.library_dialog.read(cx).is_open() || self.settings_dialog.read(cx).is_open() || self.github_dialog.read(cx).is_open() {
+        if self.dialog_open(cx) {
             return;
         }
         if key == "tab" && chord.secondary && !chord.alt {
@@ -811,6 +833,7 @@ impl NotesWindow {
             github_signed_in: self.github_dialog.read(cx).status().is_some_and(|s| s.signed_in),
             writable: self.library.borrow().is_writable(),
             pinned: self.pinned_now(cx),
+            remind: note.as_ref().and_then(|n| n.remind.clone()),
             note_changes: self.pinned_now(cx).is_some(),
             note_file: self.current_note(cx).is_some_and(|n| !n.is_trashed() && n.file_path.as_deref().is_some_and(|p| !p.is_empty())),
             trash_label: self.current_note(cx).map(|n| self.trash_label_of(&n)).unwrap_or_default(),
@@ -861,10 +884,11 @@ impl NotesWindow {
                     self.set_keep_out(&note.id, !note.keep_out_of_history, true, cx);
                 }
             }
-            Act::Pin | Act::Duplicate | Act::CopyName | Act::CopyPath | Act::Reveal | Act::OpenFile | Act::Trash => {
+            Act::Pin | Act::Remind | Act::Duplicate | Act::CopyName | Act::CopyPath | Act::Reveal | Act::OpenFile | Act::Trash => {
                 let Some(id) = self.current_id(cx).map(str::to_owned) else { return };
                 let action = match act {
                     Act::Pin => "pinBtn",
+                    Act::Remind => "remindBtn",
                     Act::Duplicate => "duplicateBtn",
                     Act::CopyName => "copyNameBtn",
                     Act::CopyPath => "copyPathBtn",
@@ -1500,10 +1524,16 @@ impl NotesWindow {
         cx.notify();
     }
 
+    fn dialog_open(&self, cx: &App) -> bool {
+        self.note_history.read(cx).is_open()
+            || self.library_dialog.read(cx).is_open()
+            || self.settings_dialog.read(cx).is_open()
+            || self.github_dialog.read(cx).is_open()
+            || self.remind_dialog.read(cx).is_open()
+    }
+
     fn pane_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let dialog_open =
-            self.note_history.read(cx).is_open() || self.library_dialog.read(cx).is_open() || self.settings_dialog.read(cx).is_open() || self.github_dialog.read(cx).is_open();
-        if event.keystroke.key == "escape" && self.panes.peek().is_some() && !self.palette.read(cx).is_open() && !dialog_open {
+        if event.keystroke.key == "escape" && self.panes.peek().is_some() && !self.palette.read(cx).is_open() && !self.dialog_open(cx) {
             self.unpeek_sidebar(cx);
             cx.stop_propagation();
         }
@@ -2276,7 +2306,7 @@ impl Render for NotesWindow {
             .capture_key_down(cx.listener(Self::tab_key))
             .capture_key_down(cx.listener(Self::pane_key))
             .on_action(cx.listener(|this, action: &RunCommand, window, cx| {
-                if this.github_dialog.read(cx).is_open() {
+                if this.github_dialog.read(cx).is_open() || this.remind_dialog.read(cx).is_open() {
                     return;
                 }
                 if this.settings_dialog.read(cx).is_open() {
@@ -2364,6 +2394,7 @@ impl Render for NotesWindow {
             .child(self.note_history.clone())
             .child(self.settings_dialog.clone())
             .child(self.github_dialog.clone())
+            .child(self.remind_dialog.clone())
             .child(self.menu.clone())
     }
 }
