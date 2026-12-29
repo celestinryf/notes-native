@@ -42,6 +42,7 @@ mod scenes {
         VisualTestContext, Window, WindowAppearance, WindowBounds, WindowOptions, point, px, size,
     };
     use notes_app::assets::{Assets, load_fonts};
+    use notes_app::dashboard::Section;
     use notes_app::library::{OpenLibrary, open, sample_library, write_sample_library};
     use notes_app::library_dialog::GithubSource;
     use notes_app::note_list::ListMode;
@@ -66,6 +67,7 @@ mod scenes {
 
     const SCENE_NOW: i64 = 1_797_724_800_000;
     const FULL: (f32, f32) = (1280.0, 800.0);
+    const TALL: (f32, f32) = (1280.0, 1200.0);
     const SMALL: (f32, f32) = (820.0, 560.0);
     const NARROW: (f32, f32) = (900.0, 640.0);
     const ON_FLOATING_TOGGLE: (f32, f32) = (23.0, 29.0);
@@ -113,7 +115,11 @@ mod scenes {
         Shot { name: "dashboard-list", library: Library::Dashboard, size: FULL, scene: dashboard_list, pointer: None, switch_view: false, hover: false },
         Shot { name: "dashboard-large", library: Library::Dashboard, size: FULL, scene: dashboard_large, pointer: None, switch_view: false, hover: false },
         Shot { name: "dashboard-sub", library: Library::Dashboard, size: FULL, scene: dashboard_sub, pointer: None, switch_view: false, hover: false },
-        Shot { name: "sidebar-empty", library: Library::Empty, size: FULL, scene: main, pointer: None, switch_view: false, hover: false },
+        Shot { name: "home", library: Library::Dashboard, size: FULL, scene: home, pointer: None, switch_view: false, hover: false },
+        Shot { name: "home-list", library: Library::Dashboard, size: TALL, scene: home_list, pointer: None, switch_view: false, hover: false },
+        Shot { name: "home-narrow", library: Library::Dashboard, size: NARROW, scene: home, pointer: None, switch_view: false, hover: false },
+        Shot { name: "home-empty", library: Library::Empty, size: FULL, scene: home, pointer: None, switch_view: false, hover: false },
+        Shot { name: "sidebar-empty", library: Library::Empty, size: FULL, scene: empty, pointer: None, switch_view: false, hover: false },
         Shot { name: "list-view", library: Library::Sample, size: FULL, scene: list_view, pointer: None, switch_view: false, hover: false },
         Shot { name: "tree-see-more", library: Library::LongFolder, size: FULL, scene: tree_see_more, pointer: None, switch_view: false, hover: false },
         Shot { name: "list-view-small", library: Library::Sample, size: SMALL, scene: list_view, pointer: None, switch_view: false, hover: false },
@@ -807,7 +813,9 @@ mod scenes {
         view.palette().update(cx, |palette, cx| palette.set_query("plan", window, cx));
     }
 
-    fn empty(_: &mut NotesWindow, _: &mut Window, _: &mut Context<NotesWindow>) {}
+    fn empty(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.close_dashboard(window, cx);
+    }
 
     fn settings(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         view.open_note("n-plan", false, window, cx);
@@ -912,12 +920,27 @@ mod scenes {
         view.note_list().update(cx, |list, cx| list.toggle_folder("f-long", cx));
     }
 
-    fn list_empty(view: &mut NotesWindow, _: &mut Window, cx: &mut Context<NotesWindow>) {
+    fn list_empty(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.close_dashboard(window, cx);
         view.sidebar().update(cx, |sidebar, cx| sidebar.set_view(View::Trash, cx));
     }
 
-    fn sidebar_folder(view: &mut NotesWindow, _: &mut Window, cx: &mut Context<NotesWindow>) {
+    fn sidebar_folder(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.close_dashboard(window, cx);
         view.sidebar().update(cx, |sidebar, cx| sidebar.choose_folder("f-work", cx));
+    }
+
+    fn home(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.go_home(window, cx);
+    }
+
+    fn home_list(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        home(view, window, cx);
+        view.dashboard().update(cx, |page, cx| {
+            page.set_layout(Layout::List, cx);
+            page.set_section_layout(Section::Dashboards, Layout::Grid, cx);
+            page.set_size(CardSize::Small, cx);
+        });
     }
 
     fn dashboard_grid(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {

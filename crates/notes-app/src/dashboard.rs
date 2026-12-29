@@ -5,9 +5,9 @@ use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, DragMoveEvent, Entity, EventEmitter, FocusHandle, FontWeight, ImageSource, KeyDownEvent, ListAlignment, ListOffset, ListState,
     ObjectFit, Pixels, Point, Render, Role, ScrollEvent, SharedString, Stateful, Subscription, TestSupportExt as _, Window, div, img, list, relative, svg,
 };
-use notes_core::dashboard::{CardSize, DashboardItem, DashboardSort, DashboardView, FolderTile, Layout};
+use notes_core::dashboard::{CardSize, DashboardItem, DashboardSort, DashboardView, FolderTile, HomeLook, HomeSection, JumpBack, Layout};
 use notes_core::dates::Dates;
-use notes_core::store::{FolderCrumb, OutlineRow};
+use notes_core::store::{FolderCrumb, OutlineRow, StoreError};
 
 use crate::dropdown::{Dropdown, Picked};
 use crate::editor::TITLE_LINE_HEIGHT;
@@ -30,15 +30,24 @@ pub const COLUMN_SHARE: f32 = 0.25;
 pub const PREVIEW_LINE_HEIGHT: f32 = 1.4;
 pub const PINNED: &str = "Pinned";
 pub const RECENT: &str = "Recently opened";
+pub const RECENT_EDITED: &str = "Recently edited";
 pub const EMPTY: &str = "Notes in this folder show up here.";
+pub const HOME: &str = "Home";
+pub const HOME_EMPTY: &str = "Notes you open show up here.";
+pub const JUMP_BACK_IN: &str = "Jump back in";
+pub const DASHBOARDS: &str = "Dashboards";
+pub const NOT_IN_A_FOLDER: &str = "Not in a folder";
 pub const SHOW_AS: &str = "Show as";
 pub const SIZE: &str = "Size";
 pub const SORT: &str = "Sort";
 pub const SORTS: [DashboardSort; 6] =
     [DashboardSort::Updated, DashboardSort::Created, DashboardSort::Opened, DashboardSort::Title, DashboardSort::TitleDesc, DashboardSort::Manual];
 pub const SORT_LABELS: [&str; 6] = ["Last edited", "Date created", "Last opened", "A to Z", "Z to A", "Manual"];
+pub const JUMP_BACK_ROWS: usize = 5;
+const HOME_SORTS: usize = SORTS.len() - 1;
 const CELL: &str = "dash-cell";
 const LAYOUTS: [(Layout, &str, &str, &str); 2] = [(Layout::Grid, "dash-grid", "icons/layout-grid.svg", "Grid"), (Layout::List, "dash-list", "icons/list.svg", "List")];
+const JUMPS: [(JumpBack, &str, &str); 2] = [(JumpBack::Opened, "dash-jump-opened", RECENT), (JumpBack::Edited, "dash-jump-edited", RECENT_EDITED)];
 const SIZES: [(CardSize, &str, &str); 3] = [(CardSize::Small, "dash-small", "Small"), (CardSize::Medium, "dash-medium", "Medium"), (CardSize::Large, "dash-large", "Large")];
 
 pub fn card_width(size: CardSize) -> Pixels {
@@ -86,18 +95,47 @@ pub enum Section {
     Pinned,
     Recent,
     Contents,
+    Dashboards,
+    Loose,
 }
 
 impl Section {
-    const ALL: [Self; 3] = [Self::Pinned, Self::Recent, Self::Contents];
+    fn on_home(self) -> Option<HomeSection> {
+        match self {
+            Self::Recent => Some(HomeSection::Recent),
+            Self::Pinned => Some(HomeSection::Pinned),
+            Self::Dashboards => Some(HomeSection::Dashboards),
+            Self::Loose => Some(HomeSection::Loose),
+            Self::Contents => None,
+        }
+    }
 
     fn name(self) -> &'static str {
         match self {
             Self::Pinned => "pinned",
             Self::Recent => "recent",
             Self::Contents => "contents",
+            Self::Dashboards => "dashboards",
+            Self::Loose => "loose",
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Place {
+    Home,
+    Folder(String),
+}
+
+struct Board {
+    view: DashboardView,
+    look: HomeLook,
+    path: Vec<FolderCrumb>,
+    sections: Vec<(Section, Vec<DashboardItem>)>,
+}
+
+fn notes(rows: Vec<OutlineRow>) -> Vec<DashboardItem> {
+    rows.into_iter().map(DashboardItem::Note).collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,13 +208,14 @@ pub struct DashboardPage {
     library: SharedLibrary,
     theme: &'static Theme,
     dates: Dates,
-    folder: Option<String>,
+    place: Option<Place>,
     path: Vec<FolderCrumb>,
     view: DashboardView,
+    look: HomeLook,
     looks: HashMap<String, DashboardView>,
-    pinned: Vec<DashboardItem>,
-    recent: Vec<DashboardItem>,
-    contents: Vec<DashboardItem>,
+    default_view: Option<DashboardView>,
+    home_look: Option<HomeLook>,
+    sections: Vec<(Section, Vec<DashboardItem>)>,
     rows: Vec<PageRow>,
     width: Pixels,
     list: ListState,
@@ -197,13 +236,14 @@ impl DashboardPage {
             library,
             theme,
             dates: Dates::system(),
-            folder: None,
+            place: None,
             path: Vec::new(),
             view: DashboardView::default(),
+            look: HomeLook::default(),
             looks: HashMap::new(),
-            pinned: Vec::new(),
-            recent: Vec::new(),
-            contents: Vec::new(),
+            default_view: None,
+            home_look: None,
+            sections: Vec::new(),
             rows: Vec::new(),
             width: Pixels::ZERO,
             list: ListState::new(0, ListAlignment::Top, PAGE_OVERDRAW),
@@ -226,11 +266,18 @@ impl DashboardPage {
     }
 
     pub fn is_open(&self) -> bool {
-        self.folder.is_some()
+        self.place.is_some()
+    }
+
+    pub fn is_home(&self) -> bool {
+        self.place == Some(Place::Home)
     }
 
     pub fn folder(&self) -> Option<&str> {
-        self.folder.as_deref()
+        match self.place.as_ref()? {
+            Place::Folder(id) => Some(id),
+            Place::Home => None,
+        }
     }
 
     pub fn path(&self) -> &[FolderCrumb] {
@@ -239,6 +286,28 @@ impl DashboardPage {
 
     pub fn view(&self) -> DashboardView {
         self.view
+    }
+
+    pub fn layout_of(&self, section: Section) -> Layout {
+        section.on_home().and_then(|section| self.look.layouts.get(&section).copied()).unwrap_or(self.view.layout)
+    }
+
+    pub fn shows(&self, layout: Layout) -> bool {
+        let filled = self.sections.iter().filter(|(_, items)| !items.is_empty()).map(|(section, _)| self.layout_of(*section));
+        let layouts: Vec<Layout> = filled.collect();
+        if layouts.is_empty() { !self.is_home() && self.view.layout == layout } else { layouts.contains(&layout) }
+    }
+
+    pub fn sorts(&self) -> bool {
+        !self.is_home() || [Section::Pinned, Section::Loose].iter().any(|section| !self.items(*section).is_empty())
+    }
+
+    pub fn empty_text(&self) -> &'static str {
+        if self.is_home() { HOME_EMPTY } else { EMPTY }
+    }
+
+    pub fn jump_back(&self) -> JumpBack {
+        self.look.jump_back
     }
 
     pub fn rows(&self) -> &[PageRow] {
@@ -272,23 +341,40 @@ impl DashboardPage {
         self.focus.focus(window, cx);
     }
 
+    pub fn leave_missing_sort(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_open() && !self.sorts() {
+            if self.sort.read(cx).has_focus(window) {
+                self.focus.focus(window, cx);
+            }
+            self.sort.update(cx, |sort, cx| sort.close(cx));
+        }
+    }
+
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
         self.focus.is_focused(window) || self.sort.read(cx).has_focus(window)
     }
 
     fn items(&self, section: Section) -> &[DashboardItem] {
-        match section {
-            Section::Pinned => &self.pinned,
-            Section::Recent => &self.recent,
-            Section::Contents => &self.contents,
-        }
+        self.sections.iter().find(|(kept, _)| *kept == section).map(|(_, items)| items.as_slice()).unwrap_or_default()
     }
 
     pub fn show(&mut self, folder_id: &str, cx: &mut Context<Self>) -> bool {
-        if self.folder.as_deref() != Some(folder_id) {
-            self.folder = Some(folder_id.to_owned());
+        self.show_place(Place::Folder(folder_id.to_owned()), cx)
+    }
+
+    pub fn show_home(&mut self, cx: &mut Context<Self>) {
+        self.show_place(Place::Home, cx);
+    }
+
+    fn show_place(&mut self, place: Place, cx: &mut Context<Self>) -> bool {
+        if self.place.as_ref() != Some(&place) {
+            let sorts: &[&str] = if place == Place::Home { &SORT_LABELS[..HOME_SORTS] } else { &SORT_LABELS };
+            self.place = Some(place);
             self.cursor = None;
-            self.sort.update(cx, |sort, cx| sort.close(cx));
+            self.sort.update(cx, |sort, cx| {
+                sort.close(cx);
+                sort.set_options(sorts, cx);
+            });
             self.rows.clear();
             self.list.reset(0);
         }
@@ -296,10 +382,8 @@ impl DashboardPage {
     }
 
     pub fn hide(&mut self, cx: &mut Context<Self>) {
-        self.folder = None;
-        self.pinned.clear();
-        self.recent.clear();
-        self.contents.clear();
+        self.place = None;
+        self.sections.clear();
         self.rows.clear();
         self.list.reset(0);
         self.cursor = None;
@@ -315,32 +399,62 @@ impl DashboardPage {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(id) = self.folder.clone() else { return false };
-        let found = {
-            let library = self.library.borrow();
-            library.store.dashboard_in(&id, self.view_for(&id)).map(|board| (board, library.store.folder_path(&id)))
+        let Some(place) = &self.place else { return false };
+        let found = match place {
+            Place::Home => Some(self.home_board()),
+            Place::Folder(id) => self.folder_board(id),
         };
-        let Some((board, path)) = found else {
+        let Some(board) = found else {
             self.hide(cx);
             return false;
         };
         self.view = board.view;
-        self.path = path;
-        self.pinned = board.pinned.into_iter().map(DashboardItem::Note).collect();
-        self.recent = board.recent.into_iter().map(DashboardItem::Note).collect();
-        self.contents = board.contents;
+        self.look = board.look;
+        self.path = board.path;
+        self.sections = board.sections;
         self.drop = None;
-        let chosen = SORTS.iter().position(|sort| *sort == self.view.sort).unwrap_or(0);
-        self.sort.update(cx, |sort, cx| sort.set_chosen(chosen, cx));
+        self.sort.update(cx, |menu, cx| {
+            let chosen = SORTS[..menu.options().len()].iter().position(|sort| *sort == self.view.sort).unwrap_or(0);
+            menu.set_chosen(chosen, cx);
+        });
         self.lay_out();
         cx.notify();
         true
     }
 
-    fn view_for(&self, folder_id: &str) -> DashboardView {
+    fn folder_board(&self, id: &str) -> Option<Board> {
         let library = self.library.borrow();
-        let own = |id: &str| self.looks.get(id).copied().or_else(|| library.store.folder_settings(id)?.view);
-        library.store.folder_path(folder_id).iter().rev().find_map(|crumb| own(&crumb.id)).unwrap_or_else(|| library.store.view_of(folder_id))
+        let board = library.store.dashboard_in(id, self.view_for(id))?;
+        Some(Board {
+            view: board.view,
+            look: HomeLook::default(),
+            path: library.store.folder_path(id),
+            sections: vec![(Section::Pinned, notes(board.pinned)), (Section::Recent, notes(board.recent)), (Section::Contents, board.contents)],
+        })
+    }
+
+    fn home_board(&self) -> Board {
+        let store = &self.library.borrow().store;
+        let look = self.home_look.clone().unwrap_or_else(|| store.home_look().clone());
+        let home = store.home_in(self.default_view.unwrap_or_else(|| store.default_view()), look);
+        Board {
+            view: home.view,
+            look: home.look,
+            path: Vec::new(),
+            sections: vec![
+                (Section::Recent, notes(home.recent)),
+                (Section::Pinned, notes(home.pinned)),
+                (Section::Dashboards, home.dashboards.into_iter().map(DashboardItem::Folder).collect()),
+                (Section::Loose, notes(home.loose)),
+            ],
+        }
+    }
+
+    fn view_for(&self, folder_id: &str) -> DashboardView {
+        let store = &self.library.borrow().store;
+        let own = |id: &str| self.looks.get(id).copied().or_else(|| store.folder_settings(id)?.view);
+        let above = store.folder_path(folder_id).iter().rev().find_map(|crumb| own(&crumb.id));
+        above.or(self.default_view).unwrap_or_else(|| store.default_view())
     }
 
     pub fn set_width(&mut self, width: Pixels) {
@@ -358,19 +472,15 @@ impl DashboardPage {
         card_width(self.view.size).min(self.content_width())
     }
 
-    fn per_row(&self) -> usize {
-        match self.view.layout {
-            Layout::Grid => columns(self.content_width(), self.card_w()),
-            Layout::List => 1,
-        }
-    }
-
     fn lay_out(&mut self) {
-        let per_row = self.per_row();
+        let across = columns(self.content_width(), self.card_w());
         let mut rows = Vec::new();
-        for section in Section::ALL {
-            let count = self.items(section).len();
-            let shown = if section == Section::Recent { count.min(per_row) } else { count };
+        for (section, items) in &self.sections {
+            let section = *section;
+            let grid = self.layout_of(section) == Layout::Grid;
+            let per_row = if grid { across } else { 1 };
+            let recent = if self.is_home() && !grid { JUMP_BACK_ROWS } else { per_row };
+            let shown = if section == Section::Recent { items.len().min(recent) } else { items.len() };
             if shown == 0 {
                 continue;
             }
@@ -391,23 +501,64 @@ impl DashboardPage {
     }
 
     fn change_view(&mut self, view: DashboardView, cx: &mut Context<Self>) {
-        let Some(id) = self.folder.clone().filter(|_| self.view != view) else { return };
+        let Some(place) = self.place.clone().filter(|_| self.view != view) else { return };
         let writable = self.library.borrow().is_writable();
         if writable {
-            let saved = self.library.borrow_mut().store.set_view(&id, view);
+            let store = &mut self.library.borrow_mut().store;
+            let saved = match &place {
+                Place::Home => store.set_default_view(view),
+                Place::Folder(id) => store.set_view(id, view).map(|_| ()),
+            };
             if let Err(err) = saved {
-                cx.emit(PageEvent::Failed(format!("Could not save how this page looks: {}", err.message)));
+                cx.emit(not_kept(&err));
                 return;
             }
         } else {
-            self.looks.insert(id, view);
+            match place {
+                Place::Home => self.default_view = Some(view),
+                Place::Folder(id) => {
+                    self.looks.insert(id, view);
+                }
+            }
         }
         self.list.scroll_to(ListOffset::default());
         self.reload(cx);
     }
 
+    fn change_look(&mut self, look: HomeLook, cx: &mut Context<Self>) {
+        if !self.is_home() || self.look == look {
+            return;
+        }
+        let writable = self.library.borrow().is_writable();
+        if writable {
+            let saved = self.library.borrow_mut().store.set_home_look(look);
+            if let Err(err) = saved {
+                cx.emit(not_kept(&err));
+                return;
+            }
+        } else {
+            self.home_look = Some(look);
+        }
+        self.reload(cx);
+    }
+
     pub fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
-        self.change_view(DashboardView { layout, ..self.view }, cx);
+        if self.is_home() {
+            self.change_look(HomeLook { layouts: HomeSection::ALL.map(|section| (section, layout)).into(), ..self.look.clone() }, cx);
+        } else {
+            self.change_view(DashboardView { layout, ..self.view }, cx);
+        }
+    }
+
+    pub fn set_section_layout(&mut self, section: Section, layout: Layout, cx: &mut Context<Self>) {
+        let Some(home) = section.on_home().filter(|_| self.layout_of(section) != layout) else { return };
+        let mut look = self.look.clone();
+        look.layouts.insert(home, layout);
+        self.change_look(look, cx);
+    }
+
+    pub fn set_jump_back(&mut self, jump_back: JumpBack, cx: &mut Context<Self>) {
+        self.change_look(HomeLook { jump_back, ..self.look.clone() }, cx);
     }
 
     pub fn set_size(&mut self, size: CardSize, cx: &mut Context<Self>) {
@@ -461,7 +612,7 @@ impl DashboardPage {
         self.show_drop(None, cx);
         let Some(spot) = self.spot_at(window.mouse_position()) else { return };
         let Some(PageRow::Cells { section: Section::Contents, start, .. }) = self.rows.get(spot.row).copied() else { return };
-        let (Some(id), true) = (self.folder.clone(), self.can_drag()) else { return };
+        let (Some(id), true) = (self.folder().map(str::to_owned), self.can_drag()) else { return };
         let Some(order) = moved(&self.ids(Section::Contents), &dragged.id, start + spot.slot) else { return };
         let order = kept_places(self.library.borrow().store.folder_settings(&id).map(|f| f.order.as_slice()).unwrap_or_default(), order);
         let saved = self.library.borrow_mut().store.set_order(&id, order);
@@ -542,10 +693,14 @@ impl DashboardPage {
     }
 
     fn heading_text(&self, section: Section) -> &'static str {
-        let folders = self.contents.iter().any(|item| matches!(item, DashboardItem::Folder(_)));
-        let notes = self.contents.iter().any(|item| matches!(item, DashboardItem::Note(_)));
+        let contents = self.items(Section::Contents);
+        let folders = contents.iter().any(|item| matches!(item, DashboardItem::Folder(_)));
+        let notes = contents.iter().any(|item| matches!(item, DashboardItem::Note(_)));
         match section {
             Section::Pinned => PINNED,
+            Section::Dashboards => DASHBOARDS,
+            Section::Loose => NOT_IN_A_FOLDER,
+            Section::Recent if self.is_home() => JUMP_BACK_IN,
             Section::Recent => RECENT,
             Section::Contents if folders && notes => "Folders and notes",
             Section::Contents if folders => "Folders",
@@ -554,16 +709,22 @@ impl DashboardPage {
     }
 }
 
+fn not_kept(err: &StoreError) -> PageEvent {
+    PageEvent::Failed(format!("Could not save how this page looks: {}", err.message))
+}
+
 fn ring(t: &Theme) -> Div {
     div().debug_selector(|| "dash-focus-ring".into()).absolute().rounded(R_MD).border(FOCUS_RING).border_color(t.focus)
 }
 
 impl DashboardPage {
-    fn segment(&self, id: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>, pick: fn(&mut Self, &mut Context<Self>)) -> Stateful<Div> {
+    fn segment(&self, id: impl Into<SharedString>, label: &'static str, on: bool, cx: &mut Context<Self>, pick: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> Stateful<Div> {
         let t = self.theme;
+        let id = id.into();
+        let selector = id.to_string();
         div()
             .id(id)
-            .debug_selector(move || id.into())
+            .debug_selector(move || selector.clone())
             .role(Role::RadioButton)
             .aria_label(label)
             .aria_selected(on)
@@ -582,19 +743,24 @@ impl DashboardPage {
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, cx)))
     }
 
-    fn segments(&self, id: &'static str, label: &'static str) -> Stateful<Div> {
-        div().id(id).debug_selector(move || id.into()).role(Role::RadioGroup).aria_label(label).flex_none().flex().p(HAIRLINE_GAP).rounded(R_MD).bg(self.theme.well)
+    fn segments(&self, id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
+        let id = id.into();
+        let selector = id.to_string();
+        div().id(id).debug_selector(move || selector.clone()).role(Role::RadioGroup).aria_label(label).flex_none().flex().p(HAIRLINE_GAP).rounded(R_MD).bg(self.theme.well)
     }
 
-    fn layout_switch(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn layout_switch(&self, section: Option<Section>, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.theme;
-        self.segments("dash-layout", SHOW_AS).children(LAYOUTS.map(|(layout, id, icon, label)| {
-            let on = self.view.layout == layout;
-            let pick = match layout {
-                Layout::Grid => |this: &mut Self, cx: &mut Context<Self>| this.set_layout(Layout::Grid, cx),
-                Layout::List => |this: &mut Self, cx: &mut Context<Self>| this.set_layout(Layout::List, cx),
+        let shown = section.map_or(self.view.layout, |section| self.layout_of(section));
+        let named = |id: &str| section.map_or_else(|| id.to_owned(), |section| format!("{id}-{}", section.name()));
+        let label = section.map_or_else(|| SHOW_AS.to_owned(), |section| format!("{SHOW_AS}: {}", self.heading_text(section)));
+        self.segments(named("dash-layout"), label).children(LAYOUTS.map(|(layout, id, icon, label)| {
+            let on = shown == layout;
+            let pick = move |this: &mut Self, cx: &mut Context<Self>| match section {
+                Some(section) => this.set_section_layout(section, layout, cx),
+                None => this.set_layout(layout, cx),
             };
-            self.segment(id, label, on, cx, pick)
+            self.segment(named(id), label, on, cx, pick)
                 .w(CONTROL_SM_H)
                 .tooltip(crate::window::tip(label, t))
                 .child(svg().path(icon).size(ICON).flex_none().text_color(if on { t.fg } else { t.fg_2 }))
@@ -602,13 +768,16 @@ impl DashboardPage {
         }))
     }
 
+    fn jump_switch(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.segments("dash-jump", JUMP_BACK_IN).children(JUMPS.map(|(jump, id, label)| {
+            let pick = move |this: &mut Self, cx: &mut Context<Self>| this.set_jump_back(jump, cx);
+            self.segment(id, label, self.look.jump_back == jump, cx, pick).px(S2).child(label).test_support()
+        }))
+    }
+
     fn size_switch(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         self.segments("dash-size", SIZE).children(SIZES.map(|(size, id, label)| {
-            let pick = match size {
-                CardSize::Small => |this: &mut Self, cx: &mut Context<Self>| this.set_size(CardSize::Small, cx),
-                CardSize::Medium => |this: &mut Self, cx: &mut Context<Self>| this.set_size(CardSize::Medium, cx),
-                CardSize::Large => |this: &mut Self, cx: &mut Context<Self>| this.set_size(CardSize::Large, cx),
-            };
+            let pick = move |this: &mut Self, cx: &mut Context<Self>| this.set_size(size, cx);
             self.segment(id, label, self.view.size == size, cx, pick).px(S2).child(label).test_support()
         }))
     }
@@ -660,7 +829,8 @@ impl DashboardPage {
 
     fn header(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
-        let name = self.path.last().map(|crumb| crumb.name.clone()).unwrap_or_default();
+        let home = self.is_home();
+        let name = if home { HOME.to_owned() } else { self.path.last().map(|crumb| crumb.name.clone()).unwrap_or_default() };
         div()
             .debug_selector(|| "dash-header".into())
             .flex_none()
@@ -684,18 +854,40 @@ impl DashboardPage {
                     .text_color(t.fg)
                     .child(name),
             )
-            .child(
-                div()
-                    .debug_selector(|| "dash-controls".into())
-                    .mt(S3)
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(S2)
-                    .child(self.layout_switch(cx))
-                    .when(self.view.layout == Layout::Grid, |row| row.child(self.size_switch(cx)))
-                    .child(div().ml_auto().child(self.sort.clone())),
-            )
+            .when(self.shows(Layout::Grid) || !home || self.sorts(), |header| {
+                header.child(
+                    div()
+                        .debug_selector(|| "dash-controls".into())
+                        .mt(S3)
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(S2)
+                        .when(!home, |row| row.child(self.layout_switch(None, cx)))
+                        .when(self.shows(Layout::Grid), |row| row.child(self.size_switch(cx)))
+                        .when(self.sorts(), |row| row.child(div().ml_auto().child(self.sort.clone()))),
+                )
+            })
+    }
+
+    fn heading(&self, section: Section, first: bool, cx: &mut Context<Self>) -> Div {
+        div()
+            .debug_selector(move || format!("dash-heading-{}", section.name()))
+            .w_full()
+            .px(PAGE_PAD)
+            .pt(if first { S2 } else { S4 })
+            .pb(if self.is_home() { S3 } else { S2 })
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(S2)
+            .text_size(T_SM)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(self.theme.fg_2)
+            .child(self.heading_text(section))
+            .when(self.is_home(), |row| {
+                row.when(section == Section::Recent, |row| row.child(self.jump_switch(cx))).child(div().ml_auto().child(self.layout_switch(Some(section), cx)))
+            })
     }
 
     fn preview(&mut self, note: &OutlineRow, mark: String, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
@@ -830,7 +1022,7 @@ impl DashboardPage {
 
     fn cell(&mut self, section: Section, item: &DashboardItem, focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let grid = self.view.layout == Layout::Grid;
+        let grid = self.layout_of(section) == Layout::Grid;
         let width = self.card_w();
         let inner = if grid { self.card(section, item, width, cx) } else { self.list_row(section, item) };
         let title = match item {
@@ -879,20 +1071,10 @@ impl DashboardPage {
     }
 
     fn row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
         let last = ix + 1 == self.rows.len();
         match self.rows.get(ix).copied() {
             None => div().into_any_element(),
-            Some(PageRow::Heading(section)) => div()
-                .debug_selector(move || format!("dash-heading-{}", section.name()))
-                .px(PAGE_PAD)
-                .pt(if ix == 0 { S2 } else { S4 })
-                .pb(S2)
-                .text_size(T_SM)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.fg_2)
-                .child(self.heading_text(section))
-                .into_any_element(),
+            Some(PageRow::Heading(section)) => self.heading(section, ix == 0, cx).into_any_element(),
             Some(PageRow::Cells { section, start, len }) => {
                 let cursor = (self.focus.is_focused(window) && window.last_input_was_keyboard()).then(|| self.cursor()).flatten();
                 let items: Vec<DashboardItem> = self.items(section).iter().skip(start).take(len).cloned().collect();
@@ -904,7 +1086,7 @@ impl DashboardPage {
                         self.cell(section, item, focused, cx)
                     })
                     .collect();
-                let grid = self.view.layout == Layout::Grid;
+                let grid = self.layout_of(section) == Layout::Grid;
                 let line = self.drop.filter(|spot| spot.row == ix && cx.has_active_drag()).map(|spot| self.drop_line(spot.slot));
                 div()
                     .relative()
@@ -929,7 +1111,7 @@ impl Render for DashboardPage {
         self.built = 0;
         self.previews.next_frame(window, cx);
         let body = if self.rows.is_empty() {
-            div().debug_selector(|| "dash-empty".into()).flex_1().px(PAGE_PAD).py(S4).text_color(t.fg_2).child(EMPTY).into_any_element()
+            div().debug_selector(|| "dash-empty".into()).flex_1().px(PAGE_PAD).py(S4).text_color(t.fg_2).child(self.empty_text()).into_any_element()
         } else {
             div()
                 .id("dash-items")

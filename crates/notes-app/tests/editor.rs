@@ -47,6 +47,11 @@ fn open(cx: &mut TestAppContext) -> (&mut VisualTestContext, Entity<NotesWindow>
     open_library(cx, sample_library(NOW), (1100.0, 720.0))
 }
 
+fn close_home(cx: &mut VisualTestContext, window: &Entity<NotesWindow>) {
+    window.update_in(cx, |w, window, cx| w.close_dashboard(window, cx));
+    cx.run_until_parked();
+}
+
 fn drawn(cx: &mut VisualTestContext, selector: &str) -> Option<Bounds<Pixels>> {
     cx.debug_bounds(selector.to_owned().leak())
 }
@@ -108,8 +113,9 @@ fn note(id: &str, title: &str, body: &str) -> Value {
 }
 
 #[gpui_kit::test]
-fn the_window_starts_with_nothing_open_and_says_so(cx: &mut TestAppContext) {
+fn the_window_says_so_when_nothing_is_open(cx: &mut TestAppContext) {
     let (cx, window, _dir) = open(cx);
+    close_home(cx, &window);
     assert_eq!(tabs(cx, &window), (vec![], 0));
     assert_eq!(shown(cx, &window), None);
     assert!(drawn(cx, "editor-empty-title").is_some());
@@ -294,7 +300,8 @@ fn the_crumb_and_the_status_line_sit_on_the_spacing_scale(cx: &mut TestAppContex
 
 #[gpui_kit::test]
 fn an_empty_window_draws_no_crumb_or_status_line(cx: &mut TestAppContext) {
-    let (cx, _window, _dir) = open(cx);
+    let (cx, window, _dir) = open(cx);
+    close_home(cx, &window);
     assert!(drawn(cx, "editor-empty").is_some());
     assert!(drawn(cx, "note-crumb").is_none());
     assert!(drawn(cx, "status-line").is_none());

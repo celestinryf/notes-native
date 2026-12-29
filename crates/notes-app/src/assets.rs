@@ -97,6 +97,7 @@ icons!(
     "hash",
     "highlighter",
     "history",
+    "house",
     "image",
     "italic",
     "layout-grid",

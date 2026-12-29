@@ -439,7 +439,11 @@ impl NotesWindow {
             _refreshed: refreshed,
             _dashboard: dashboard_events,
         };
-        this.tabs_changed(window, cx);
+        if this.tabs.current().is_none() {
+            this.go_home(window, cx);
+        } else {
+            this.tabs_changed(window, cx);
+        }
         this.library_dialog.update(cx, |dialog, cx| {
             dialog.start(cx);
             dialog.keep_fresh(cx);
@@ -605,7 +609,6 @@ impl NotesWindow {
             }
             SettingsEvent::ShowFolder(id) => {
                 self.open_dashboard(id, window, cx);
-                self.focus_main(window, cx);
                 return;
             }
             SettingsEvent::Preview(settings) => {
@@ -815,7 +818,7 @@ impl NotesWindow {
             note_file: self.current_note(cx).is_some_and(|n| !n.is_trashed() && n.file_path.as_deref().is_some_and(|p| !p.is_empty())),
             trash_label: self.current_note(cx).map(|n| self.trash_label_of(&n)).unwrap_or_default(),
             file_manager: crate::note_menu::file_manager_name(self.os),
-            dashboard: self.dashboard.read(cx).is_open().then(|| self.dashboard.read(cx).view()),
+            dashboard: self.page_fact(cx),
         }
     }
 
@@ -844,6 +847,7 @@ impl NotesWindow {
                 }
             }
             Act::Go(view) => self.go(view, window, cx),
+            Act::GoHome => self.go_home(window, cx),
             Act::DashboardLayout(layout) => self.dashboard.update(cx, |page, cx| page.set_layout(layout, cx)),
             Act::DashboardSort(sort) => self.dashboard.update(cx, |page, cx| page.set_sort(sort, cx)),
             Act::Palette => self.open_palette(window, cx),

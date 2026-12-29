@@ -73,6 +73,11 @@ fn open(cx: &mut TestAppContext, at: (f32, f32)) -> (&mut VisualTestContext, Ent
     open_library(cx, sample_library(NOW), at)
 }
 
+fn close_home(cx: &mut VisualTestContext, window: &Entity<NotesWindow>) {
+    window.update_in(cx, |w, window, cx| w.close_dashboard(window, cx));
+    cx.run_until_parked();
+}
+
 fn drawn(cx: &mut VisualTestContext, selector: &str) -> Option<Bounds<Pixels>> {
     cx.debug_bounds(selector.to_owned().leak())
 }
@@ -508,6 +513,8 @@ fn the_list_stays_while_nothing_is_open_and_hides_once_a_note_opens(cx: &mut Tes
     let (cx, view, _dir) = open(cx, WIDE);
     keys(cx, "primary-shift-\\");
     assert!(panes(cx, &view).list_collapsed());
+    assert!(drawn(cx, "note-list").is_none(), "Home is open");
+    close_home(cx, &view);
     assert_eq!(width(cx, "note-list"), 300.0, "an empty editor keeps the list, as in notes-app");
     open_q4_planning(cx, &view);
     assert!(drawn(cx, "note-list").is_none());
@@ -518,6 +525,7 @@ fn the_window_starts_from_the_saved_pane_choices(cx: &mut TestAppContext) {
     let library = with_settings(sample_library(NOW), json!({ "sidebarCollapsed": true, "listCollapsed": true, "sidebarWidth": 300, "listWidth": 400 }));
     let (cx, view, _dir) = open_library(cx, library, WIDE);
     assert!(drawn(cx, "sidebar").is_none() && !floating(cx));
+    close_home(cx, &view);
     assert_eq!(width(cx, "note-list"), 400.0, "the list stays until a note opens");
     open_q4_planning(cx, &view);
     assert!(drawn(cx, "note-list").is_none());
