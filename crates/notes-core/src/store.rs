@@ -29,6 +29,7 @@ mod file_steps;
 mod linked;
 pub(crate) mod move_home;
 mod related;
+mod reminders;
 mod removal_copies;
 mod scan;
 mod vaults;
@@ -450,7 +451,7 @@ impl Change {
     }
 }
 
-fn row_body(n: &Note) -> &str {
+pub(crate) fn row_body(n: &Note) -> &str {
     if n.lock.is_some() { "" } else { n.body.as_str() }
 }
 

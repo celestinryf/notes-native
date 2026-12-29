@@ -38,6 +38,7 @@ pub mod panes;
 pub mod pictures;
 pub mod process;
 pub mod recycle_bin;
+pub mod reminders;
 pub mod search;
 pub mod search_index;
 pub mod sorting;
