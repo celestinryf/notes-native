@@ -31,7 +31,7 @@ use crate::band::{
 use crate::bot_panel::{self, BotPanel, BotPanelEvent};
 use crate::commands::{self, Act, Chord, Facts, FolderFact};
 use crate::control_host::{HostCall, VERSION};
-use crate::editor::{NoteSaved, NoteView, Reloaded, SHOW_RENDERED, SHOW_SOURCE, bind_source_keys};
+use crate::editor::{ConflictKept, NoteSaved, NoteView, OPEN_COPY, Reloaded, SHOW_RENDERED, SHOW_SOURCE, bind_source_keys};
 use crate::github_dialog::{APPLICATIONS, GithubDialog, GithubEvent, OPEN, SIGNED_OUT};
 use crate::library::{OpenLibrary, SharedLibrary};
 use crate::library_dialog::{
@@ -216,6 +216,7 @@ pub struct NotesWindow {
     _view: Subscription,
     _open: Subscription,
     _saved: Subscription,
+    _conflicts: Subscription,
     _scope: Subscription,
     _palette: Subscription,
     _requests: Subscription,
@@ -342,13 +343,14 @@ impl NotesWindow {
             this.note_list.update(cx, |list, cx| list.refresh(cx));
             cx.notify();
         });
+        let conflicts = cx.subscribe_in(&note_view, window, |this: &mut Self, _, kept: &ConflictKept, window, cx| this.conflict_kept(kept, window, cx));
         let closing = note_view.downgrade();
         window.on_window_should_close(cx, move |window, cx| {
-            let _ = closing.update(cx, |view, cx| view.flush(cx));
+            let _ = closing.update(cx, |view, cx| view.flush_all(cx));
             Background::close_requested(window, cx)
         });
         let quitting = cx.on_app_quit(|this: &mut Self, cx| {
-            this.note_view.update(cx, |view, cx| view.flush(cx));
+            let _ = this.quit_step(QuitStep::SaveTyping, cx);
             async {}
         });
         let focus = cx.focus_handle();
@@ -394,6 +396,7 @@ impl NotesWindow {
             _requests: requests,
             _trigger: trigger,
             _saved: saved,
+            _conflicts: conflicts,
             _quitting: quitting,
             _library: library_events,
             _history: history_click,
@@ -1003,7 +1006,7 @@ impl NotesWindow {
     pub fn quit_step(&mut self, step: QuitStep, cx: &mut Context<Self>) -> Option<Task<()>> {
         match step {
             QuitStep::SaveTyping => {
-                self.note_view.update(cx, |view, cx| view.flush(cx));
+                self.note_view.update(cx, |view, cx| view.flush_all(cx));
                 None
             }
             QuitStep::SaveVersion => self.library_dialog.update(cx, |dialog, cx| dialog.version_on_quit(cx)),
@@ -1063,6 +1066,19 @@ impl NotesWindow {
 
     pub fn toast(&self) -> &Entity<Toast> {
         &self.toast
+    }
+
+    fn conflict_kept(&mut self, kept: &ConflictKept, window: &mut Window, cx: &mut Context<Self>) {
+        if kept.shown {
+            self.note_view.update(cx, |view, cx| view.show_disk_version(&kept.id, window, cx));
+        }
+        self.notes_changed(cx);
+        let this = cx.entity().downgrade();
+        let copy = kept.copy_id.clone();
+        let open = Action::new(OPEN_COPY, move |window, cx| {
+            let _ = this.update(cx, |this, cx| this.open_note(&copy, true, window, cx));
+        });
+        self.show_toast(kept.message.clone(), Some(open), cx);
     }
 
     pub fn show_toast(&mut self, message: impl Into<SharedString>, action: Option<Action>, cx: &mut Context<Self>) {
