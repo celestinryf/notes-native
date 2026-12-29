@@ -5210,6 +5210,7 @@ dependencies = [
  "serde_json",
  "sha1_smol",
  "sha2",
+ "svgtypes",
  "sys-locale",
  "tempfile",
  "trash",

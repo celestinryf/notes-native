@@ -44,6 +44,33 @@ pub fn ok_fill(ok: Color, surface: Color) -> Color {
     }
 }
 
+pub const HIGHLIGHT_SHARE: f32 = 0.22;
+pub const HIGHLIGHT_STEP: f32 = 0.02;
+
+pub fn highlight_fill(t: &Theme) -> Color {
+    let mut share = HIGHLIGHT_SHARE;
+    loop {
+        let fill = t.accent.over(t.paper, share);
+        if share <= 0.0 || contrast(t.fg, fill) >= themes::READABLE {
+            return fill;
+        }
+        share = (share - HIGHLIGHT_STEP).max(0.0);
+    }
+}
+
+pub fn readable_on(color: Color, ground: Color) -> Color {
+    let [r, g, b] = themes::readable([color.r, color.g, color.b], [ground.r, ground.g, ground.b]);
+    Color { r, g, b, a: 1.0 }
+}
+
+impl From<Hsla> for Color {
+    fn from(c: Hsla) -> Self {
+        let c = Rgba::from(c);
+        let byte = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+        Self { r: byte(c.r), g: byte(c.g), b: byte(c.b), a: c.a }
+    }
+}
+
 impl From<Color> for Rgba {
     fn from(c: Color) -> Self {
         Rgba { r: f32::from(c.r) / 255.0, g: f32::from(c.g) / 255.0, b: f32::from(c.b) / 255.0, a: c.a }

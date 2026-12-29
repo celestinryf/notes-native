@@ -19,9 +19,16 @@ fn inside_whole(inlines: &[Inline], at: usize) -> bool {
         let inside = inline.range.start < at && at < inline.range.end;
         let whole = matches!(
             inline.kind,
-            InlineKind::Code { .. } | InlineKind::Math { .. } | InlineKind::Link { .. } | InlineKind::Image { .. } | InlineKind::WikiLink { .. } | InlineKind::Html { .. }
+            InlineKind::Code { .. }
+                | InlineKind::Math { .. }
+                | InlineKind::Link { .. }
+                | InlineKind::Image { .. }
+                | InlineKind::WikiLink { .. }
+                | InlineKind::Html { .. }
+                | InlineKind::TagBreak
         );
-        inside && (whole || inside_whole(&inline.children, at))
+        let in_tag = matches!(inline.kind, InlineKind::Tag { .. }) && inline.marks.iter().any(|m| m.start < at && at < m.end);
+        inside && (whole || in_tag || inside_whole(&inline.children, at))
     })
 }
 
@@ -101,8 +108,8 @@ fn shown_text(markdown: &str) -> String {
                     InlineKind::Math { latex, .. } => out.push_str(latex),
                     InlineKind::Html { html } => out.push_str(html),
                     InlineKind::EscapedDollar => out.push('$'),
-                    InlineKind::SoftBreak | InlineKind::HardBreak => out.push(' '),
-                    InlineKind::Emphasis | InlineKind::Strong | InlineKind::Strike | InlineKind::Link { .. } => {}
+                    InlineKind::SoftBreak | InlineKind::HardBreak | InlineKind::TagBreak => out.push(' '),
+                    InlineKind::Emphasis | InlineKind::Strong | InlineKind::Strike | InlineKind::Link { .. } | InlineKind::Tag { .. } => {}
                 });
             }
         });

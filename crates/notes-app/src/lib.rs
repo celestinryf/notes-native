@@ -16,6 +16,7 @@ pub mod document_texts;
 pub mod dropdown;
 pub mod editor;
 pub mod folder_tree;
+pub mod folds;
 pub mod github_dialog;
 pub mod highlight;
 pub mod hotkey;
@@ -43,6 +44,7 @@ pub mod sidebar;
 pub mod spelling;
 pub mod system_settings;
 pub mod tabs;
+pub mod tag_look;
 pub mod theme;
 pub mod toast;
 #[cfg(any(windows, target_os = "macos"))]

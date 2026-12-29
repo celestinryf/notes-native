@@ -1,7 +1,10 @@
 use notes_core::model::{ColorSeed, CustomColors, Settings};
 use notes_core::themes::{
-    self, BUILT_IN, CUSTOM, Mode, SCHEMES, TOKENS, Tokens, built_in_seed, clean_custom, clean_scheme_id, contrast, derive, is_hex, resolve, seeds_of, swatch, window_colors,
+    self, BUILT_IN, CUSTOM, Mode, SCHEMES, TEXT_COLORS, TOKENS, Tokens, built_in_seed, clean_custom, clean_scheme_id, contrast, derive, is_hex, readable, resolve, seeds_of,
+    swatch, window_colors,
 };
+use proptest::prelude::*;
+use proptest::test_runner::{Config, RngSeed};
 use serde_json::{Value, json};
 
 fn fixture() -> Value {
@@ -250,5 +253,64 @@ fn cleaning_matches_themes_mts() {
         let id = &case[0];
         assert_eq!(json!(clean_scheme_id(id, None)), case[1], "cleanSchemeId({id}, null)");
         assert_eq!(json!(clean_scheme_id(id, Some(&custom))), case[2], "cleanSchemeId({id}, custom)");
+    }
+}
+
+fn bytes(hex: &str) -> [u8; 3] {
+    [1, 3, 5].map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("a hex colour"))
+}
+
+fn hex([r, g, b]: [u8; 3]) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+fn pages() -> Vec<(String, [u8; 3])> {
+    let mut out = Vec::new();
+    for scheme in &SCHEMES {
+        for mode in [Mode::Light, Mode::Dark] {
+            let paper = resolve(&settings(scheme.id, None), mode).map_or_else(|| built_in_seed(mode).background.to_owned(), |t| t.get("paper").unwrap_or_default().to_owned());
+            out.push((format!("{} {mode:?}", scheme.id), bytes(&paper)));
+        }
+    }
+    out
+}
+
+#[test]
+fn every_colour_name_reads_on_the_page_of_every_scheme_and_keeps_its_own_hue() {
+    let pages = pages();
+    assert_eq!(pages.len(), 14);
+    for (name, paper) in pages {
+        let drawn: Vec<[u8; 3]> = TEXT_COLORS.iter().map(|c| readable(c.rgb, paper)).collect();
+        for (color, got) in TEXT_COLORS.iter().zip(&drawn) {
+            assert!(contrast(&hex(*got), &hex(paper)) >= 4.5, "{} on {name} is {}", color.name, hex(*got));
+        }
+        for (i, a) in drawn.iter().enumerate() {
+            for b in &drawn[i + 1..] {
+                let apart: i32 = a.iter().zip(b).map(|(x, y)| (i32::from(*x) - i32::from(*y)).abs()).sum();
+                assert!(apart > 60, "{} and {} look alike on {name}", hex(*a), hex(*b));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_colour_that_reads_is_left_alone_and_one_that_does_not_moves_the_least_it_can() {
+    let white = [255; 3];
+    assert_eq!(readable([0xc6, 0x28, 0x28], white), [0xc6, 0x28, 0x28]);
+    let yellow = readable([255, 255, 0], white);
+    assert_eq!(yellow[2], 0, "still yellow: {yellow:?}");
+    assert!(yellow[0] == yellow[1] && yellow[0] > 100, "only as dark as it must be: {yellow:?}");
+    let navy = readable([0, 0, 128], [0x21, 0x17, 0x10]);
+    assert!(navy[2] > navy[0] && navy[0] == navy[1], "a lighter blue: {navy:?}");
+    assert!(contrast(&hex(readable([128; 3], [118; 3])), &hex([118; 3])) >= 4.5, "a grey page has an answer too");
+}
+
+proptest! {
+    #![proptest_config(Config { cases: 3000, rng_seed: RngSeed::Fixed(20261230), ..Config::default() })]
+    #[test]
+    fn any_colour_can_be_read_on_any_page(color in any::<[u8; 3]>(), page in any::<[u8; 3]>()) {
+        let got = readable(color, page);
+        prop_assert!(contrast(&hex(got), &hex(page)) >= 4.5, "{} for {} on {}", hex(got), hex(color), hex(page));
+        prop_assert_eq!(readable(got, page), got, "asking again changes nothing");
     }
 }

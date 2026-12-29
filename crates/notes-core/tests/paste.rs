@@ -1,6 +1,6 @@
 use notes_core::html_markdown::{Converted, html_to_markdown};
 use notes_core::live_edit::{History, replace};
-use notes_core::markdown::{Block, BlockKind, parse};
+use notes_core::markdown::{Block, BlockKind, parse, parse_with_tags};
 use notes_core::paste::{follow, place_markdown, takes_only_text};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed};
@@ -160,4 +160,14 @@ proptest! {
         prop_assert_eq!(wanted.len(), 4);
         prop_assert!(holds_in_a_row(&parse(&after), &wanted), "{:?} at {}..{} became\n{}", note, start, end, after);
     }
+}
+
+#[test]
+fn words_between_a_pair_of_tags_take_formatting_and_the_tags_themselves_only_text() {
+    let text = "a <u>word</u> b<br>c";
+    let blocks = parse_with_tags(text);
+    let only_text: Vec<usize> = (0..=text.len()).filter(|&at| takes_only_text(text, &blocks, &(at..at))).collect();
+    assert_eq!(only_text, [3, 4, 10, 11, 12, 16, 17, 18]);
+    let edit = place_markdown(text, &blocks, &(7..7), &converted("<b>x</b> y")).expect("an edit");
+    assert_eq!(edit.apply(text), "a <u>wo**x** yrd</u> b<br>c");
 }

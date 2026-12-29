@@ -7,25 +7,28 @@ use std::sync::Arc;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Bounds, Entity, FontStyle, FontWeight, HighlightStyle, ImageSource, InteractiveText, ListAlignment, ListState, MouseButton, MouseDownEvent, ObjectFit, Pixels,
-    RenderImage, SharedString, StrikethroughStyle, StyledText, TextLayout, UnderlineStyle, Window, canvas, div, fill, img, list, point, px, relative, size, svg,
+    RenderImage, Role, SharedString, StrikethroughStyle, StyledText, TextLayout, UnderlineStyle, Window, canvas, div, fill, img, list, point, px, relative, size, svg,
 };
 use notes_core::attachments::attachment_name;
+use notes_core::details::drawn_parts;
 use notes_core::links::{wiki_link_label, wiki_link_name};
 use notes_core::live_marks::{Shown, shows_whole_source};
-use notes_core::markdown::{Align, Block, BlockKind, Inline, InlineKind, parse};
+use notes_core::markdown::{Align, Block, BlockKind, Inline, InlineKind, TagStyle, parse_with_tags};
 use notes_core::math_engine::MathNode;
 
 use crate::band::Os;
 use crate::code_blocks::{BlockCode, CodeBlocks, CopyCodeFn, code_at, code_of};
 use crate::copy_button::{CopyFace, CopyLook, CopyState, copy_button, copy_fills, copy_said};
 use crate::editor::{BODY_LINE_HEIGHT, EDITOR_FONT, caret_color, selection_color, source_features};
+use crate::folds::{Fold, Folds};
 use crate::highlight::{Syntax, Tint, Tinted};
 use crate::math_view::{DISPLAY_SPACE, EMPTY_DISPLAY, EMPTY_INLINE, EMPTY_SIZE, ERROR_UNDERLINE, Formula, Formulas, MathColors, MathElement, Placement, source_of};
 use crate::note_list::key_text;
 use crate::pictures::{Pictures, Slot};
+use crate::tag_look::{Shape, Shaped, TagPaint, has_shapes, line_through, line_under, pieces, shaped_box};
 use crate::theme::{
-    BULLET_DOT, CARET_W, CHECK_BOX, CONTROL_SM_H, Color, FONT_DISPLAY, FONT_MONO, FONT_SANS, GLYPH, HAIRLINE, ICON_SM, LIST_OVERDRAW, Mode, R_MD, R_SM, R_XS, S1, S2, S3, S4, S5,
-    T_XS, Theme, UNDERLINE_STRONG,
+    BULLET_DOT, CARET_W, CHECK_BOX, CONTROL_SM_H, Color, FONT_DISPLAY, FONT_MONO, FONT_SANS, GLYPH, HAIRLINE, ICON, ICON_SM, LIST_OVERDRAW, Mode, R_MD, R_SM, R_XS, S1, S2, S3, S4,
+    S5, T_XS, Theme, UNDERLINE_STRONG,
 };
 
 pub const PARAGRAPH_AFTER: f32 = 0.75;
@@ -61,6 +64,8 @@ pub const MATH_SPACE: f32 = 0.75;
 pub const LINK_UNDERLINE: Pixels = HAIRLINE;
 pub const UNRESOLVED_UNDERLINE: Pixels = UNDERLINE_STRONG;
 pub const PICTURE_MARGIN: f32 = 0.4;
+pub const OPEN_DETAILS: &str = "Show the details";
+pub const CLOSE_DETAILS: &str = "Hide the details";
 
 fn em(share: f32) -> Pixels {
     EDITOR_FONT * share
@@ -157,6 +162,7 @@ pub enum LinkTarget {
 }
 
 pub type FollowFn = Rc<dyn Fn(LinkTarget, &mut Window, &mut App)>;
+pub type FoldFn = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 pub type TaskFn = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
 pub fn link_target(inline: &Inline) -> Option<LinkTarget> {
@@ -209,8 +215,9 @@ impl SourceMap {
     }
 
     pub fn to_display(&self, source: usize) -> usize {
-        let i = self.starts.partition_point(|&(_, s)| s < source);
-        self.starts.get(i).map_or(self.display_len, |&(d, _)| d)
+        let first = self.starts.partition_point(|&(_, s)| s < source);
+        let same = self.starts[first..].iter().take_while(|&&(_, s)| s == source).count();
+        self.starts.get(first + same.saturating_sub(1)).map_or(self.display_len, |&(d, _)| d)
     }
 
     pub fn claims(&self, source: usize) -> bool {
@@ -361,8 +368,32 @@ const MONO: u16 = 256;
 const MARK: u16 = 512;
 const SELECTED: u16 = 1024;
 const FAILED: u16 = 2048;
+const UNDERLINED: u16 = 4096;
 
-fn spans_of(inlines: &[Inline], look: &Look, out: &mut Vec<(Range<usize>, u16)>, breaks: &mut Vec<Range<usize>>) {
+struct Span {
+    range: Range<usize>,
+    flags: u16,
+    paint: TagPaint,
+}
+
+#[derive(Default)]
+struct Spans {
+    all: Vec<Span>,
+    breaks: Vec<Range<usize>>,
+    turns: Vec<Range<usize>>,
+}
+
+fn tag_flags(style: &TagStyle) -> u16 {
+    match style {
+        TagStyle::Underline => UNDERLINED,
+        TagStyle::Strong => STRONG,
+        TagStyle::Emphasis => EM,
+        TagStyle::Strike => STRIKE,
+        _ => 0,
+    }
+}
+
+fn spans_of(inlines: &[Inline], look: &Look, paint: TagPaint, out: &mut Spans) {
     for i in inlines {
         let flag = match &i.kind {
             InlineKind::Strong => STRONG,
@@ -375,22 +406,38 @@ fn spans_of(inlines: &[Inline], look: &Look, out: &mut Vec<(Range<usize>, u16)>,
             InlineKind::Math { latex, display } => MONO | if look.has_failed(latex, *display) { FAILED } else { 0 },
             InlineKind::Html { .. } => MONO,
             InlineKind::HardBreak => {
-                breaks.push(i.range.clone());
+                out.breaks.push(i.range.clone());
                 0
             }
+            InlineKind::TagBreak => {
+                out.turns.push(i.range.clone());
+                0
+            }
+            InlineKind::Tag { style } => tag_flags(style),
             _ => 0,
         };
-        if flag != 0 {
-            out.push((i.range.clone(), flag));
+        let own = match &i.kind {
+            InlineKind::Link { .. } | InlineKind::WikiLink { .. } => paint.inside_link(),
+            InlineKind::Tag { style } => paint.inside(style, look.theme),
+            _ => paint,
+        };
+        if flag != 0 || own != paint {
+            out.all.push(Span { range: i.range.clone(), flags: flag, paint: own });
         }
-        spans_of(&i.children, look, out, breaks);
+        spans_of(&i.children, look, own, out);
     }
 }
 
-fn live_style(flags: u16, look: &Look, base: HighlightStyle) -> HighlightStyle {
+fn live_style(flags: u16, paint: TagPaint, look: &Look, base: HighlightStyle) -> HighlightStyle {
     let t = look.theme;
     let mut style = base;
     let on = |bit: u16| flags & bit != 0;
+    if let Some(ground) = paint.ground {
+        style.background_color = Some(ground.into());
+    }
+    if on(UNDERLINED) {
+        style.underline = Some(line_under());
+    }
     if on(STRONG) {
         style = over(style, HighlightStyle { font_weight: Some(FontWeight(STRONG_WEIGHT)), ..HighlightStyle::default() });
     }
@@ -398,7 +445,7 @@ fn live_style(flags: u16, look: &Look, base: HighlightStyle) -> HighlightStyle {
         style = over(style, HighlightStyle { font_style: Some(FontStyle::Italic), ..HighlightStyle::default() });
     }
     if on(STRIKE) {
-        style = over(style, HighlightStyle { strikethrough: Some(StrikethroughStyle { thickness: HAIRLINE, color: None }), ..HighlightStyle::default() });
+        style = over(style, HighlightStyle { strikethrough: Some(line_through()), ..HighlightStyle::default() });
     }
     if on(CODE) {
         style = over(style, HighlightStyle { background_color: Some(t.well.into()), ..HighlightStyle::default() });
@@ -412,6 +459,10 @@ fn live_style(flags: u16, look: &Look, base: HighlightStyle) -> HighlightStyle {
     if on(QUIET) {
         style = over(style, look.colored(t.fg_2));
     }
+    if on(SELECTED) {
+        style.background_color = Some(selection_color(t).into());
+    }
+    style = paint.inked(style, t);
     if on(MARK) {
         style.color = Some(t.fg_3.into());
         style.underline = None;
@@ -419,26 +470,34 @@ fn live_style(flags: u16, look: &Look, base: HighlightStyle) -> HighlightStyle {
     if on(FAILED) {
         style = over(style, look.failed_style());
     }
-    if on(SELECTED) {
-        style.background_color = Some(selection_color(t).into());
-    }
     style
 }
 
+fn apart_from_page(base: HighlightStyle) -> (HighlightStyle, TagPaint) {
+    (HighlightStyle { background_color: None, ..base }, TagPaint::on(base.background_color))
+}
+
+fn add_lines(turns: &[&Range<usize>], d: &mut Drawn, map: &mut SourceMap) {
+    for tag in turns {
+        map.starts.push((d.text.len(), map.visible_end.max(tag.start)));
+        d.text.push('\n');
+    }
+}
+
 pub fn live_drawn(range: &Range<usize>, inlines: &[Inline], look: &Look, live: &LiveLook, base: HighlightStyle, code: bool) -> (Drawn, SourceMap) {
-    let mut spans = Vec::new();
-    let mut breaks = Vec::new();
+    let (base, page) = apart_from_page(base);
+    let mut spans = Spans::default();
     if !code {
-        spans_of(inlines, look, &mut spans, &mut breaks);
+        spans_of(inlines, look, page, &mut spans);
     }
     let tints = if code { look.tints_at(range.start) } else { &[] };
     let syntax = Syntax::of(look.theme);
     let mut next = 0;
     let mut d = Drawn::default();
     let mut map = SourceMap { range: range.clone(), visible_end: range.start, ..SourceMap::default() };
-    let mut run: Option<(usize, (u16, Tint))> = None;
-    let flush = |d: &mut Drawn, run: Option<(usize, (u16, Tint))>, end: usize| {
-        if let Some((start, (flags, tint))) = run.filter(|(start, _)| *start < end) {
+    let mut run: Option<(usize, (u16, TagPaint, Tint))> = None;
+    let flush = |d: &mut Drawn, run: Option<(usize, (u16, TagPaint, Tint))>, end: usize| {
+        if let Some((start, (flags, paint, tint))) = run.filter(|(start, _)| *start < end) {
             let range = start..end;
             if flags & MONO != 0 || code {
                 match d.mono.last_mut() {
@@ -446,37 +505,45 @@ pub fn live_drawn(range: &Range<usize>, inlines: &[Inline], look: &Look, live: &
                     _ => d.mono.push(range.clone()),
                 }
             }
-            d.runs.push((range, live_style(flags, look, over(base, syntax.tint(tint)))));
+            d.runs.push((range, live_style(flags, paint, look, over(base, syntax.tint(tint)))));
         }
     };
+    let mut turns = spans.turns.iter().filter(|tag| range.start < tag.end && tag.end <= range.end).peekable();
     let source = look.note.get(range.clone()).unwrap_or("");
     for (offset, c) in source.char_indices() {
         let at = range.start + offset;
         if live.is_hidden(at) {
             continue;
         }
-        let mut flags = spans.iter().filter(|(r, _)| r.contains(&at)).fold(0, |f, (_, flag)| f | flag);
+        let (mut flags, mut paint) = spans.all.iter().filter(|s| s.range.contains(&at)).fold((0, page), |(flags, _), span| (flags | span.flags, span.paint));
         if live.in_shown_mark(at) {
             flags |= MARK;
+            paint = TagPaint::default();
         }
         if live.selection.start <= at && at < live.selection.end {
             flags |= SELECTED;
         }
-        let keep_line = code || breaks.iter().any(|b| b.contains(&at)) || live.starts_shown_mark(at + 1);
+        let mut ended: Vec<&Range<usize>> = std::iter::from_fn(|| turns.next_if(|tag| tag.end <= at)).collect();
+        let joined = if c == '\n' { ended.pop() } else { None };
+        add_lines(&ended, &mut d, &mut map);
+        let keep_line = code || joined.is_some() || spans.breaks.iter().any(|b| b.contains(&at)) || live.starts_shown_mark(at + 1);
         let shown_char = if c == '\n' && !keep_line { ' ' } else { c };
         while tints.get(next).is_some_and(|t| t.range.end <= at) {
             next += 1;
         }
         let tint = tints.get(next).filter(|t| t.range.start <= at).map(|t| t.tint).unwrap_or_default();
-        if run.map(|(_, kind)| kind) != Some((flags, tint)) {
+        if run.map(|(_, kind)| kind) != Some((flags, paint, tint)) {
             let here = d.text.len();
             flush(&mut d, run, here);
-            run = Some((here, (flags, tint)));
+            run = Some((here, (flags, paint, tint)));
         }
-        map.starts.push((d.text.len(), at));
+        map.starts.push((d.text.len(), joined.map_or(at, |tag| map.visible_end.max(tag.start))));
         d.text.push(shown_char);
         map.visible_end = at + c.len_utf8();
     }
+    let mut ended: Vec<&Range<usize>> = turns.collect();
+    ended.pop();
+    add_lines(&ended, &mut d, &mut map);
     let end = d.text.len();
     flush(&mut d, run, end);
     map.display_len = end;
@@ -569,53 +636,105 @@ impl<'a> Look<'a> {
 }
 
 pub fn drawn(inlines: &[Inline], look: &Look, base: HighlightStyle) -> Drawn {
-    let mut out = Drawn::default();
-    for inline in inlines {
-        draw_inline(inline, look, base, &mut out);
-    }
-    out
+    drawn_with_shapes(inlines, look, base).0
 }
 
-fn draw_inline(inline: &Inline, look: &Look, style: HighlightStyle, out: &mut Drawn) {
-    let t = look.theme;
-    let children = |style: HighlightStyle, out: &mut Drawn| {
-        for child in &inline.children {
-            draw_inline(child, look, style, out);
+fn drawn_with_shapes(inlines: &[Inline], look: &Look, base: HighlightStyle) -> (Drawn, Vec<Shaped>) {
+    let (base, page) = apart_from_page(base);
+    let mut pen = Pen { look, out: Drawn::default(), shapes: Vec::new(), turned: false };
+    pen.draw_all(inlines, base, page);
+    if !pen.turned {
+        return (pen.out, pen.shapes);
+    }
+    let end = pen.out.text.len().saturating_sub(1);
+    let shapes = pen.shapes.into_iter().map(|(r, shape)| (r.start.min(end)..r.end.min(end), shape)).collect();
+    (cut(&pen.out, 0..end), shapes)
+}
+
+struct Pen<'a> {
+    look: &'a Look<'a>,
+    out: Drawn,
+    shapes: Vec<Shaped>,
+    turned: bool,
+}
+
+impl Pen<'_> {
+    fn draw_all(&mut self, inlines: &[Inline], style: HighlightStyle, paint: TagPaint) {
+        for inline in inlines {
+            if self.turned && inline.kind == InlineKind::SoftBreak {
+                self.turned = false;
+            } else {
+                self.draw(inline, style, paint);
+            }
         }
-    };
-    match &inline.kind {
-        InlineKind::Text { text } => out.push(text, style, false),
-        InlineKind::SoftBreak | InlineKind::HardBreak => out.push("\n", style, false),
-        InlineKind::Emphasis => children(over(style, HighlightStyle { font_style: Some(FontStyle::Italic), ..HighlightStyle::default() }), out),
-        InlineKind::Strong => children(over(style, HighlightStyle { font_weight: Some(FontWeight(STRONG_WEIGHT)), ..HighlightStyle::default() }), out),
-        InlineKind::Strike => {
-            children(over(style, HighlightStyle { strikethrough: Some(StrikethroughStyle { thickness: HAIRLINE, color: None }), ..HighlightStyle::default() }), out)
+    }
+
+    fn push(&mut self, s: &str, style: HighlightStyle, paint: TagPaint, mono: bool) {
+        self.turned &= s.is_empty();
+        self.out.push(s, paint.inked(style, self.look.theme), mono);
+    }
+
+    fn draw_tag(&mut self, inline: &Inline, tag: &TagStyle, style: HighlightStyle, paint: TagPaint) {
+        let paint = paint.inside(tag, self.look.theme);
+        let plain = HighlightStyle::default();
+        let own = match tag {
+            TagStyle::Underline => HighlightStyle { underline: Some(line_under()), ..plain },
+            TagStyle::Strong => HighlightStyle { font_weight: Some(FontWeight(STRONG_WEIGHT)), ..plain },
+            TagStyle::Emphasis => HighlightStyle { font_style: Some(FontStyle::Italic), ..plain },
+            TagStyle::Strike => HighlightStyle { strikethrough: Some(line_through()), ..plain },
+            TagStyle::Highlight | TagStyle::Colors { .. } => HighlightStyle { background_color: paint.ground.map(Into::into), ..plain },
+            TagStyle::Subscript | TagStyle::Superscript | TagStyle::Small | TagStyle::Key => plain,
+        };
+        let start = self.out.text.len();
+        self.draw_all(&inline.children, over(style, own), paint);
+        self.shapes.extend(Shape::of(tag).map(|shape| (start..self.out.text.len(), shape)));
+    }
+
+    fn draw(&mut self, inline: &Inline, style: HighlightStyle, paint: TagPaint) {
+        let look = self.look;
+        let t = look.theme;
+        match &inline.kind {
+            InlineKind::Text { text } => self.push(text, style, paint, false),
+            InlineKind::SoftBreak | InlineKind::HardBreak => self.push("\n", style, paint, false),
+            InlineKind::TagBreak => {
+                self.push("\n", style, paint, false);
+                self.turned = true;
+            }
+            InlineKind::Tag { style: tag } => self.draw_tag(inline, tag, style, paint),
+            InlineKind::Emphasis => self.draw_all(&inline.children, over(style, HighlightStyle { font_style: Some(FontStyle::Italic), ..HighlightStyle::default() }), paint),
+            InlineKind::Strong => {
+                self.draw_all(&inline.children, over(style, HighlightStyle { font_weight: Some(FontWeight(STRONG_WEIGHT)), ..HighlightStyle::default() }), paint);
+            }
+            InlineKind::Strike => self.draw_all(&inline.children, over(style, HighlightStyle { strikethrough: Some(line_through()), ..HighlightStyle::default() }), paint),
+            InlineKind::Code { code } => self.push(code, over(style, HighlightStyle { background_color: Some(t.well.into()), ..HighlightStyle::default() }), paint, true),
+            InlineKind::Link { href, .. } => {
+                let start = self.out.text.len();
+                self.draw_all(&inline.children, over(style, look.underlined(t.accent_text, LINK_UNDERLINE)), paint.inside_link());
+                self.out.links.push((start..self.out.text.len(), LinkTarget::Href(href.clone())));
+            }
+            InlineKind::Image { alt, src, .. } => {
+                let web = matches!(look.pictures.and_then(|p| p.slot(inline)), Some(Slot::Alt)) && src.to_lowercase().trim_start().starts_with("http");
+                let alt_style = if web { look.underlined(t.accent_text, LINK_UNDERLINE) } else { look.colored(t.fg_2) };
+                self.push(alt, over(style, alt_style), paint, false);
+            }
+            InlineKind::WikiLink { raw, embed: true } => {
+                let missing = matches!(look.pictures.and_then(|p| p.slot(inline)), Some(Slot::Missing(_)));
+                let label = if missing { look.underlined(t.fg_2, UNRESOLVED_UNDERLINE) } else { look.colored(t.fg_2) };
+                self.push(&wiki_link_label(raw), over(style, label), paint, false);
+            }
+            InlineKind::WikiLink { raw, embed: false } => {
+                let link = if look.is_unresolved(raw) { look.underlined(t.fg_2, UNRESOLVED_UNDERLINE) } else { look.underlined(t.accent_text, LINK_UNDERLINE) };
+                let start = self.out.text.len();
+                self.push(&wiki_link_label(raw), over(style, link), paint.inside_link(), false);
+                self.out.links.push((start..self.out.text.len(), LinkTarget::Wiki(raw.clone())));
+            }
+            InlineKind::Math { latex, display } if look.has_failed(latex, *display) => {
+                self.push(look.source(&inline.range), over(style, look.failed_style()), TagPaint::default(), true)
+            }
+            InlineKind::Math { .. } => self.push(look.source(&inline.range), style, paint, true),
+            InlineKind::EscapedDollar => self.push("$", style, paint, false),
+            InlineKind::Html { html } => self.push(html, style, paint, true),
         }
-        InlineKind::Code { code } => out.push(code, over(style, HighlightStyle { background_color: Some(t.well.into()), ..HighlightStyle::default() }), true),
-        InlineKind::Link { href, .. } => {
-            let start = out.text.len();
-            children(over(style, look.underlined(t.accent_text, LINK_UNDERLINE)), out);
-            out.links.push((start..out.text.len(), LinkTarget::Href(href.clone())));
-        }
-        InlineKind::Image { alt, src, .. } => {
-            let web = matches!(look.pictures.and_then(|p| p.slot(inline)), Some(Slot::Alt)) && src.to_lowercase().trim_start().starts_with("http");
-            let alt_style = if web { look.underlined(t.accent_text, LINK_UNDERLINE) } else { look.colored(t.fg_2) };
-            out.push(alt, over(style, alt_style), false);
-        }
-        InlineKind::WikiLink { raw, embed: true } => match look.pictures.and_then(|p| p.slot(inline)) {
-            Some(Slot::Missing(_)) => out.push(&wiki_link_label(raw), over(style, look.underlined(t.fg_2, UNRESOLVED_UNDERLINE)), false),
-            _ => out.push(&wiki_link_label(raw), over(style, look.colored(t.fg_2)), false),
-        },
-        InlineKind::WikiLink { raw, embed: false } => {
-            let link = if look.is_unresolved(raw) { look.underlined(t.fg_2, UNRESOLVED_UNDERLINE) } else { look.underlined(t.accent_text, LINK_UNDERLINE) };
-            let start = out.text.len();
-            out.push(&wiki_link_label(raw), over(style, link), false);
-            out.links.push((start..out.text.len(), LinkTarget::Wiki(raw.clone())));
-        }
-        InlineKind::Math { latex, display } if look.has_failed(latex, *display) => out.push(look.source(&inline.range), over(style, look.failed_style()), true),
-        InlineKind::Math { .. } => out.push(look.source(&inline.range), style, true),
-        InlineKind::EscapedDollar => out.push("$", style, false),
-        InlineKind::Html { html } => out.push(html, style, true),
     }
 }
 
@@ -767,7 +886,7 @@ fn base_style(ctx: Ctx, look: &Look) -> HighlightStyle {
 
 fn inline_text(block: &Block, look: &Look, base: HighlightStyle) -> AnyElement {
     if let Some((parts, math)) = inline_parts(&block.range, &block.inlines, look) {
-        return parts_element(parts, math, look, base);
+        return parts_element(parts, math, look, base, LineSize::of(block));
     }
     match look.live {
         Some(live) => live_element(&block.range, &block.inlines, look, live, base, false),
@@ -775,8 +894,67 @@ fn inline_text(block: &Block, look: &Look, base: HighlightStyle) -> AnyElement {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LineSize {
+    text: Pixels,
+    line: Pixels,
+}
+
+impl LineSize {
+    fn of(block: &Block) -> Self {
+        let (text, share) = match &block.kind {
+            BlockKind::Heading { level } => (heading_size(*level), HEADING_LINE_HEIGHT),
+            BlockKind::TableCell { .. } => (em(TABLE_SIZE), BODY_LINE_HEIGHT),
+            _ => (EDITOR_FONT, BODY_LINE_HEIGHT),
+        };
+        Self { text, line: text * share }
+    }
+}
+
+fn shows_tags(inline: &Inline, look: &Look) -> bool {
+    look.live.is_some_and(|live| inline.marks.iter().any(|m| live.shows_mark(m)))
+}
+
+fn drawn_apart(inline: &Inline, look: &Look) -> bool {
+    look.pictures.is_some_and(|p| p.slot(inline).is_some()) || math_part(inline, look).is_some()
+}
+
+fn holds_part(inlines: &[Inline], look: &Look) -> bool {
+    inlines.iter().any(|i| drawn_apart(i, look) || (matches!(i.kind, InlineKind::Tag { .. }) && holds_part(&i.children, look)))
+}
+
+fn with_parts_outside_tags(inlines: &[Inline], look: &Look) -> Vec<Inline> {
+    let mut out = Vec::with_capacity(inlines.len());
+    for inline in inlines {
+        let (InlineKind::Tag { .. }, [open, close]) = (&inline.kind, inline.marks.as_slice()) else {
+            out.push(inline.clone());
+            continue;
+        };
+        if !holds_part(&inline.children, look) {
+            out.push(inline.clone());
+            continue;
+        }
+        let mut from = inline.range.start;
+        let mut marks = vec![open.clone()];
+        let mut children = Vec::new();
+        for child in with_parts_outside_tags(&inline.children, look) {
+            if drawn_apart(&child, look) {
+                out.push(Inline { range: from..child.range.start, marks: std::mem::take(&mut marks), children: std::mem::take(&mut children), ..inline.clone() });
+                from = child.range.end;
+                out.push(child);
+            } else {
+                children.push(child);
+            }
+        }
+        marks.push(close.clone());
+        out.push(Inline { range: from..inline.range.end, marks, children, ..inline.clone() });
+    }
+    out
+}
+
 enum Part {
     Text(Range<usize>, Vec<Inline>),
+    Turn(usize),
     Picture(Arc<RenderImage>, f32, f32),
     Missing(usize, String, String),
     Math { at: usize, tex: String, display: bool, tree: Arc<MathNode> },
@@ -795,15 +973,31 @@ fn math_part(inline: &Inline, look: &Look) -> Option<Part> {
     }
 }
 
+fn holds_turn(inlines: &[Inline]) -> bool {
+    inlines.iter().any(|i| i.kind == InlineKind::TagBreak || holds_turn(&i.children))
+}
+
+fn holds_tag(inline: &Inline) -> bool {
+    matches!(inline.kind, InlineKind::Tag { .. }) || inline.children.iter().any(holds_tag)
+}
+
+fn is_empty_tag(inline: &Inline) -> bool {
+    matches!(inline.kind, InlineKind::Tag { .. }) && inline.children.iter().all(is_empty_tag)
+}
+
+fn last_turn(inlines: &[Inline]) -> Option<usize> {
+    let last = inlines.iter().rfind(|i| !is_empty_tag(i))?;
+    if last.kind == InlineKind::TagBreak { Some(last.range.start) } else { last_turn(&last.children) }
+}
+
 fn inline_parts(range: &Range<usize>, inlines: &[Inline], look: &Look) -> Option<(Vec<Part>, bool)> {
     let mut parts = Vec::new();
     let mut texts: Vec<Inline> = Vec::new();
     let mut from = range.start;
     let mut any = false;
     let mut math = false;
-    for inline in inlines {
-        let shown = look.live.is_some_and(|live| inline.marks.iter().any(|m| live.shows_mark(m)));
-        let part = if shown {
+    for inline in &with_parts_outside_tags(inlines, look) {
+        let part = if shows_tags(inline, look) {
             None
         } else {
             match look.pictures.and_then(|p| p.slot(inline)) {
@@ -821,7 +1015,9 @@ fn inline_parts(range: &Range<usize>, inlines: &[Inline], look: &Look) -> Option
                 any = true;
                 math |= matches!(part, Part::Math { .. } | Part::Empty { .. });
                 if from < inline.range.start {
+                    let turn = last_turn(&texts);
                     parts.push(Part::Text(from..inline.range.start, std::mem::take(&mut texts)));
+                    parts.extend(turn.map(Part::Turn));
                 }
                 texts.clear();
                 parts.push(part);
@@ -830,17 +1026,18 @@ fn inline_parts(range: &Range<usize>, inlines: &[Inline], look: &Look) -> Option
             None => texts.push(inline.clone()),
         }
     }
-    if !any {
+    let shaped = has_shapes(inlines, &|inline| shows_tags(inline, look));
+    if !any && !shaped {
         return None;
     }
     if from < range.end {
         parts.push(Part::Text(from..range.end, texts));
     }
-    Some((parts, math))
+    Some((parts, math || shaped || holds_turn(inlines)))
 }
 
-fn line_break() -> AnyElement {
-    div().w_full().h(Pixels::ZERO).into_any_element()
+fn blank_line(at: usize, look: &Look, base: HighlightStyle) -> Option<gpui_kit::Div> {
+    look.live.map(|live| live_word(&(at..at), &[], look, live, base, true))
 }
 
 pub fn cut(d: &Drawn, range: Range<usize>) -> Drawn {
@@ -893,36 +1090,95 @@ pub fn formula_shown(inline: &Inline, look: &Look) -> bool {
     matches!(math_part(inline, look), Some(Part::Math { .. }))
 }
 
-fn word_parts(range: &Range<usize>, inlines: &[Inline], look: &Look, base: HighlightStyle, row: gpui_kit::Div) -> gpui_kit::Div {
-    let mut row = row;
-    match look.live {
-        Some(live) => {
-            let (d, map) = live_drawn(range, inlines, look, live, base, false);
-            let words = words_of(&d.text);
-            let last = words.len().saturating_sub(1);
-            for (i, word) in words.iter().enumerate() {
-                if &d.text[word.clone()] == "\n" {
-                    row = row.child(line_break());
-                    continue;
-                }
-                let start = map.to_source(word.start);
-                let end = if i == last { range.end } else { map.to_source(word.end) };
-                let ends_line = ends_line(&d.text, &words, i);
-                row = row.child(word_box(live_word(&(start..end), inlines, look, live, base, ends_line).into_any_element()));
-            }
+fn live_shapes(inlines: &[Inline], look: &Look, map: &SourceMap, out: &mut Vec<Shaped>) {
+    for inline in inlines {
+        if let InlineKind::Tag { style } = &inline.kind
+            && !shows_tags(inline, look)
+        {
+            let start = inline.marks.iter().find(|m| m.start == inline.range.start).map_or(inline.range.start, |open| open.end);
+            let end = inline.marks.iter().find(|m| m.end == inline.range.end && m.start >= start).map_or(inline.range.end, |close| close.start);
+            out.extend(Shape::of(style).map(|shape| (map.to_display(start)..map.to_display(end), shape)));
         }
-        None => {
-            let d = drawn(inlines, look, base);
-            for word in words_of(&d.text) {
-                if &d.text[word.clone()] == "\n" {
-                    row = row.child(line_break());
-                    continue;
-                }
-                row = row.child(word_box(linked_text(cut(&d, word.clone()), range.start + word.start, look)));
-            }
+        live_shapes(&inline.children, look, map, out);
+    }
+}
+
+struct Words {
+    row: gpui_kit::Div,
+    joined: Vec<AnyElement>,
+    fresh: bool,
+}
+
+impl Words {
+    fn turn(&mut self, size: LineSize, blank: impl FnOnce() -> Option<gpui_kit::Div>) {
+        let height = if self.fresh { size.line } else { Pixels::ZERO };
+        let line = blank().filter(|_| self.fresh).unwrap_or_else(div);
+        self.add(line.w_full().h(height).into_any_element(), false);
+        self.fresh = true;
+    }
+
+    fn part(&mut self, part: AnyElement) {
+        self.add(part, false);
+    }
+
+    fn add(&mut self, word: AnyElement, glued: bool) {
+        self.fresh = false;
+        if !glued {
+            self.settle();
+        }
+        self.joined.push(word);
+    }
+
+    fn settle(&mut self) {
+        let word = if self.joined.len() > 1 { Some(div().flex().flex_none().items_baseline().children(self.joined.drain(..)).into_any_element()) } else { self.joined.pop() };
+        if let Some(word) = word {
+            self.row = std::mem::replace(&mut self.row, div()).child(word);
         }
     }
-    row
+
+    fn done(mut self) -> gpui_kit::Div {
+        self.settle();
+        self.row
+    }
+}
+
+fn word_parts(range: &Range<usize>, inlines: &[Inline], look: &Look, base: HighlightStyle, size: LineSize, words: &mut Words) {
+    let (text, shapes, live) = match look.live {
+        Some(live) => {
+            let (d, map) = live_drawn(range, inlines, look, live, base, false);
+            let mut shapes = Vec::new();
+            live_shapes(inlines, look, &map, &mut shapes);
+            (d, shapes, Some((live, map)))
+        }
+        None => {
+            let (d, shapes) = drawn_with_shapes(inlines, look, base);
+            (d, shapes, None)
+        }
+    };
+    let all = pieces(&text.text, &shapes, words_of);
+    let ranges: Vec<Range<usize>> = all.iter().map(|p| p.range.clone()).collect();
+    let mut after_key = false;
+    for (i, piece) in all.iter().enumerate() {
+        let word = &piece.range;
+        if &text.text[word.clone()] == "\n" {
+            words.turn(size, || blank_line(live.as_ref().map_or(word.start, |(_, map)| map.to_source(word.start)), look, base));
+            after_key = false;
+            continue;
+        }
+        let drawn = match &live {
+            Some((live, map)) => {
+                let last = i + 1 == all.len();
+                let end = if last { range.end } else { map.to_source(word.end) };
+                let turned = all.get(i + 1).is_some_and(|next| map.to_source(next.range.end) == end);
+                let claims_end = ends_line(&text.text, &ranges, i) && (last || !turned);
+                live_word(&(map.to_source(word.start)..end), inlines, look, live, base, claims_end).into_any_element()
+            }
+            None => linked_text(cut(&text, word.clone()), range.start + word.start, look),
+        };
+        let boxed = if piece.shape == Shape::default() { word_box(drawn) } else { shaped_box(drawn, piece.shape, after_key, size.text, size.line, look.theme) };
+        words.add(boxed, piece.glued);
+        after_key = piece.shape.key;
+    }
 }
 
 fn math_colors(look: &Look) -> MathColors {
@@ -954,19 +1210,29 @@ fn math_inline(look: &Look, tex: &str, display: bool, tree: Arc<MathNode>) -> An
     }
 }
 
-fn parts_element(parts: Vec<Part>, math: bool, look: &Look, base: HighlightStyle) -> AnyElement {
+fn parts_element(parts: Vec<Part>, math: bool, look: &Look, base: HighlightStyle, size: LineSize) -> AnyElement {
     let t = look.theme;
-    let mut row = if math {
+    let row = if math {
         div().debug_selector(|| "rendered-math-line".into()).w_full().flex().flex_row().flex_wrap().items_baseline()
     } else {
         div().debug_selector(|| "rendered-picture-line".into()).w_full().flex().flex_row().flex_wrap().items_center()
     };
+    let mut words = Words { row, joined: Vec::new(), fresh: true };
     for part in parts {
-        if math && let Part::Text(range, inlines) = &part {
-            row = word_parts(range, inlines, look, base, row);
-            continue;
+        if let Part::Text(range, inlines) = &part {
+            if math {
+                word_parts(range, inlines, look, base, size, &mut words);
+                continue;
+            }
+            if look.live.is_some_and(|live| live_drawn(range, inlines, look, live, base, false).0.text.is_empty()) {
+                continue;
+            }
         }
-        row = row.child(match part {
+        words.part(match part {
+            Part::Turn(at) => {
+                words.turn(size, || blank_line(at, look, base));
+                continue;
+            }
             Part::Text(range, inlines) => match look.live {
                 Some(live) => live_box(&range, &inlines, look, live, base, false).min_w_0().into_any_element(),
                 None => div().min_w_0().child(linked_text(drawn(&inlines, look, base), range.start, look)).into_any_element(),
@@ -997,7 +1263,7 @@ fn parts_element(parts: Vec<Part>, math: bool, look: &Look, base: HighlightStyle
             Part::Empty { at, display } => editable(empty_math(display, look), at, display, look),
         });
     }
-    row.into_any_element()
+    words.done().into_any_element()
 }
 
 fn editable(formula: AnyElement, at: usize, full: bool, look: &Look) -> AnyElement {
@@ -1324,9 +1590,13 @@ fn table_element(table: &Block, look: &Look, ctx: Ctx) -> AnyElement {
         for (c, cell) in cells.into_iter().enumerate() {
             let align = aligns.get(c).copied().unwrap_or(Align::None);
             let inlines: &[Inline] = cell.map_or(&[], |b| &b.inlines);
+            let mut base = base_style(ctx, look);
+            if r < head_rows && inlines.iter().any(holds_tag) {
+                base.background_color = Some(t.well.over(t.paper, t.well.a).into());
+            }
             let text = match (look.live, cell) {
-                (Some(_), Some(cell)) => inline_text(cell, look, base_style(ctx, look)),
-                _ => text_element(drawn(inlines, look, base_style(ctx, look))),
+                (_, Some(cell)) if look.live.is_some() || has_shapes(inlines, &|_| false) => inline_text(cell, look, base),
+                _ => text_element(drawn(inlines, look, base)),
             };
             let content = div().debug_selector(move || format!("rendered-cell-{r}-{c}")).min_w_0().child(text);
             let holder = div()
@@ -1377,14 +1647,16 @@ pub struct RenderedNote {
     pub blocks: Vec<Block>,
     pub gaps: Vec<Pixels>,
     pub unresolved: HashSet<String>,
+    pub folds: RefCell<Folds>,
 }
 
 impl RenderedNote {
     pub fn new(text: String, resolve: impl FnOnce(&[String]) -> Vec<Option<String>>) -> Self {
-        let blocks = parse(&text);
+        let blocks = parse_with_tags(&text);
         let unresolved = unresolved_names(&blocks, resolve);
         let gaps = row_gaps(&blocks);
-        Self { text, blocks, gaps, unresolved }
+        let folds = RefCell::new(Folds::new(&text, &blocks));
+        Self { text, blocks, gaps, unresolved, folds }
     }
 
     pub fn look<'a>(&'a self, theme: &'static Theme, pictures: Option<&'a Pictures>, follow: Option<&'a FollowFn>) -> Look<'a> {
@@ -1402,16 +1674,82 @@ pub fn unresolved_names(blocks: &[Block], resolve: impl FnOnce(&[String]) -> Vec
     names.into_iter().zip(found.into_iter().chain(std::iter::repeat(None))).filter(|(_, id)| id.is_none()).map(|(name, _)| name).collect()
 }
 
+const TOP: Ctx = Ctx { place: Place::Top, depth: 0, done: false };
+
 pub fn block_row(blocks: &[Block], gaps: &[Pixels], ix: usize, look: &Look) -> AnyElement {
     let Some(block) = blocks.get(ix) else { return div().into_any_element() };
+    row_shell(blocks, gaps, ix, block_element(block, look, TOP))
+}
+
+fn space_after(blocks: &[Block], ix: usize) -> Pixels {
+    if ix + 1 == blocks.len() { blocks.get(ix).map_or(Pixels::ZERO, |block| top_margins(block).after + S5) } else { Pixels::ZERO }
+}
+
+fn row_shell(blocks: &[Block], gaps: &[Pixels], ix: usize, child: AnyElement) -> AnyElement {
     let top = if ix == 0 { S1 } else { gaps.get(ix).copied().unwrap_or(Pixels::ZERO) };
-    let bottom = if ix + 1 == blocks.len() { top_margins(block).after + S5 } else { Pixels::ZERO };
+    div().debug_selector(move || format!("rendered-row-{ix}")).w_full().pt(top).pb(space_after(blocks, ix)).child(child).into_any_element()
+}
+
+pub fn folding_row(blocks: &[Block], gaps: &[Pixels], ix: usize, look: &Look, fold: Fold, toggle: &FoldFn) -> AnyElement {
+    let Some(block) = blocks.get(ix) else { return div().into_any_element() };
+    let shows_source = look.live.is_some_and(|live| live.shows_source(&block.range));
+    let details = match fold {
+        Fold::Tail if shows_source => None,
+        Fold::Hidden | Fold::Tail => return div().w_full().pb(space_after(blocks, ix)).into_any_element(),
+        Fold::Open | Fold::Closed if !shows_source => drawn_parts(look.note, block),
+        _ => None,
+    };
+    match details {
+        Some((summary, rest)) => row_shell(blocks, gaps, ix, details_element(block.range.start, &summary, rest.as_ref(), fold == Fold::Open, look, toggle)),
+        None => block_row(blocks, gaps, ix, look),
+    }
+}
+
+fn details_element(at: usize, summary: &Block, rest: Option<&Block>, open: bool, look: &Look, toggle: &FoldFn) -> AnyElement {
+    let t = look.theme;
+    let text = |block: &Block| {
+        if let Some(live) = look.live {
+            live.cover(look.note, block);
+        }
+        inline_text(block, look, HighlightStyle::default())
+    };
+    let toggle = Rc::clone(toggle);
+    let arrow = div()
+        .id(("details-toggle", at))
+        .debug_selector(move || format!("details-toggle-{at}"))
+        .role(Role::Button)
+        .aria_label(if open { CLOSE_DETAILS } else { OPEN_DETAILS })
+        .aria_expanded(open)
+        .flex_none()
+        .size(CONTROL_SM_H)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(R_SM)
+        .cursor_pointer()
+        .hover(move |style| style.bg(t.hover))
+        .child(svg().path(if open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }).size(ICON).text_color(t.fg_3))
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            cx.stop_propagation();
+            toggle(at, window, cx);
+        });
+    let line = EDITOR_FONT * BODY_LINE_HEIGHT;
     div()
-        .debug_selector(move || format!("rendered-row-{ix}"))
+        .debug_selector(|| "rendered-details".into())
         .w_full()
-        .pt(top)
-        .pb(bottom)
-        .child(block_element(block, look, Ctx { place: Place::Top, depth: 0, done: false }))
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap(S1)
+                .child(div().flex_none().h(line).flex().items_center().child(arrow))
+                .child(div().debug_selector(|| "rendered-summary".into()).flex_1().min_w_0().child(text(summary))),
+        )
+        .children(rest.filter(|_| open).map(|rest| div().debug_selector(|| "rendered-details-text".into()).w_full().pt(em(PARAGRAPH_AFTER)).child(text(rest))))
         .into_any_element()
 }
 
@@ -1447,6 +1785,16 @@ pub fn rendered_view(
             }
         })
     };
+    let toggle: FoldFn = {
+        let (note, state) = (Rc::clone(&note), state.clone());
+        Rc::new(move |at, window, _| {
+            note.folds.borrow_mut().flip(at);
+            if let Some(rows) = note.folds.borrow().rows_of(at, &note.blocks) {
+                state.splice(rows.clone(), rows.len());
+            }
+            window.refresh();
+        })
+    };
     div()
         .debug_selector(|| "rendered-view".into())
         .size_full()
@@ -1465,7 +1813,8 @@ pub fn rendered_view(
                 let blocks = note.blocks.get(ix).map(|block| code.update(cx, |code, cx| code.blocks_in(block, None, cx))).unwrap_or_default();
                 let looked = CodeLook { blocks, copy: Rc::clone(&copy), held: code.clone() };
                 let look = note.look(theme, pictures.as_deref(), follow.as_ref()).with_math(formulas.as_ref()).with_code(Some(&looked));
-                block_row(&note.blocks, &note.gaps, ix, &look)
+                let fold = note.folds.borrow().at(ix, &note.blocks);
+                folding_row(&note.blocks, &note.gaps, ix, &look, fold, &toggle)
             })
             .size_full(),
         )
