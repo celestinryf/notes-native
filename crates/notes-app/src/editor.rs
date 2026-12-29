@@ -544,9 +544,10 @@ impl NoteView {
             state.set_readonly(true, cx);
             state
         });
-        let title_events = cx.subscribe_in(&title, window, |this: &mut Self, _, event: &InputEvent, window, cx| match event {
-            InputEvent::Change => this.head_edited(Field::Title, window, cx),
-            _ => {}
+        let title_events = cx.subscribe_in(&title, window, |this: &mut Self, _, event: &InputEvent, window, cx| {
+            if let InputEvent::Change = event {
+                this.head_edited(Field::Title, window, cx);
+            }
         });
         let tags_events = cx.subscribe_in(&tags, window, |this: &mut Self, _, event: &InputEvent, window, cx| match event {
             InputEvent::Change => this.head_edited(Field::Tags, window, cx),
@@ -1281,8 +1282,12 @@ impl NoteView {
 
     pub fn shown_title(&self, id: &str, cx: &App) -> Option<String> {
         if let Some(note) = self.note.as_ref().filter(|n| n.id == id) {
+            let title = self.title_now(cx);
+            if !notes_core::js::trim(&title).is_empty() {
+                return Some(derive_title(&title, ""));
+            }
             let body = if self.editable { self.text_now(cx) } else { note.body.clone() };
-            return Some(derive_title(&self.title_now(cx), &body));
+            return Some(derive_title(&title, &body));
         }
         let draft = self.pending.get(id)?;
         let note = self.library.borrow().store.get(id).cloned()?;
@@ -1387,7 +1392,8 @@ impl NoteView {
                 field.set_selected_range(end..end, cx);
             });
         }
-        if let Some(tags) = shown.tags {
+        let tags_focused = gpui_kit::Focusable::focus_handle(self.tags.read(cx), cx).is_focused(window);
+        if let Some(tags) = shown.tags.filter(|_| !tags_focused) {
             self.tags.update(cx, |field, cx| field.set_value(tags, window, cx));
         }
         if let Some((sent, saved)) = shown.body
@@ -1416,7 +1422,11 @@ impl NoteView {
             Some((copy, saved)) => {
                 let mut library = self.library.borrow_mut();
                 let store = &mut library.store;
-                let renamed = draft.title.as_deref().filter(|typed| saved.title.as_deref() != Some(*typed)).map(|typed| store.conflict_title(&derive_title(typed, &text)));
+                let source = store.get(id).cloned();
+                let renamed = draft.title.as_deref().filter(|typed| saved.title.as_deref() != Some(*typed)).zip(source).map(|(typed, source)| {
+                    let typed_note = Note { title: typed.to_owned(), body: text.clone(), ..(*source).clone() };
+                    store.conflict_title(&Store::conflict_source_title(&typed_note))
+                });
                 let patch = NotePatch { title: renamed, body: Some(text.clone()), tags: draft.tags.as_deref().map(Tags::from), ..NotePatch::default() };
                 let updated = store.update(&copy, patch);
                 updated.map(|n| n.map(|_| copy))
