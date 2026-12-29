@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::disk::Disk;
+use crate::disk::{Disk, Entry};
 use crate::git::GitRun;
 
 pub(crate) type RunGit<'a> = &'a dyn Fn(&[&str], Option<&str>, &[(&str, &str)]) -> GitRun;
@@ -61,6 +61,12 @@ pub(crate) fn edited_tree(git: RunGit<'_>, index: &Path, tree: &str, lines: &[St
     edited
 }
 
+pub(crate) fn other_spelling<'a>(disk: &dyn Disk, parent: &Path, entries: &'a [Entry], wanted: &Path) -> Option<&'a str> {
+    let name = wanted.file_name()?.to_string_lossy().to_lowercase();
+    let (alike, others): (Vec<_>, Vec<_>) = entries.iter().partition(|e| e.name.to_lowercase() == name);
+    alike.into_iter().chain(others).map(|e| e.name.as_str()).find(|name| disk.same_entry(&parent.join(name), wanted))
+}
+
 pub(crate) fn respell_entry(disk: &dyn Disk, parent: &Path, name: &str) -> io::Result<Option<(PathBuf, PathBuf)>> {
     let wanted = parent.join(name);
     if !disk.may_exist(&wanted) {
@@ -70,8 +76,7 @@ pub(crate) fn respell_entry(disk: &dyn Disk, parent: &Path, name: &str) -> io::R
     if entries.iter().any(|e| e.name == name) {
         return Ok(None);
     }
-    let (alike, others): (Vec<_>, Vec<_>) = entries.iter().partition(|e| e.name.to_lowercase() == name.to_lowercase());
-    let Some(on_disk) = alike.iter().chain(&others).map(|e| parent.join(&e.name)).find(|on_disk| disk.same_entry(on_disk, &wanted)) else { return Ok(None) };
+    let Some(on_disk) = other_spelling(disk, parent, &entries, &wanted).map(|name| parent.join(name)) else { return Ok(None) };
     disk.rename(&on_disk, &wanted)?;
     Ok(Some((on_disk, wanted)))
 }

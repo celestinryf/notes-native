@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use notes_core::git::Git;
-use notes_core::store::{NoteInput, Store};
+use notes_core::store::{NoteInput, NotePatch, Store};
 use notes_core::vault_repos::{
     CONFLICTING_CHANGES, DueSync, MERGE_IN_PROGRESS, NOT_A_REPOSITORY, NOT_A_URL, SyncResult, VaultHooks, VaultLibrary, VaultRepos, VaultReposOptions, VaultStatus,
 };
@@ -624,6 +624,27 @@ fn a_note_renamed_by_capitals_alone_reaches_the_other_computer() {
 }
 
 #[test]
+fn a_note_moved_on_the_other_computer_after_a_rename_by_capitals_keeps_its_new_name_on_both() {
+    let p = pair_with(&[("note.md", "one\n"), ("folder/Plan.md", "plan\n")]);
+    let vm = repos();
+    respell(&p.a_dir, "note.md", "Note.md");
+    respell(&p.a_dir, "folder", "Folder");
+    sync_both(&vm, &p, 1);
+    {
+        let mut store = p.store.lock().expect("store");
+        let note = store.find_by_path(&p.b_dir.join("Note.md").to_string_lossy()).cloned().expect("the note");
+        assert_eq!(note.title, "Note", "the other computer shows the new title");
+        let folder = store.library.folders.iter().find(|f| f.vault_id.as_deref() == Some(p.b.as_str()) && f.name == "Folder").expect("the folder").id.clone();
+        store.update(&note.id, NotePatch { folder_id: Some(Some(folder)), ..NotePatch::default() }).expect("the note moves");
+    }
+    sync_both(&vm, &p, 2);
+    settles_on(&p, &vm, &["Folder/Note.md", "Folder/Plan.md", "Shared.md"]);
+    let store = p.store.lock().expect("store");
+    let titles: Vec<&str> = store.library.notes.iter().filter(|n| n.body == "one\n").map(|n| n.title.as_str()).collect();
+    assert_eq!(titles, ["Note", "Note"]);
+}
+
+#[test]
 fn a_folder_renamed_by_capitals_alone_takes_its_notes_along_on_the_other_computer() {
     let p = pair_with(&[("work/plan.md", "plan\n"), ("work/deep/list.md", "list\n"), ("workshop.md", "shop\n")]);
     respell(&p.a_dir, "work", "Work");
@@ -711,7 +732,6 @@ fn two_notes_whose_names_differ_only_in_capitals_stay_two_where_the_disk_keeps_b
 mod where_the_disk_ignores_capitals {
     use super::faulty_disk::{Faults, FaultyDisk};
     use super::*;
-    use notes_core::store::NotePatch;
     use proptest::prelude::*;
     use proptest::test_runner::RngSeed;
 
