@@ -13,6 +13,7 @@ use notes_app::control_host::{self, Control};
 use notes_app::data_folder::{Os, default_folder, notes_app_folder, system_env};
 use notes_app::hotkey::SystemHotkeys;
 use notes_app::library::{Mode, open, write_sample_library};
+use notes_app::notifier::{Notifications, system_notifier};
 use notes_app::system_settings::{HAS_LOGIN_ITEM, NO_LOGIN_ITEM_ENV, System, login_item, system_calls};
 use notes_app::window;
 use notes_core::control::Limits;
@@ -161,6 +162,8 @@ fn main() -> ExitCode {
             }
         })
         .detach();
+        let (tell, told) = async_channel::unbounded();
+        Notifications::install(system_notifier(tell), told, cx);
         let control_dir = data_dir.clone();
         let opening = window::open_main(library, hidden, data_dir, cx);
         cx.spawn(async move |cx| match opening.await {

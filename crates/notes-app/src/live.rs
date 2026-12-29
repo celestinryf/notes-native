@@ -425,6 +425,13 @@ impl LiveNote {
         cx.notify();
     }
 
+    pub fn close_overlays(&mut self, cx: &mut Context<Self>) {
+        self.commit_open_edit(cx);
+        if let Some(dialog) = &self.link_dialog {
+            dialog.update(cx, |dialog, cx| dialog.cancel(cx));
+        }
+    }
+
     pub fn math_popover(&self) -> Option<&Entity<MathPopover>> {
         self.math_popover.as_ref()
     }

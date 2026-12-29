@@ -20,6 +20,7 @@ pub enum Act {
     NoteHistory,
     KeepOut,
     Pin,
+    Remind,
     Duplicate,
     CopyName,
     CopyPath,
@@ -81,6 +82,7 @@ pub struct Facts {
     pub github_signed_in: bool,
     pub writable: bool,
     pub pinned: Option<bool>,
+    pub remind: Option<String>,
     pub note_changes: bool,
     pub note_file: bool,
     pub trash_label: String,
@@ -129,7 +131,7 @@ fn other_sort(facts: &Facts, sort: DashboardSort) -> bool {
     facts.dashboard.is_some_and(|view| view.sort != sort)
 }
 
-pub const REGISTRY: [Entry; 38] = [
+pub const REGISTRY: [Entry; 39] = [
     Entry::One(Spec {
         id: "filter-list",
         group: "Go to",
@@ -219,6 +221,16 @@ pub const REGISTRY: [Entry; 38] = [
         title: |_| "Ask Claude Code".to_owned(),
         ok: always,
         act: || Act::Bot,
+    }),
+    Entry::One(Spec {
+        id: "remindBtn",
+        group: "This note",
+        icon: "icons/alarm-clock.svg",
+        keys: "Ctrl+Shift+M",
+        keywords: "",
+        title: |f| f.remind.clone().unwrap_or_default(),
+        ok: |f| f.remind.is_some(),
+        act: || Act::Remind,
     }),
     Entry::One(Spec {
         id: "historyBtn",

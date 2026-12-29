@@ -101,6 +101,7 @@ pub struct MenuFacts {
     pub trashed: bool,
     pub writable: bool,
     pub pinned: bool,
+    pub remind: Option<String>,
     pub from_band: bool,
     pub vault_id: Option<String>,
     pub file_path: Option<String>,
@@ -124,6 +125,9 @@ pub fn menu_groups(facts: &MenuFacts, os: Os) -> Vec<Vec<MenuItem>> {
     let mut note = Vec::new();
     if facts.writable && !facts.from_band {
         note.push(item("pinBtn", "icons/star.svg", pin_title(facts.pinned), "Ctrl+D", os));
+    }
+    if let Some(label) = &facts.remind {
+        note.push(item("remindBtn", "icons/alarm-clock.svg", label.as_str(), "Ctrl+Shift+M", os));
     }
     if facts.history {
         note.push(item("historyBtn", "icons/history.svg", "Earlier versions…", "Ctrl+Shift+H", os));

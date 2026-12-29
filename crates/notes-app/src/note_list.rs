@@ -354,6 +354,11 @@ impl NoteList {
         self.query.as_deref()
     }
 
+    pub fn follow_system_zone(&mut self, cx: &mut Context<Self>) {
+        self.dates.follow_system_zone();
+        cx.notify();
+    }
+
     pub fn candidates(&self) -> Option<&HashSet<String>> {
         self.candidates.as_ref()
     }
@@ -928,8 +933,14 @@ impl NoteList {
             } else {
                 t.fg_3
             };
-            let meta = self.meta(format!("remind-{id}"), "icons/bell.svg", self.dates.format_when(at, now), TREE_META_SHARE, color, active).ml(S2);
-            line.push(meta.when(overdue, |m| m.font_weight(FontWeight::SEMIBOLD)).into_any_element());
+            let unshown = self.library.borrow().unshown_reminders.get(id).filter(|(missed, _)| *missed == at).map(|(_, reason)| reason.clone());
+            let (selector, icon) = if unshown.is_some() { (format!("unshown-{id}"), "icons/triangle-alert.svg") } else { (format!("remind-{id}"), "icons/bell.svg") };
+            let meta = self.meta(selector, icon, self.dates.format_when(at, now), TREE_META_SHARE, color, active).ml(S2);
+            let meta = meta.when(overdue, |m| m.font_weight(FontWeight::SEMIBOLD));
+            line.push(match unshown {
+                Some(reason) => meta.id(SharedString::from(format!("unshown-{id}"))).tooltip(tip(reason, t)).into_any_element(),
+                None => meta.into_any_element(),
+            });
         }
         if note.pinned && with_pin {
             line.push(self.mark(format!("pin-{id}"), "icons/star-filled.svg", t.accent_text, active));

@@ -152,6 +152,12 @@ impl Dates {
         self.zoned(ts).map(|z| self.styled(style, &z)).unwrap_or_default()
     }
 
+    pub fn follow_system_zone(&mut self) {
+        if self.zone != TimeZone::system() {
+            *self = Self::system();
+        }
+    }
+
     pub fn relative_time(&self, ts: i64, now: i64) -> String {
         if !is_valid_time(ts) {
             return String::new();
