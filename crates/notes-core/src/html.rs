@@ -340,7 +340,8 @@ impl Writer<'_, '_> {
     fn inline(&mut self, inline: &Inline) {
         match &inline.kind {
             InlineKind::Text { text } => self.text(text),
-            InlineKind::SoftBreak | InlineKind::HardBreak => self.out.push_str("<br>\n"),
+            InlineKind::SoftBreak | InlineKind::HardBreak | InlineKind::TagBreak => self.out.push_str("<br>\n"),
+            InlineKind::Tag { .. } => self.inlines(&inline.children),
             InlineKind::Emphasis => self.wrapped("em", inline),
             InlineKind::Strong => self.wrapped("strong", inline),
             InlineKind::Strike => self.wrapped("s", inline),
@@ -414,8 +415,8 @@ fn plain_words(inlines: &[Inline]) -> String {
         .iter()
         .map(|i| match &i.kind {
             InlineKind::Text { text } => text.clone(),
-            InlineKind::SoftBreak | InlineKind::HardBreak => "\n".to_owned(),
-            InlineKind::Emphasis | InlineKind::Strong | InlineKind::Strike | InlineKind::Link { .. } => plain_words(&i.children),
+            InlineKind::SoftBreak | InlineKind::HardBreak | InlineKind::TagBreak => "\n".to_owned(),
+            InlineKind::Emphasis | InlineKind::Strong | InlineKind::Strike | InlineKind::Link { .. } | InlineKind::Tag { .. } => plain_words(&i.children),
             InlineKind::Image { alt, .. } => picture_words(alt),
             InlineKind::WikiLink { raw, embed } => format!("{}[[{raw}]]", if *embed { "!" } else { "" }),
             InlineKind::Html { html } => html.clone(),

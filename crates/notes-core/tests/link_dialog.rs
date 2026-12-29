@@ -2,7 +2,7 @@ use notes_core::link_dialog::{
     AS_TYPED_KEYS, CURRENT_LINK_KEYS, LINK_ROWS, LinkChoice, LinkNote, WEB_ADDRESS_KEYS, WebAddress, destination, escape_label, link_around, link_choices, link_range,
     matching_notes, note_id_of, remove_link, set_link, web_address,
 };
-use notes_core::markdown::parse;
+use notes_core::markdown::{parse, parse_with_tags};
 use notes_core::source_edit::Edit;
 
 fn row(id: &str, title: &str) -> LinkNote {
@@ -282,4 +282,14 @@ fn text_right_after_an_exclamation_mark_becomes_a_link_not_a_picture() {
     assert_eq!(out, r"Hi\![there](x)");
     assert_eq!(&out[edit.selection], "there");
     assert!(parse(&out)[0].inlines.iter().any(|i| matches!(i.kind, notes_core::markdown::InlineKind::Link { .. })));
+}
+
+#[test]
+fn a_selection_that_cuts_an_html_tag_grows_to_cover_it() {
+    let blocks = parse_with_tags("a<br>b <u>word</u> c");
+    assert_eq!(link_range(&blocks, &(2..4)), Some(1..5));
+    assert_eq!(link_range(&blocks, &(11..13)), Some(11..13), "text inside a pair stays inside it");
+    for cut in [8..12, 9..12, 12..15, 12..18] {
+        assert_eq!(link_range(&blocks, &cut), Some(7..18), "{cut:?}");
+    }
 }

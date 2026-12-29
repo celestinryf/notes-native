@@ -87,6 +87,7 @@ mod scenes {
         Source,
         CodeBlocks,
         Attachments,
+        Tags,
         Spelling,
         Table,
         ManyFormulas,
@@ -140,6 +141,9 @@ mod scenes {
         Shot { name: "code-block", library: Library::CodeBlocks, size: FULL, scene: short_note, pointer: None, switch_view: false, hover: false },
         Shot { name: "code-block-hover", library: Library::CodeBlocks, size: FULL, scene: short_note, pointer: Some(ON_CODE_BLOCK), switch_view: false, hover: false },
         Shot { name: "code-block-copied", library: Library::CodeBlocks, size: FULL, scene: code_block_copied, pointer: Some(ON_CODE_BLOCK), switch_view: false, hover: false },
+        Shot { name: "inline-html", library: Library::Tags, size: FULL, scene: short_note, pointer: None, switch_view: false, hover: false },
+        Shot { name: "text-colour-menu", library: Library::Tags, size: FULL, scene: text_color_menu, pointer: None, switch_view: false, hover: false },
+        Shot { name: "details", library: Library::Tags, size: FULL, scene: details, pointer: None, switch_view: false, hover: false },
         Shot { name: "spelling", library: Library::Spelling, size: FULL, scene: spelling, pointer: None, switch_view: false, hover: false },
         Shot { name: "short-note", library: Library::Sample, size: FULL, scene: short_note, pointer: None, switch_view: false, hover: false },
         Shot { name: "table-aligned", library: Library::Table, size: FULL, scene: short_note, pointer: None, switch_view: false, hover: false },
@@ -304,6 +308,24 @@ mod scenes {
             for note in notes.iter_mut().filter(|n| n["id"] == "n-groceries") {
                 note["title"] = json!("New flat");
                 note["body"] = json!(ATTACHED);
+            }
+        }
+        library
+    }
+
+    const TAG_NOTE: &str = "Walk the <mark>north loop</mark> first, <u>before noon</u>. Water is H<sub>2</sub>O, the gain is 640 m<sup>2</sup> <small>(rounded up)</small>, and <kbd>Ctrl</kbd> + <kbd>K</kbd> opens a link.\n\nOld notes hold <span style=\"color:red\">red</span>, <span style=\"color:#ffff00\">yellow</span>, <span style=\"color:navy\">navy</span> and <span style=\"background-color:#ffe08a\">a marked background</span>, <b>bold</b>, <i>italic</i> and <del>struck</del> text.\n\nSix names: <span style=\"color:#c62828\">Red</span>, <span style=\"color:#b45409\">Orange</span>, <span style=\"color:#2e7d32\">Green</span>, <span style=\"color:#1d65c1\">Blue</span>, <span style=\"color:#7b3fb5\">Purple</span>, <span style=\"color:#6b6b6b\">Grey</span>.\n\n- <mark>Highlighted with **bold** and [a link](https://example.com)</mark>\n- One line<br>and the next\n- Kept as source: <span style=\"position:fixed\">placed</span>, <u>never closed\n\n| Key | What it does |\n|---|---|\n| <kbd>Esc</kbd> | Closes the menu |\n| <kbd>Page Up</kbd> | Goes back<br>one screen |\n";
+
+    const DETAILS_NOTE: &str = "What to pack for the north loop.\n\n<details>\n<summary>Clothes for <b>cold</b> mornings</summary>\n\n- Wool hat\n- Gloves\n\n</details>\n\n<details open>\n<summary>Food for two days</summary>\n\nBread, cheese and **a lot** of apples.\n\n- [ ] Buy the bread\n- [x] Buy the cheese\n\n</details>\n\n<div class=\"note\">\nThe hut is cold in May.\n</div>\n\nEverything else is in the car.\n";
+
+    fn with_tags(now: i64) -> Value {
+        let mut library = sample_library(now);
+        if let Some(notes) = library["notes"].as_array_mut() {
+            for note in notes.iter_mut() {
+                match note["id"].as_str() {
+                    Some("n-groceries") => note["body"] = json!(TAG_NOTE),
+                    Some("n-math") => note["body"] = json!(DETAILS_NOTE),
+                    _ => {}
+                }
             }
         }
         library
@@ -855,6 +877,25 @@ mod scenes {
         view.open_note("n-groceries", false, window, cx);
     }
 
+    fn text_color_menu(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        short_note(view, window, cx);
+        if let Some(live) = view.note_view().read(cx).live_note().cloned() {
+            live.update(cx, |live, cx| {
+                let at = live.text().find("a marked").unwrap_or_default();
+                live.set_selection(at..at + "a marked background".len(), cx);
+                live.focus(window, cx);
+            });
+        }
+        cx.spawn_in(window, async |view, cx| {
+            view.update_in(cx, |view, window, cx| view.run_command("text-colour", window, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn details(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-math", false, window, cx);
+    }
+
     fn code_block_copied(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         short_note(view, window, cx);
         let at = CODE_NOTE.find("```js").unwrap_or_default();
@@ -1069,6 +1110,7 @@ mod scenes {
                 | Library::Source
                 | Library::CodeBlocks
                 | Library::Attachments
+                | Library::Tags
                 | Library::Vault
                 | Library::RemoteVault
                 | Library::Writable
@@ -1204,6 +1246,8 @@ mod scenes {
         write(code.path(), &with_code_blocks(SCENE_NOW));
         let attached = tempfile::tempdir().expect("a scratch folder");
         write(attached.path(), &with_attachments(attached.path(), SCENE_NOW));
+        let tags = tempfile::tempdir().expect("a scratch folder");
+        write(tags.path(), &with_tags(SCENE_NOW));
         let table = tempfile::tempdir().expect("a scratch folder");
         write(table.path(), &with_aligned_table(SCENE_NOW));
         let many = tempfile::tempdir().expect("a scratch folder");
@@ -1242,6 +1286,7 @@ mod scenes {
                 Library::Spelling => trip.path(),
                 Library::CodeBlocks => code.path(),
                 Library::Attachments => attached.path(),
+                Library::Tags => tags.path(),
                 Library::Table => table.path(),
                 Library::ManyFormulas => many.path(),
                 Library::Vault => garden.path(),

@@ -11,8 +11,9 @@ use gpui_kit::base::input::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, Context, Edges, Entity, EventEmitter, ExternalPaths, FontFeatures, FontStyle, FontWeight, Global, HighlightStyle, KeyBinding, KeyDownEvent,
-    ListState, PathPromptOptions, Pixels, Render, Role, ShapedLine, SharedString, Subscription, Task, TextRun, TextStyle, UnderlineStyle, Window, actions, div, px, relative, svg,
+    AnyElement, AnyWindowHandle, App, Bounds, Context, Edges, Entity, EventEmitter, ExternalPaths, FontFeatures, FontStyle, FontWeight, Global, HighlightStyle, KeyBinding,
+    KeyDownEvent, ListState, PathPromptOptions, Pixels, Render, Role, ShapedLine, SharedString, Subscription, Task, TextRun, TextStyle, UnderlineStyle, Window, actions, div, px,
+    relative, svg,
 };
 use icu_decimal::DecimalFormatter;
 use icu_decimal::input::Decimal;
@@ -27,15 +28,17 @@ use notes_core::js;
 use notes_core::link_dialog::NOTE_SCHEME;
 use notes_core::live_edit::{self, shift_range};
 use notes_core::locale::system_locale;
+use notes_core::markdown::parse_with_tags;
 use notes_core::model::Note;
 use notes_core::source_edit::{self, Edit, front_matter_lines, position};
 use notes_core::store::{CONFLICT, NotePatch, Store, StoreError, Tags};
+use notes_core::tag_edit::{Format, toggle};
 use notes_core::text::{count_lines, count_words, derive_title, parse_tags, truncate};
 
 use crate::code_blocks::CodeBlocks;
 use crate::highlight::{Syntax, grammar_for, highlighter_factory};
 use crate::library::{OpenLibrary, SharedLibrary};
-use crate::live::{LiveEdited, LiveNote, LiveRequest, map_through};
+use crate::live::{LiveEdited, LiveNote, LiveRequest, NOT_TEXT, map_through};
 use crate::math_view::{Formulas, formulas_for};
 use crate::note_list::SCROLL_GUTTER;
 use crate::note_rows::away_mark;
@@ -767,6 +770,39 @@ impl NoteView {
     pub fn copy_code_at_caret(&self, cx: &mut Context<Self>) {
         if let Some(live) = &self.live_note {
             live.update(cx, |live, cx| live.copy_code_at_caret(cx));
+        }
+    }
+
+    pub fn takes_formats(&self) -> bool {
+        self.editable && (self.live_note.is_some() || self.shows_markdown_source())
+    }
+
+    pub fn body_is_focused(&self, window: &Window, cx: &App) -> bool {
+        match &self.live_note {
+            Some(live) => gpui_kit::Focusable::focus_handle(live.read(cx), cx).is_focused(window),
+            None => self.shows_source && gpui_kit::Focusable::focus_handle(self.source.read(cx), cx).is_focused(window),
+        }
+    }
+
+    pub fn format(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.takes_formats() {
+            return;
+        }
+        if let Some(live) = &self.live_note {
+            live.update(cx, |live, cx| live.format(&format, cx));
+        } else if !self.edit_source(window, cx, |text, selection| toggle(text, &parse_with_tags(text), selection, &format)) {
+            cx.emit(LiveRequest::Notice(NOT_TEXT));
+        }
+    }
+
+    pub fn selection_place(&self, cx: &App) -> Option<Bounds<Pixels>> {
+        match &self.live_note {
+            Some(live) => live.read(cx).selection_place(),
+            None => {
+                let source = self.source.read(cx);
+                let at = source.selected_range().start;
+                self.shows_source.then(|| source.range_to_bounds(&(at..at))).flatten()
+            }
         }
     }
 

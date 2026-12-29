@@ -37,6 +37,9 @@ pub enum Act {
     DashboardLayout(Layout),
     DashboardSort(DashboardSort),
     AttachFiles,
+    Underline,
+    Highlight,
+    TextColor,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +80,7 @@ pub struct Facts {
     pub shows_source: bool,
     pub attaches: bool,
     pub code_at_caret: bool,
+    pub takes_formats: bool,
     pub folders: Vec<FolderFact>,
     pub tags: Vec<String>,
     pub history_on: bool,
@@ -136,7 +140,7 @@ fn other_sort(facts: &Facts, sort: DashboardSort) -> bool {
     facts.dashboard.is_some_and(|view| view.sort != sort)
 }
 
-pub const REGISTRY: [Entry; 42] = [
+pub const REGISTRY: [Entry; 45] = [
     Entry::One(Spec {
         id: "filter-list",
         group: "Go to",
@@ -216,6 +220,36 @@ pub const REGISTRY: [Entry; 42] = [
         title: |_| "Copy code block".to_owned(),
         ok: |f| f.code_at_caret,
         act: || Act::CopyCode,
+    }),
+    Entry::One(Spec {
+        id: "underline",
+        group: "This note",
+        icon: "icons/underline.svg",
+        keys: "Ctrl+U",
+        keywords: "format selection text",
+        title: |_| "Underline".to_owned(),
+        ok: |f| f.takes_formats,
+        act: || Act::Underline,
+    }),
+    Entry::One(Spec {
+        id: "highlight",
+        group: "This note",
+        icon: "icons/highlighter.svg",
+        keys: "",
+        keywords: "format selection text mark marker colour color background",
+        title: |_| "Highlight".to_owned(),
+        ok: |f| f.takes_formats,
+        act: || Act::Highlight,
+    }),
+    Entry::One(Spec {
+        id: "text-colour",
+        group: "This note",
+        icon: "icons/palette.svg",
+        keys: "",
+        keywords: "format selection color red orange green blue purple grey",
+        title: |_| "Text colour…".to_owned(),
+        ok: |f| f.takes_formats,
+        act: || Act::TextColor,
     }),
     Entry::One(Spec {
         id: "botBtn",

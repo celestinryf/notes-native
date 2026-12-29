@@ -21,6 +21,7 @@ use notes_core::panes::Pane;
 use notes_core::sorting::SortKey;
 use notes_core::store::NoteInput;
 use notes_core::store::{FolderNode, ListOpts};
+use notes_core::tag_edit::Format;
 use notes_core::text::derive_title;
 use serde_json::json;
 
@@ -806,7 +807,7 @@ impl NotesWindow {
             self.open_note_history(window, cx);
         } else if id == Some("attachBtn") {
             self.act(Act::AttachFiles, window, cx);
-        } else if let Some(id) = id {
+        } else if let Some(id) = id.filter(|id| *id != "underline" || self.note_view.read(cx).body_is_focused(window, cx)) {
             self.run_command(id, window, cx);
         } else {
             return;
@@ -842,6 +843,7 @@ impl NotesWindow {
             shows_source: self.note_view.read(cx).shows_markdown_source(),
             attaches: !self.dashboard.read(cx).is_open() && self.note_view.read(cx).is_editable(),
             code_at_caret: !self.dashboard.read(cx).is_open() && self.note_view.read(cx).has_code_at_caret(cx),
+            takes_formats: !self.dashboard.read(cx).is_open() && self.note_view.read(cx).takes_formats(),
             folders,
             tags: sidebar.tags().iter().map(|tag| tag.tag.clone()).collect(),
             history_on: self.library.borrow().is_writable() && self.library_dialog.read(cx).status().is_some_and(|s| s.enabled && s.available != Some(false)),
@@ -903,6 +905,9 @@ impl NotesWindow {
                 }
             }
             Act::CopyCode => self.note_view.update(cx, |view, cx| view.copy_code_at_caret(cx)),
+            Act::Underline => self.note_view.update(cx, |view, cx| view.format(Format::Underline, window, cx)),
+            Act::Highlight => self.note_view.update(cx, |view, cx| view.format(Format::Highlight, window, cx)),
+            Act::TextColor => self.open_color_menu(window, cx),
             Act::KeepOut => {
                 if let Some(note) = self.current_note(cx) {
                     self.set_keep_out(&note.id, !note.keep_out_of_history, true, cx);

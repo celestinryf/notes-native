@@ -112,6 +112,7 @@ fn flatten(inlines: &[Inline], out: &mut Vec<Value>) {
             InlineKind::Math { latex, .. } => out.push(pair("math_inline", latex)),
             InlineKind::EscapedDollar => out.push(pair("math_dollar", "$")),
             InlineKind::Html { html } => out.push(pair("html_inline", html)),
+            InlineKind::Tag { .. } | InlineKind::TagBreak => unreachable!("parse alone never pairs tags"),
         }
     }
 }
