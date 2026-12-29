@@ -292,8 +292,7 @@ impl NotesWindow {
             LibraryEvent::Pulled => {
                 this.refresh_theme(cx);
                 this.apply_system(window, cx);
-                this.note_list.update(cx, |list, cx| list.refresh(cx));
-                this.warn_if_typed_over(window, cx);
+                this.reload_notes(window, cx);
                 this.read_documents(cx);
             }
             LibraryEvent::SignInRejected => this.sign_in_rejected(window, cx),
