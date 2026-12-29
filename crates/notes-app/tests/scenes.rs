@@ -58,6 +58,7 @@ mod scenes {
     use super::sample_png::{sample_png, write_sample_png};
     use notes_core::attachments::data_uri;
     use notes_core::bot::BotEvent;
+    use notes_core::crash::CrashFolder;
     use notes_core::dashboard::{CardSize, Layout};
     use notes_core::git::Git;
     use notes_core::github::{DryMode, GitHubSession};
@@ -197,7 +198,12 @@ mod scenes {
         Shot { name: "trash-empty", library: Library::Writable, size: FULL, scene: list_empty, pointer: None, switch_view: false, hover: false },
         Shot { name: "trash-confirm", library: Library::FullTrash, size: FULL, scene: trash_confirm, pointer: None, switch_view: false, hover: false },
         Shot { name: "trash-confirm-filtered", library: Library::FullTrash, size: FULL, scene: trash_confirm_filtered, pointer: None, switch_view: false, hover: false },
+        Shot { name: "crash-toast", library: Library::Writable, size: FULL, scene: crash_toast, pointer: None, switch_view: false, hover: false },
         Shot { name: "band-pinned", library: Library::Writable, size: FULL, scene: band_pinned, pointer: None, switch_view: false, hover: false },
+        Shot { name: "title-focused", library: Library::Writable, size: FULL, scene: title_focused, pointer: None, switch_view: false, hover: false },
+        Shot { name: "title-long", library: Library::Writable, size: FULL, scene: title_long, pointer: None, switch_view: false, hover: false },
+        Shot { name: "tags-focused", library: Library::Writable, size: FULL, scene: tags_focused, pointer: None, switch_view: false, hover: false },
+        Shot { name: "tags-empty", library: Library::Writable, size: FULL, scene: tags_empty, pointer: None, switch_view: false, hover: false },
     ];
 
     fn session_for(shot: &str) -> Arc<GitHubSession> {
@@ -469,6 +475,28 @@ mod scenes {
         view.open_note("n-plan", false, window, cx);
     }
 
+    fn title_focused(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_q4_planning(view, window, cx);
+        window.activate_window();
+        view.note_view().update(cx, |note, cx| note.focus_title(window, cx));
+    }
+
+    fn title_long(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-ideas", false, window, cx);
+        let title = view.note_view().read(cx).title_field().clone();
+        title.update(cx, |field, cx| field.set_value("Ideas for the garden, the fence, the herb bed and what to plant before the first frost", window, cx));
+    }
+
+    fn tags_focused(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_q4_planning(view, window, cx);
+        window.activate_window();
+        view.note_view().update(cx, |note, cx| note.focus_tags(window, cx));
+    }
+
+    fn tags_empty(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-ideas", false, window, cx);
+    }
+
     fn more_menu(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         open_q4_planning(view, window, cx);
         view.toggle_more(window, cx);
@@ -505,6 +533,14 @@ mod scenes {
             type_filter(view, "packing", window, cx);
             cx.defer_in(window, |view, window, cx| view.ask_empty_trash(window, cx));
         });
+    }
+
+    fn crash_toast(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_q4_planning(view, window, cx);
+        let crashes = CrashFolder::new(&data_dir(view));
+        crashes.save(SCENE_NOW, true, "crash").expect("the crash file is written");
+        window.activate_window();
+        view.tell_of_crash(crashes.unseen(), window, cx);
     }
 
     fn band_pinned(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
