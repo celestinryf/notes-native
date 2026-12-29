@@ -118,7 +118,7 @@ impl NotesWindow {
         library.store.get(id).filter(|note| library.is_writable() && !note.is_trashed()).cloned()
     }
 
-    fn notes_changed(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn notes_changed(&mut self, cx: &mut Context<Self>) {
         let library = self.library.clone();
         self.sidebar.update(cx, |sidebar, cx| sidebar.reload(&library.borrow().store, cx));
         self.note_list.update(cx, |list, cx| list.refresh(cx));

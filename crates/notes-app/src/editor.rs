@@ -24,8 +24,8 @@ use notes_core::link_dialog::NOTE_SCHEME;
 use notes_core::locale::system_locale;
 use notes_core::model::Note;
 use notes_core::source_edit::{self, Edit, front_matter_lines, position};
-use notes_core::store::{NotePatch, StoreError};
-use notes_core::text::{count_lines, count_words};
+use notes_core::store::{CONFLICT, NotePatch, StoreError};
+use notes_core::text::{count_lines, count_words, derive_title, truncate};
 
 use crate::highlight::{Syntax, grammar_for, highlighter_factory};
 use crate::library::{OpenLibrary, SharedLibrary};
@@ -276,6 +276,26 @@ pub struct NoteSaved {
     pub id: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConflictKept {
+    pub id: String,
+    pub copy_id: String,
+    pub message: String,
+    pub shown: bool,
+}
+
+pub const CONFLICT_TITLE_MAX: usize = 30;
+pub const NOTE_GONE_FOR_COPY: &str = "the note is no longer in the library";
+pub const OPEN_COPY: &str = "Open";
+
+pub fn conflict_message(title: &str, copy_title: &str) -> String {
+    format!(
+        "\"{}\" changed outside Notes while you were typing. Your text is in \"{}\".",
+        truncate(title, CONFLICT_TITLE_MAX),
+        truncate(copy_title, CONFLICT_TITLE_MAX)
+    )
+}
+
 pub const PICTURE_FAILED: &str = "Could not add the picture: ";
 
 pub fn picture_error_text(err: &StoreError) -> String {
@@ -395,6 +415,7 @@ pub struct NoteView {
     error: Option<String>,
     dirty: bool,
     pending: BTreeMap<String, String>,
+    copied: BTreeMap<String, String>,
     save_timer: Option<Task<()>>,
     retry_timer: Option<Task<()>>,
     counting: Option<Task<()>>,
@@ -420,6 +441,7 @@ pub struct NoteView {
 }
 
 impl EventEmitter<NoteSaved> for NoteView {}
+impl EventEmitter<ConflictKept> for NoteView {}
 impl EventEmitter<LiveRequest> for NoteView {}
 
 impl NoteView {
@@ -489,6 +511,7 @@ impl NoteView {
             error: None,
             dirty: false,
             pending: BTreeMap::new(),
+            copied: BTreeMap::new(),
             save_timer: None,
             retry_timer: None,
             counting: None,
@@ -972,6 +995,21 @@ impl NoteView {
         if self.has_unsaved() {
             return Reloaded::Kept(now.title.clone());
         }
+        self.reshow(&now, window, cx);
+        Reloaded::Shown
+    }
+
+    pub fn show_disk_version(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.note.as_ref().is_none_or(|n| n.id != id) || self.dirty {
+            return;
+        }
+        let now = self.library.borrow().store.get(id).cloned();
+        if let Some(now) = now {
+            self.reshow(&now, window, cx);
+        }
+    }
+
+    fn reshow(&mut self, now: &Arc<Note>, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self.live_note.as_ref().is_some_and(|live| gpui_kit::Focusable::focus_handle(live.read(cx), cx).contains_focused(window, cx));
         let selection = self.selection(cx);
         self.note = None;
@@ -988,7 +1026,6 @@ impl NoteView {
             self.focus_body(window, cx);
         }
         cx.notify();
-        Reloaded::Shown
     }
 
     pub fn flush(&mut self, cx: &mut Context<Self>) -> bool {
@@ -1013,6 +1050,18 @@ impl NoteView {
                 cx.notify();
                 true
             }
+            Err(err) if err.code == CONFLICT => {
+                let kept = self.keep_conflict(&id, &text, cx);
+                if kept {
+                    self.dirty = false;
+                    self.save = SaveState::Saved;
+                    self.error = None;
+                } else {
+                    self.save = SaveState::Failed;
+                }
+                cx.notify();
+                kept
+            }
             Err(err) => {
                 self.save = SaveState::Failed;
                 self.error = Some(save_error_text(&err.message));
@@ -1026,6 +1075,40 @@ impl NoteView {
         }
     }
 
+    fn keep_conflict(&mut self, id: &str, text: &str, cx: &mut Context<Self>) -> bool {
+        let failed = |this: &mut Self, message: &str, cx: &mut Context<Self>| {
+            this.error = Some(save_error_text(message));
+            this.pending.insert(id.to_owned(), text.to_owned());
+            if this.retry_timer.is_none() {
+                this.schedule_retry(cx);
+            }
+            false
+        };
+        let title = self.library.borrow().store.get(id).map(|n| derive_title(&n.title, &n.body));
+        let Some(title) = title else { return failed(self, NOTE_GONE_FOR_COPY, cx) };
+        if self.copied.get(id).is_none_or(|copy| self.library.borrow().store.get(copy).is_none()) {
+            let made = self.library.borrow_mut().store.keep_conflict_copy(id, text);
+            match made {
+                Ok(Some(copy)) => {
+                    self.copied.insert(id.to_owned(), copy.id.clone());
+                }
+                Ok(None) => return failed(self, NOTE_GONE_FOR_COPY, cx),
+                Err(err) => return failed(self, &err.message, cx),
+            }
+        }
+        let reread = self.library.borrow_mut().store.refresh_file_note(id);
+        if let Err(err) = reread {
+            return failed(self, &err.message, cx);
+        }
+        let Some(copy_id) = self.copied.remove(id) else { return false };
+        self.pending.remove(id);
+        let copy_title = self.library.borrow().store.get(&copy_id).map(|n| derive_title(&n.title, &n.body)).unwrap_or_default();
+        let shown = self.note.as_ref().is_some_and(|n| n.id == id);
+        cx.emit(NoteSaved { id: id.to_owned() });
+        cx.emit(ConflictKept { id: id.to_owned(), copy_id, message: conflict_message(&title, &copy_title), shown });
+        true
+    }
+
     fn schedule_retry(&mut self, cx: &mut Context<Self>) {
         self.retry_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_RETRY).await;
@@ -1035,6 +1118,14 @@ impl NoteView {
 
     fn retry(&mut self, cx: &mut Context<Self>) {
         self.retry_timer = None;
+        let failed = !self.flush_all(cx);
+        if failed && self.retry_timer.is_none() {
+            self.schedule_retry(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn flush_all(&mut self, cx: &mut Context<Self>) -> bool {
         let current = self.note.as_ref().map(|n| n.id.clone());
         let mut failed = false;
         if self.dirty {
@@ -1048,16 +1139,14 @@ impl NoteView {
                     self.pending.remove(&id);
                     cx.emit(NoteSaved { id });
                 }
+                Err(err) if err.code == CONFLICT => failed |= !self.keep_conflict(&id, &body, cx),
                 Err(err) => {
                     failed = true;
                     self.error = Some(save_error_text(&err.message));
                 }
             }
         }
-        if failed && self.retry_timer.is_none() {
-            self.schedule_retry(cx);
-        }
-        cx.notify();
+        !failed
     }
 
     pub fn has_unsaved(&self) -> bool {

@@ -38,6 +38,7 @@ pub use scan::{ScanOpts, VaultScan};
 use vaults::ONLY_WITHIN_VAULT;
 
 pub const SCHEMA_VERSION: i64 = 2;
+pub const CONFLICT: &str = "ECONFLICT";
 pub const MAX_BACKUPS: usize = 10;
 pub const BACKUP_MIN_INTERVAL_MS: i64 = 10 * 60 * 1000;
 const SNIPPET_LENGTH: usize = 120;
@@ -1288,7 +1289,7 @@ impl Store {
                 if disk_mtime.is_some() && disk_mtime != next.file_mtime {
                     let on_disk = file_steps::read_text(&*self.disk, Path::new(&path)).ok().map(|t| t.body);
                     if on_disk.as_deref() != Some(next.body.as_str()) && on_disk.as_deref() != Some(body) {
-                        return Err(StoreError::new("ECONFLICT", "This file changed on disk since it was opened."));
+                        return Err(StoreError::new(CONFLICT, "This file changed on disk since it was opened."));
                     }
                 }
             }
@@ -1433,6 +1434,43 @@ impl Store {
         let file_name = note.file_path.as_deref().map(crate::vault_files::base_name).unwrap_or("");
         let title = if note.title.is_empty() { file_name } else { &note.title };
         self.create(copy(format!("{title} (copy)"), Some(false), note.folder_id.clone())).map(Some)
+    }
+
+    pub fn conflict_title(&self, title: &str) -> String {
+        let stamp = crate::history::stamp_of(self.now());
+        (1..)
+            .map(|n: u64| {
+                let count = if n > 1 { format!(" {n}") } else { String::new() };
+                format!("{title} (conflict {stamp}{count})")
+            })
+            .find(|candidate| !self.library.notes.iter().any(|n| !n.is_trashed() && n.title == *candidate))
+            .unwrap_or_default()
+    }
+
+    pub fn keep_conflict_copy(&mut self, id: &str, text: &str) -> StoreResult<Option<Arc<Note>>> {
+        let Some(note) = self.get(id).cloned() else { return Ok(None) };
+        let folder = note.folder_id.as_deref().and_then(|fid| self.get_folder(fid)).cloned();
+        let file_name = note.file_path.as_deref().map(crate::vault_files::base_name).unwrap_or("");
+        let named = if note.title.is_empty() && note.vault_id.is_none() { file_name } else { &note.title };
+        let title = self.conflict_title(&derive_title(named, &note.body));
+        let tags = if tags_in_file(&note) { Vec::new() } else { note.tags.clone() };
+        let copy = |folder_id: Option<String>| NoteInput {
+            title: Some(title.clone()),
+            body: Some(text.to_owned()),
+            tags: Some(Tags::List(tags.clone())),
+            folder_id,
+            pinned: Some(false),
+            remind_at: None,
+            keep_out_of_history: Some(note.keep_out_of_history),
+        };
+        if self.is_home(note.vault_id.as_deref()) {
+            return self.create_home_note(copy(None), folder.as_ref()).map(Some);
+        }
+        if let Some(f) = folder.as_ref().filter(|f| note.vault_id.is_some() && f.vault_id.is_some() && f.dir_path.is_some()) {
+            return self.create_vault_note(&f.id, copy(None)).map(Some);
+        }
+        let library_folder = folder.filter(|f| f.vault_id.is_none()).map(|f| f.id);
+        self.create(copy(library_folder)).map(Some)
     }
 
     pub fn trash(&mut self, id: &str) -> StoreResult<Option<Arc<Note>>> {
