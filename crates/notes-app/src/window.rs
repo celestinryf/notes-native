@@ -63,9 +63,11 @@ use crate::toast::{Action, Toast};
 
 mod dashboards;
 mod note_actions;
+mod teach;
 
 pub use dashboards::NOT_SAVED;
 pub use note_actions::{FileCall, FileCalls, MENU_LABEL, NOT_COPIED, NOT_MOVED};
+pub use teach::{NO_HOME, REPLACE, REPLACE_TITLE, TAUGHT, TEACH, TEACH_TITLE};
 
 pub const TITLE: &str = "Notes";
 pub const CONTROL_READ_ONLY: &str = "This library is open read-only, so it cannot be changed.";
@@ -212,6 +214,7 @@ pub struct NotesWindow {
     more_bounds: Option<Bounds<Pixels>>,
     more_wanted: bool,
     files: FileCalls,
+    home: Option<PathBuf>,
     dates: Dates,
     tabs: Tabs,
     tab_scroll: ScrollHandle,
@@ -405,6 +408,7 @@ impl NotesWindow {
             more_bounds: None,
             more_wanted: false,
             files: Rc::new(FileCall::run),
+            home: notes_core::claude_bin::home_dir(),
             dates: Dates::system(),
             tabs,
             tab_scroll: ScrollHandle::new(),
@@ -873,6 +877,8 @@ impl NotesWindow {
             Act::Sync => self.sync_now(cx),
             Act::NoteHistory => self.open_note_history(window, cx),
             Act::Bot => self.toggle_bot(window, cx),
+            Act::BackUpWithBot => self.back_up_with_bot(window, cx),
+            Act::TeachClaude => self.ask_teach(window, cx),
             Act::CopyCode => self.note_view.update(cx, |view, cx| view.copy_code_at_caret(cx)),
             Act::KeepOut => {
                 if let Some(note) = self.current_note(cx) {
@@ -914,6 +920,12 @@ impl NotesWindow {
         if !open {
             self.focus.focus(window, cx);
         }
+        cx.notify();
+    }
+
+    pub fn back_up_with_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.tabs.current().map(str::to_owned);
+        self.bot_panel.update(cx, |panel, cx| panel.request_backup(current.as_deref(), window, cx));
         cx.notify();
     }
 

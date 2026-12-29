@@ -8,10 +8,12 @@ use gpui_kit::{
     AnyElement, App, BoxShadow, ClickEvent, Context, Div, Entity, EventEmitter, Focusable as _, FontWeight, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent, Pixels,
     Render, Role, ScrollHandle, SharedString, StyledText, Task, TestSupportExt as _, Toggled, Window, div, point, relative, svg,
 };
+use notes_core::agent::NotesCtl;
 use notes_core::bot::{self, AuthCheck, BotEvent, Prepared, Request, Run, ScopeKind};
 use notes_core::claude_bin::Spec;
 use notes_core::store::ScanOpts;
 
+use crate::control_host::Control;
 use crate::library::SharedLibrary;
 use crate::settings_dialog::check_box;
 use crate::theme::{
@@ -28,6 +30,7 @@ pub const CLOSE: &str = "Close the Claude Code panel";
 pub const CLOSE_TIP: &str = "Close (Ctrl+Shift+A)";
 pub const PROMPT_LABEL: &str = "What should Claude do with your notes?";
 pub const PLACEHOLDER: &str = "What should Claude do with your notes? e.g. \u{201c}Summarise this note into five bullets at the top\u{201d}, \u{201c}Create a weekly review note from everything tagged work\u{201d}. Ctrl+Enter runs.";
+pub const BACKUP_REQUEST: &str = "Set up the GitHub backup for my notes. Check what is missing first, then ask me whether to use a repository I have or make a new one.";
 pub const POLL: Duration = Duration::from_millis(50);
 pub const PANEL_SHARE: f32 = 0.45;
 pub const SCOPE_SHARE: f32 = 0.4;
@@ -60,6 +63,7 @@ pub struct BotPanel {
     prompt: Entity<TextareaState>,
     open: bool,
     allow_edits: bool,
+    backs_up_from: Option<String>,
     note: Option<String>,
     scope: ScopeKind,
     output: Vec<(Line, String)>,
@@ -68,6 +72,7 @@ pub struct BotPanel {
     run: Option<Run>,
     vault_id: Option<String>,
     claude: Option<PathBuf>,
+    notes: Option<NotesCtl>,
     auth: AuthCheck,
     scroll: ScrollHandle,
     work: Option<Task<()>>,
@@ -82,6 +87,7 @@ impl BotPanel {
             prompt,
             open: false,
             allow_edits: true,
+            backs_up_from: None,
             note: None,
             scope: ScopeKind::Home,
             output: Vec::new(),
@@ -90,6 +96,7 @@ impl BotPanel {
             run: None,
             vault_id: None,
             claude: bot::claude_override(),
+            notes: None,
             auth: AuthCheck::default(),
             scroll: ScrollHandle::new(),
             work: None,
@@ -126,6 +133,23 @@ impl BotPanel {
 
     pub fn set_claude(&mut self, claude: Option<PathBuf>) {
         self.claude = claude;
+    }
+
+    pub fn set_notes_ctl(&mut self, notes: Option<NotesCtl>) {
+        self.notes = notes;
+    }
+
+    pub fn notes_ctl(&self, cx: &App) -> Option<NotesCtl> {
+        let served = || cx.try_global::<Control>().and_then(|_| std::env::current_exe().ok());
+        self.notes.clone().or_else(|| served().map(|exe| NotesCtl { exe, data_dir: self.library.borrow().store.dir.clone() }))
+    }
+
+    pub fn backs_up(&self) -> bool {
+        self.backs_up_from.is_some()
+    }
+
+    fn remote(&self) -> String {
+        self.library.borrow().store.settings().git_remote.clone()
     }
 
     pub fn is_open(&self) -> bool {
@@ -168,6 +192,18 @@ impl BotPanel {
         self.prompt.update(cx, |prompt, cx| prompt.set_value(text, window, cx));
     }
 
+    pub fn request_backup(&mut self, note: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle(Some(true), note, window, cx);
+        self.backs_up_from = Some(self.remote());
+        self.prompt.update(cx, |prompt, cx| {
+            if prompt.value() != BACKUP_REQUEST {
+                prompt.replace_all(BACKUP_REQUEST, window, cx);
+            }
+            prompt.focus_handle(cx).focus(window, cx);
+        });
+        cx.notify();
+    }
+
     pub fn set_allow_edits(&mut self, on: bool, cx: &mut Context<Self>) {
         self.allow_edits = on;
         cx.notify();
@@ -187,8 +223,12 @@ impl BotPanel {
         self.open = open;
         if open {
             self.set_note(note, cx);
+            if self.prompt_text(cx) == BACKUP_REQUEST {
+                self.backs_up_from = Some(self.remote());
+            }
             self.prompt.read(cx).focus_handle(cx).focus(window, cx);
         } else {
+            self.backs_up_from = None;
             cx.emit(BotPanelEvent::Closed);
         }
         cx.notify();
@@ -244,8 +284,10 @@ impl BotPanel {
         let node = bot::node_for(claude.as_ref());
         let allow_edits = self.allow_edits;
         let env = bot::process_env();
+        let notes = self.notes_ctl(cx);
+        let backs_up = self.backs_up();
         if !writable || prompt.trim().is_empty() || claude.is_none() {
-            let request = Request { prompt: &prompt, allow_edits, writable, running: false, claude, node, env };
+            let request = Request { prompt: &prompt, allow_edits, writable, running: false, claude, node, env, notes, backs_up };
             let refused = bot::prepare(request, target, &self.auth);
             self.prepared(refused, cx);
             return;
@@ -255,7 +297,7 @@ impl BotPanel {
         self.cancelled = false;
         cx.notify();
         let preparing = cx.background_executor().spawn(async move {
-            let request = Request { prompt: &prompt, allow_edits, writable, running: false, claude, node, env };
+            let request = Request { prompt: &prompt, allow_edits, writable, running: false, claude, node, env, notes, backs_up };
             bot::prepare(request, target, &auth)
         });
         self.work = Some(cx.spawn(async move |this, cx| {
@@ -331,6 +373,9 @@ impl BotPanel {
                     None => self.push(Line::Meta, bot::end_line(code)),
                 }
                 self.run = None;
+                if self.backs_up_from.as_ref().is_some_and(|before| *before != self.remote()) {
+                    self.backs_up_from = None;
+                }
                 let vault_id = self.vault_id.take();
                 if let Some(id) = &vault_id
                     && self.library.borrow().is_writable()

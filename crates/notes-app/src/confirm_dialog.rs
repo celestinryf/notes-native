@@ -17,6 +17,7 @@ pub struct Question {
     pub title: String,
     pub detail: String,
     pub confirm: &'static str,
+    pub kind: ButtonKind,
 }
 
 type Run = Box<dyn FnOnce(&mut Window, &mut App)>;
@@ -129,7 +130,7 @@ impl Render for ConfirmDialog {
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.cancel(window, cx)))
             .test_support();
         let confirm = self
-            .button("confirm-run", question.confirm, ButtonKind::Danger, &self.confirm, window)
+            .button("confirm-run", question.confirm, question.kind, &self.confirm, window)
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                 if event.click_count() == 1 {
                     this.confirm(window, cx);

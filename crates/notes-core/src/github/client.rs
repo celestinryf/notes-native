@@ -189,13 +189,11 @@ impl GitHub {
         Some(Posted { status: r.status, body: parse_object(&r.text) })
     }
 
-    fn api(&self, token: &str, method: &'static str, path: &str, body: Option<String>) -> Option<HttpResponse> {
-        let mut headers = vec![
-            ("Accept", "application/vnd.github+json".to_owned()),
-            ("Authorization", format!("Bearer {token}")),
-            ("X-GitHub-Api-Version", "2022-11-28".to_owned()),
-            ("User-Agent", "notes-desktop".to_owned()),
-        ];
+    fn api(&self, token: Option<&str>, method: &'static str, path: &str, body: Option<String>) -> Option<HttpResponse> {
+        let mut headers = vec![("Accept", "application/vnd.github+json".to_owned()), ("X-GitHub-Api-Version", "2022-11-28".to_owned()), ("User-Agent", "notes-desktop".to_owned())];
+        if let Some(token) = token {
+            headers.push(("Authorization", format!("Bearer {token}")));
+        }
         if body.is_some() {
             headers.push(("Content-Type", "application/json".to_owned()));
         }
@@ -265,7 +263,7 @@ impl GitHub {
     }
 
     pub fn who_am_i(&self, token: &str) -> Result<String, Refusal> {
-        let Some(r) = self.api(token, "GET", "/user", None) else { return Err(Refusal::plain(UNREACHABLE)) };
+        let Some(r) = self.api(Some(token), "GET", "/user", None) else { return Err(Refusal::plain(UNREACHABLE)) };
         let b = parse_object(&r.text);
         if r.status == 401 {
             return Err(Refusal::rejected());
@@ -282,7 +280,7 @@ impl GitHub {
         let mut more = true;
         for page in 1..=REPO_PAGES {
             let path = format!("/user/repos?affiliation=owner&visibility={visibility}&sort=pushed&per_page=100&page={page}");
-            let Some(r) = self.api(token, "GET", &path, None) else { return Err(Refusal::plain(UNREACHABLE)) };
+            let Some(r) = self.api(Some(token), "GET", &path, None) else { return Err(Refusal::plain(UNREACHABLE)) };
             if r.status == 401 {
                 return Err(Refusal::rejected());
             }
@@ -297,6 +295,14 @@ impl GitHub {
             }
         }
         Ok((repos, more))
+    }
+
+    pub fn anyone_can_read(&self, owner_and_name: &str) -> Option<bool> {
+        match self.api(None, "GET", &format!("/repos/{owner_and_name}"), None)?.status {
+            200 => Some(true),
+            404 => Some(false),
+            _ => None,
+        }
     }
 
     pub fn private_repos(&self, token: &str) -> Result<Vec<Repo>, Refusal> {
@@ -317,7 +323,7 @@ impl GitHub {
             return Err(Refusal::plain(problem));
         }
         let body = serde_json::to_string(&NewRepo { name, private, auto_init: false, description: MADE_BY_NOTES }).unwrap_or_default();
-        let Some(r) = self.api(token, "POST", "/user/repos", Some(body)) else { return Err(Refusal::plain(UNREACHABLE)) };
+        let Some(r) = self.api(Some(token), "POST", "/user/repos", Some(body)) else { return Err(Refusal::plain(UNREACHABLE)) };
         if r.status == 401 {
             return Err(Refusal::rejected());
         }

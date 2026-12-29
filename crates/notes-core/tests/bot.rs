@@ -2,11 +2,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use notes_core::agent::{LOOK_ONLY, NotesCtl, allowed_commands, drive_lines, refused_commands};
 use notes_core::bot::{
     AuthCheck, BotEvent, CLAUDE_BIN_VAR, EDIT_TOOLS, EMPTY_PROMPT, IN_PROGRESS, INTRO, NEEDS_NODE, NOT_FOUND, READ_ONLY, READ_TOOLS, Request, ScopeKind, Target, bot_cwd_for,
     clean_env, decode_stream, end_line, find_claude, node_for, prepare, scope_line, spawn_run, start_line, working_line,
 };
 use notes_core::claude_bin::Spec;
+use notes_core::control::DATA_DIR_VAR;
 use notes_core::store::{LinkOpts, NoteInput, ScanOpts, Store};
 use serde_json::{Value, json};
 
@@ -64,7 +66,7 @@ fn env(extra: &[(&str, &str)]) -> Vec<(String, String)> {
 fn request<'a>(fake: &Fake, prompt: &'a str, allow_edits: bool, extra: &[(&str, &str)]) -> Request<'a> {
     let claude = spec(fake);
     let node = node_for(Some(&claude));
-    Request { prompt, allow_edits, writable: true, running: false, claude: Some(claude), node, env: env(extra) }
+    Request { prompt, allow_edits, writable: true, running: false, claude: Some(claude), node, env: env(extra), notes: None, backs_up: false }
 }
 
 fn target(dir: &Path, focus: Option<&str>) -> Target {
@@ -217,7 +219,7 @@ fn a_missing_claude_gives_notes_apps_message_and_other_refusals_come_first() {
     let missing = temp("notes-no-claude-");
     assert_eq!(find_claude(Some(&missing.path().join("claude"))), None, "an override naming no file finds nothing");
     let dir = temp("notes-bot-cwd-");
-    let base = || Request { prompt: "Tidy", allow_edits: true, writable: true, running: false, claude: None, node: None, env: Vec::new() };
+    let base = || Request { prompt: "Tidy", allow_edits: true, writable: true, running: false, claude: None, node: None, env: Vec::new(), notes: None, backs_up: false };
     let auth = AuthCheck::default();
     assert_eq!(prepare(base(), Ok(target(dir.path(), None)), &auth).err().as_deref(), Some(NOT_FOUND));
     assert_eq!(
@@ -300,4 +302,33 @@ fn text_split_inside_a_character_streams_whole() {
     assert!(decode_stream(&parts).iter().all(|s| !s.contains('\u{fffd}')), "no piece carries half a character");
     assert_eq!(decode_stream(&[b"ok\xff"]).concat(), "ok\u{fffd}", "a byte that is never valid is replaced");
     assert_eq!(decode_stream(&[b"\xff\xe2\x98", b"\x83"]).concat(), "\u{fffd}\u{2603}", "a split character after a bad byte still comes out whole");
+}
+
+#[test]
+fn a_run_that_can_reach_notes_is_told_about_it_and_allowed_its_commands() {
+    let fake = fake();
+    let dir = temp("notes-bot-cwd-");
+    let notes = NotesCtl { exe: dir.path().join("app").join("notes"), data_dir: dir.path().join("data") };
+    let args_of = |allow_edits: bool, backs_up: bool, notes: Option<NotesCtl>| {
+        let prepared = prepare(Request { notes, backs_up, ..request(&fake, "Tidy", allow_edits, &[]) }, Ok(target(dir.path(), Some("Plan.md"))), &AuthCheck::default())
+            .expect("the run is prepared");
+        let start = prepared.launch.args.iter().position(|a| a == "-p").expect("a prompt");
+        (prepared.launch.args[start..].to_vec(), prepared.env)
+    };
+    let (args, env) = args_of(true, true, Some(notes.clone()));
+    assert_eq!(args[1], format!("{INTRO} {} The user is currently looking at \"Plan.md\".\n\nTask: Tidy", drive_lines(true, true, cfg!(windows))));
+    assert_eq!(args[6..8], ["--allowedTools".to_owned(), format!("{EDIT_TOOLS},{}", allowed_commands(true, true, cfg!(windows)).join(","))]);
+    assert_eq!(args[8..], ["--disallowedTools".to_owned(), refused_commands(true, true, cfg!(windows)).join(",")]);
+    assert!(env.contains(&(DATA_DIR_VAR.to_owned(), notes.data_dir.to_string_lossy().into_owned())));
+    let (args, _) = args_of(true, false, Some(notes.clone()));
+    assert_eq!(args[7], format!("{EDIT_TOOLS},{}", allowed_commands(true, false, cfg!(windows)).join(",")));
+    let (args, _) = args_of(false, true, Some(notes));
+    assert_eq!(args[7], format!("{READ_TOOLS},{}", allowed_commands(false, true, cfg!(windows)).join(",")));
+    assert!(args[1].contains(LOOK_ONLY));
+    let unreachable = NotesCtl { exe: dir.path().join("other"), data_dir: dir.path().to_path_buf() };
+    for notes in [None, Some(unreachable)] {
+        let (args, _) = args_of(true, true, notes);
+        assert_eq!(args[1], format!("{INTRO} The user is currently looking at \"Plan.md\".\n\nTask: Tidy"), "without notes ctl the prompt stays notes-app's");
+        assert_eq!(args[6..], ["--allowedTools", EDIT_TOOLS]);
+    }
 }

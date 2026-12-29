@@ -275,7 +275,7 @@ impl NotesWindow {
         &self.confirm
     }
 
-    fn ask(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static) {
+    pub(super) fn ask(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static) {
         if self.palette.read(cx).has_focus(window, cx) || window.focused(cx).is_none() {
             self.focus.focus(window, cx);
         }

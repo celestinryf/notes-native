@@ -288,6 +288,14 @@ impl GitHubSession {
         self.after_refusal(version, r)
     }
 
+    pub fn anyone_can_read(&self, remote: &str) -> Option<bool> {
+        if self.dry != DryMode::Off {
+            return Some(false);
+        }
+        let path = remote.strip_prefix("https://github.com/")?;
+        self.github.anyone_can_read(path.strip_suffix(".git").unwrap_or(path))
+    }
+
     pub fn all_repos(&self) -> Result<RepoList, Refusal> {
         let (Some(sign_in), version) = self.current() else { return Err(Refusal::plain(SIGN_IN_FIRST)) };
         if self.dry != DryMode::Off {

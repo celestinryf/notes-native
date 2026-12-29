@@ -71,6 +71,9 @@ impl Http for FakeGitHub {
             let granted = self.granted.load(Ordering::SeqCst);
             return answer(200, if granted { json!({ "access_token": "token-2" }) } else { json!({ "error": "authorization_pending" }) });
         }
+        if url.contains("/repos/you/") {
+            return answer(404, json!({}));
+        }
         if self.revoked.load(Ordering::SeqCst) {
             return answer(401, json!({ "message": "Bad credentials" }));
         }

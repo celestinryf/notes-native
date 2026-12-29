@@ -188,6 +188,8 @@ mod scenes {
         Shot { name: "github-code-copied", library: Library::Writable, size: FULL, scene: github_code_copied, pointer: None, switch_view: false, hover: false },
         Shot { name: "github-repo", library: Library::Writable, size: FULL, scene: github_repo, pointer: None, switch_view: false, hover: false },
         Shot { name: "bot-panel", library: Library::Writable, size: FULL, scene: bot_panel, pointer: None, switch_view: false, hover: false },
+        Shot { name: "bot-panel-backup", library: Library::Writable, size: FULL, scene: bot_panel_backup, pointer: None, switch_view: false, hover: false },
+        Shot { name: "teach-confirm", library: Library::Writable, size: FULL, scene: teach_confirm, pointer: None, switch_view: false, hover: false },
         Shot { name: "bot-panel-run", library: Library::Writable, size: FULL, scene: bot_panel_run, pointer: None, switch_view: false, hover: false },
         Shot { name: "more-menu", library: Library::Writable, size: FULL, scene: more_menu, pointer: None, switch_view: false, hover: false },
         Shot { name: "more-menu-vault-file", library: Library::Vault, size: FULL, scene: more_menu_vault_file, pointer: None, switch_view: false, hover: false },
@@ -912,6 +914,17 @@ mod scenes {
     fn bot_panel(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         view.open_note("n-plan", false, window, cx);
         view.toggle_bot(window, cx);
+    }
+
+    fn bot_panel_backup(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-plan", false, window, cx);
+        view.run_command("backup-with-claude", window, cx);
+    }
+
+    fn teach_confirm(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-plan", false, window, cx);
+        view.set_home(Some("/home/ana".into()));
+        view.run_command("teach-claude", window, cx);
     }
 
     fn bot_panel_run(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {

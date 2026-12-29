@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::agent::{self, NotesCtl};
 use crate::claude_bin::{self, Launch, Spec, check_subscription_auth, launch_spec, resolve_claude, resolve_node, subscription_env};
 use crate::process::hide_console;
 use crate::store::Store;
@@ -105,24 +106,32 @@ pub fn process_env() -> Vec<(String, String)> {
     std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect()
 }
 
-pub fn full_prompt(prompt: &str, focus: Option<&str>) -> String {
+pub fn full_prompt(prompt: &str, focus: Option<&str>, drive: Option<&str>) -> String {
+    let drive = drive.map(|lines| format!(" {lines}")).unwrap_or_default();
     let focus = focus.map(|f| format!(" The user is currently looking at \"{f}\".")).unwrap_or_default();
-    format!("{INTRO}{focus}\n\nTask: {prompt}")
+    format!("{INTRO}{drive}{focus}\n\nTask: {prompt}")
 }
 
-pub fn run_args(prompt: &str, focus: Option<&str>, allow_edits: bool) -> Vec<String> {
-    let tools = if allow_edits { EDIT_TOOLS } else { READ_TOOLS };
-    [
+pub fn run_args(prompt: &str, focus: Option<&str>, allow_edits: bool, backs_up: Option<bool>) -> Vec<String> {
+    let mut tools = vec![if allow_edits { EDIT_TOOLS } else { READ_TOOLS }.to_owned()];
+    let mut refused = Vec::new();
+    if let Some(backs_up) = backs_up {
+        tools.extend(agent::allowed_commands(allow_edits, backs_up, cfg!(windows)));
+        refused = vec!["--disallowedTools".to_owned(), agent::refused_commands(allow_edits, backs_up, cfg!(windows)).join(",")];
+    }
+    let drive = backs_up.map(|backs_up| agent::drive_lines(allow_edits, backs_up, cfg!(windows)));
+    let mut args = vec![
         "-p".to_owned(),
-        full_prompt(prompt, focus),
+        full_prompt(prompt, focus, drive.as_deref()),
         "--output-format".to_owned(),
         "text".to_owned(),
         "--permission-mode".to_owned(),
         "dontAsk".to_owned(),
         "--allowedTools".to_owned(),
-        tools.to_owned(),
-    ]
-    .into()
+        tools.join(","),
+    ];
+    args.extend(refused);
+    args
 }
 
 pub fn plan_name(plan: &str) -> String {
@@ -400,6 +409,8 @@ pub struct Request<'a> {
     pub claude: Option<Spec>,
     pub node: Option<PathBuf>,
     pub env: Vec<(String, String)>,
+    pub notes: Option<NotesCtl>,
+    pub backs_up: bool,
 }
 
 pub fn prepare(request: Request<'_>, target: Result<Target, String>, auth: &AuthCheck) -> Result<Prepared, String> {
@@ -417,7 +428,10 @@ pub fn prepare(request: Request<'_>, target: Result<Target, String>, auth: &Auth
     let env = clean_env(request.env);
     let plan = auth.ensure(&spec, request.node.as_deref(), &env)?;
     let target = target?;
-    let launch = launch_spec(&spec, &run_args(prompt, target.focus.as_deref(), request.allow_edits), request.node.as_deref()).ok_or_else(|| NEEDS_NODE.to_owned())?;
+    let reachable = request.notes.and_then(|notes| notes.reachable(&env));
+    let args = run_args(prompt, target.focus.as_deref(), request.allow_edits, reachable.is_some().then_some(request.backs_up));
+    let env = reachable.unwrap_or(env);
+    let launch = launch_spec(&spec, &args, request.node.as_deref()).ok_or_else(|| NEEDS_NODE.to_owned())?;
     Ok(Prepared { launch, target, plan, env })
 }
 

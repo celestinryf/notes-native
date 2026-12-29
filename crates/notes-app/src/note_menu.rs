@@ -6,6 +6,7 @@ use crate::band::Os;
 use crate::confirm_dialog::Question;
 use crate::menu::MenuItem;
 use crate::note_list::key_text;
+use crate::settings_dialog::ButtonKind;
 
 pub const PINNED: &str = "Pinned";
 pub const UNPINNED: &str = "Unpinned";
@@ -73,7 +74,7 @@ pub fn trashed_message(before: TrashSide, after: Option<TrashSide>, title: &str,
 }
 
 pub fn destroy_question(title: &str) -> Question {
-    Question { title: format!("Delete \"{}\" forever?", truncate(title, QUESTION_TITLE_LIMIT)), detail: NO_UNDO.to_owned(), confirm: DELETE_FOREVER }
+    Question { title: format!("Delete \"{}\" forever?", truncate(title, QUESTION_TITLE_LIMIT)), detail: NO_UNDO.to_owned(), confirm: DELETE_FOREVER, kind: ButtonKind::Danger }
 }
 
 fn counted_notes(count: usize) -> String {
@@ -82,7 +83,7 @@ fn counted_notes(count: usize) -> String {
 
 pub fn empty_question(count: usize, filtered: bool) -> Question {
     let (scope, confirm) = if filtered { ("matching your search", DELETE_FOREVER) } else { ("in the trash", EMPTY_TRASH) };
-    Question { title: format!("Permanently delete {} {scope}?", counted_notes(count)), detail: NO_UNDO.to_owned(), confirm }
+    Question { title: format!("Permanently delete {} {scope}?", counted_notes(count)), detail: NO_UNDO.to_owned(), confirm, kind: ButtonKind::Danger }
 }
 
 pub fn emptied_message(deleted: usize, filtered: bool, left: usize) -> String {

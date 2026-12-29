@@ -2,7 +2,8 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub const DATA_DIR_ENV: &str = "NOTES_APP_DATA_DIR";
+pub use notes_core::control::DATA_DIR_VAR as DATA_DIR_ENV;
+
 pub const APP_FOLDER: &str = "notes-app";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

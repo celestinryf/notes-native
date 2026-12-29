@@ -12,6 +12,9 @@ pub const GIVE_NAME: &str = "Give name: the name of the new repository.";
 pub const PRIVATE_NOT_FLAG: &str = "private must be true or false.";
 pub const CONFIRMED_NOT_FLAG: &str = "confirmed must be true or false.";
 pub const HAS_COMMITS: &str = "That repository already has commits. Notes would bring its files into the notes folder and add the notes to it. Ask the person whether to use it, then send the command again with confirmed: true.";
+pub const IS_PUBLIC: &str =
+    "That repository is public, so anyone could read the notes in it. Ask the person whether they want that, then send the command again with confirmed: true.";
+pub const MAY_BE_PUBLIC: &str = "Notes could not see whether that repository is public. If it is, anyone could read the notes in it. Ask the person whether to use it, then send the command again with confirmed: true.";
 pub const ASK_ANYWAY: &str =
     "Notes could not see whether that repository already has commits. Ask the person whether to use it anyway, then send the command again with confirmed: true.";
 pub const HISTORY_OFF: &str = "History is off, so nothing is backed up. The person can turn it on in Notes, under History and sync.";
@@ -174,10 +177,19 @@ fn question_about(remote: &str, host: &dyn ControlHost) -> Option<String> {
     if parse_history_remote(&host.remote()).is_some_and(|current| current.eq_ignore_ascii_case(remote)) {
         return None;
     }
-    match host.look_at_remote(remote) {
+    let readable = host.github().map_or(Some(false), |session| session.anyone_can_read(remote));
+    let looked = host.look_at_remote(remote);
+    let public = match readable {
+        Some(true) => Some(IS_PUBLIC.to_owned()),
+        None if looked.is_ok() => Some(MAY_BE_PUBLIC.to_owned()),
+        _ => None,
+    };
+    let filled = match looked {
         Ok(refs) => refs.any.then(|| HAS_COMMITS.to_owned()),
         Err(error) => Some(format!("{} {ASK_ANYWAY}", remote_problem(&error))),
-    }
+    };
+    let questions: Vec<String> = public.into_iter().chain(filled).collect();
+    (!questions.is_empty()).then(|| questions.join(" "))
 }
 
 pub(super) fn set_remote(args: &Map<String, Value>, host: &dyn ControlHost) -> Reply {
