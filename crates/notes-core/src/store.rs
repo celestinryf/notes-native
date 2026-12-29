@@ -15,6 +15,7 @@ use crate::front_matter::file_keeps_tags;
 use crate::journal::{self, Journal};
 use crate::locale::system_locale;
 use crate::model::{Folder, Live, Note, Settings, Vault, clean_folder_name, folder_from, sanitize_folder, sanitize_note, sanitize_settings, sanitize_vault};
+use crate::office_text::OfficeError;
 use crate::recycle_bin::{Bin, Recycled, SystemBin};
 use crate::search::{match_excerpt, matches_query};
 use crate::sorting::{SortKey, Sortable, TextOrder, TitleOrder, sort_notes};
@@ -34,7 +35,7 @@ mod vaults;
 
 use dashboards::Kept;
 use file_steps::FileSteps;
-pub use linked::{FileRow, FileText, LinkOpts, NoFileText};
+pub use linked::{DocumentRead, DocumentReader, DocumentText, FileRow, FileText, LinkOpts, LinkedDocument, NoFileText};
 pub use move_home::{MoveReport, Renamed, RenamedKind};
 pub use related::{Related, RelatedItem};
 pub use scan::{ScanOpts, VaultScan};
@@ -81,6 +82,9 @@ impl std::error::Error for StoreError {}
 
 impl From<io::Error> for StoreError {
     fn from(err: io::Error) -> Self {
+        if let Some(office) = err.get_ref().and_then(|e| e.downcast_ref::<OfficeError>()) {
+            return Self::new(office.code, office.message.clone());
+        }
         let code = match err.kind() {
             _ if is_sharing_violation(&err) => "EBUSY",
             ErrorKind::NotFound => "ENOENT",

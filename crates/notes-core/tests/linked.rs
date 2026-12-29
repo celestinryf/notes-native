@@ -15,7 +15,11 @@ use tempfile::TempDir;
 #[path = "support/library.rs"]
 mod library;
 use library::Bench;
+#[path = "support/office.rs"]
+mod office;
 
+#[path = "linked/documents.rs"]
+mod documents;
 #[path = "linked/properties.rs"]
 mod properties;
 

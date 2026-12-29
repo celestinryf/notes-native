@@ -32,6 +32,10 @@ impl FileKind {
         [Self::Text, Self::Pdf, Self::Docx, Self::Sheet, Self::Image, Self::Binary].into_iter().find(|k| k.name() == name)
     }
 
+    pub fn is_document(self) -> bool {
+        matches!(self, Self::Docx | Self::Sheet)
+    }
+
     pub fn holds_text(self) -> bool {
         matches!(self, Self::Text | Self::Docx | Self::Sheet)
     }
@@ -161,7 +165,7 @@ fn markdown_ext() -> &'static regex::Regex {
     js_regex!(r"\.(md|markdown|mdx)$", "i")
 }
 
-fn kind_of_ext(ext: &str) -> Option<FileKind> {
+pub fn kind_of_ext(ext: &str) -> Option<FileKind> {
     if ext == "pdf" {
         Some(FileKind::Pdf)
     } else if WORD_EXT.contains(&ext) {
@@ -243,8 +247,12 @@ pub fn shares_as_markdown(f: FileRef<'_>, body: &str) -> bool {
     !holds_no_text(f, body) || f.kind != Some(FileKind::Image)
 }
 
+pub(crate) fn is_ooxml_ext(ext: &str) -> bool {
+    OOXML_EXT.contains(&ext)
+}
+
 pub fn is_ooxml_word_file(f: FileRef<'_>) -> bool {
-    f.kind == Some(FileKind::Docx) && f.path().is_some_and(|p| OOXML_EXT.contains(&ext_of(p).as_str()))
+    f.kind == Some(FileKind::Docx) && f.path().is_some_and(|p| is_ooxml_ext(&ext_of(p)))
 }
 
 pub fn image_base_for(file_path: &str) -> Option<String> {
