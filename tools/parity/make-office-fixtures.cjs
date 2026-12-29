@@ -33,7 +33,7 @@ const MC = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
 const PACKAGE = 'http://schemas.openxmlformats.org/package/2006/relationships';
 
 const WORDS = ['alpha', 'Beta', 'caf\u00e9', '\u6f22\u5b57', '\ud83d\ude00', 'a &amp; b', '&lt;tag&gt;', '&#233;t&#xE9;', '  spaced  ', 'line\r\nbreak', 'lone\rreturn', 'next\u0085line', 'sep\u2028line', '&#13;', 'tab\tinside', '&quot;q&quot;', "it's", '', ' ', '1,200.50'];
-const SYMBOLS = ['F061', 'F057', 'f070', '0061', 'F04A', '56'];
+const SYMBOLS = ['F061', 'F057', 'f070', '0061', 'F04A', '56', 'F0B7', 'F0B3', 'F0E0', 'F0FC', '0020', 'F0FF', '1F'];
 
 function maker(w, usesNotes) {
   const e = (name, attrs, ...inside) => `<${w}${name}${attrs ? ' ' + attrs : ''}${inside.length ? '>' + inside.join('') + `</${w}${name}>` : '/>'}`;
@@ -48,7 +48,7 @@ function maker(w, usesNotes) {
     () => e('cr'),
     () => e('noBreakHyphen'),
     () => e('softHyphen'),
-    () => e('sym', `${at}font="${pick(['Symbol', 'SYMBOL'])}" ${at}char="${pick(SYMBOLS)}"`),
+    () => e('sym', `${at}font="${pick(['Symbol', 'SYMBOL', 'Wingdings', 'Wingdings 2', 'Wingdings 3', 'Webdings', 'Arial'])}" ${at}char="${pick(SYMBOLS)}"`),
     () => e('delText', '', 'gone'),
     () => e('fldChar', `${at}fldCharType="${pick(['begin', 'separate', 'end'])}"`),
     () => e('instrText', '', ' HYPERLINK "http://x.test" '),

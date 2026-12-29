@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::{Context, EventEmitter, Task};
+use notes_core::js;
 use notes_core::store::{DocumentRead, LinkedDocument, StoreError};
 
 use crate::library::SharedLibrary;
@@ -19,7 +20,12 @@ pub fn not_saved_text(err: &StoreError) -> String {
 }
 
 pub fn unread_text(err: &StoreError) -> String {
-    format!("Could not read the text of this file. {}", err.message)
+    let why = match err.code {
+        "EBUSY" => "Another program has it open.",
+        "EPERM" => "Notes is not allowed to open it.",
+        _ => &err.message,
+    };
+    format!("Notes could not read this file, so the text here may be out of date. {why}")
 }
 
 fn stays_unreadable(err: &StoreError) -> bool {
@@ -28,7 +34,7 @@ fn stays_unreadable(err: &StoreError) -> bool {
 
 pub struct DocumentTexts {
     library: SharedLibrary,
-    tried: HashMap<String, f64>,
+    tried: HashMap<String, (String, f64)>,
     reading: Option<Task<()>>,
     again: bool,
 }
@@ -59,7 +65,13 @@ impl DocumentTexts {
         if documents.is_empty() {
             return;
         }
-        let mut waiting: Vec<(LinkedDocument, Option<f64>)> = documents.into_iter().map(|d| (d.clone(), self.tried.get(&d.id).copied())).collect();
+        let mut waiting: Vec<(LinkedDocument, Option<f64>)> = documents
+            .into_iter()
+            .map(|d| {
+                let tried = self.tried.get(&d.id).filter(|(path, _)| *path == d.path).map(|(_, mtime)| *mtime);
+                (d, tried)
+            })
+            .collect();
         self.reading = Some(cx.spawn(async move |this, cx| {
             while !waiting.is_empty() {
                 let some: Vec<_> = waiting.drain(..AT_ONCE.min(waiting.len())).collect();
@@ -85,14 +97,15 @@ impl DocumentTexts {
         for (read, document) in read {
             let id = document.id.clone();
             match read {
-                DocumentRead::Unchanged => {}
-                DocumentRead::Missing => changed |= library.file_errors.remove(&id).is_some(),
+                DocumentRead::NotReadAgain => {}
+                DocumentRead::Missing | DocumentRead::UpToDate => changed |= library.file_errors.remove(&id).is_some(),
                 DocumentRead::Text(text) => {
-                    let mtime = text.mtime;
+                    let read_as_empty = js::trim(&text.body).is_empty().then_some((document.path.clone(), text.mtime));
                     match library.store.take_document_text(&document, text) {
                         Ok(taken) => {
-                            if library.store.get(&id).is_some_and(|n| n.file_mtime == Some(mtime)) {
-                                self.tried.insert(id.clone(), mtime);
+                            let is_kept = |mtime: f64| library.store.get(&id).is_some_and(|n| n.file_mtime == Some(mtime));
+                            if let Some(tried) = read_as_empty.filter(|(_, mtime)| is_kept(*mtime)) {
+                                self.tried.insert(id.clone(), tried);
                             }
                             changed |= library.file_errors.remove(&id).is_some() || taken;
                         }
@@ -101,7 +114,7 @@ impl DocumentTexts {
                 }
                 DocumentRead::Failed { mtime, error } => {
                     if stays_unreadable(&error) {
-                        self.tried.insert(id.clone(), mtime);
+                        self.tried.insert(id.clone(), (document.path.clone(), mtime));
                     }
                     let text = unread_text(&error);
                     changed |= library.file_errors.insert(id, text.clone()) != Some(text);

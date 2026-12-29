@@ -111,6 +111,7 @@ mod scenes {
         Shot { name: "tree-see-more", library: Library::LongFolder, size: FULL, scene: tree_see_more, pointer: None, switch_view: false, hover: false },
         Shot { name: "list-view-small", library: Library::Sample, size: SMALL, scene: list_view, pointer: None, switch_view: false, hover: false },
         Shot { name: "list-file-unread", library: Library::Documents, size: FULL, scene: list_view, pointer: Some(ON_UNREAD_FILE), switch_view: false, hover: true },
+        Shot { name: "list-file-unread-open", library: Library::Documents, size: FULL, scene: list_file_unread_open, pointer: None, switch_view: false, hover: false },
         Shot { name: "list-empty", library: Library::Sample, size: FULL, scene: list_empty, pointer: None, switch_view: false, hover: false },
         Shot { name: "two-tabs", library: Library::Sample, size: FULL, scene: two_tabs, pointer: None, switch_view: false, hover: false },
         Shot { name: "band", library: Library::Sample, size: FULL, scene: main, pointer: None, switch_view: false, hover: false },
@@ -856,6 +857,11 @@ mod scenes {
     fn list_view(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         open_q4_planning(view, window, cx);
         view.note_list().update(cx, |list, cx| list.set_mode(ListMode::Cards, cx));
+    }
+
+    fn list_file_unread_open(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        list_view(view, window, cx);
+        view.open_note("Quote.docx", false, window, cx);
     }
 
     fn tree_see_more(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {

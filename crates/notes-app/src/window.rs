@@ -126,6 +126,8 @@ struct Tip {
     theme: &'static Theme,
 }
 
+const TIP_MAX_W: Pixels = px(320.0);
+
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
@@ -141,6 +143,7 @@ impl Render for Tip {
             .font_family(FONT_SANS)
             .text_size(T_XS)
             .text_color(t.fg)
+            .max_w(TIP_MAX_W)
             .child(div().debug_selector(|| "tooltip-text".into()).child(self.text.clone()))
     }
 }

@@ -11,7 +11,7 @@ use notes_core::office_text::OfficeText;
 use notes_core::store::{DocumentRead, FileText, LinkedDocument, Store};
 
 use crate::library::{Bench, FaultyDisk};
-use crate::office::{cell, docx, ods, paragraph, xlsx};
+use crate::office::{self, cell, docx, ods, paragraph, xlsx};
 use crate::{disk_mtime as mtime, link};
 
 struct Files {
@@ -87,12 +87,12 @@ fn a_document_that_changed_is_read_away_from_the_library_and_then_saved_with_its
     let files = Files::new();
     files.put("report.docx", &docx(&paragraph("old words")), 0);
     let (mut store, id) = files.saved_by_notes_app("report.docx", "old words\n\n");
-    assert_eq!(store.document_reader().read(&only(&store), None), DocumentRead::Unchanged, "notes-app already read this version");
+    assert_eq!(store.document_reader().read(&only(&store), None), DocumentRead::UpToDate, "notes-app already read this version");
     let file = files.put("report.docx", &docx(&paragraph("new words")), 60);
     assert!(read_and_keep(&mut store));
     assert_eq!(body(&store, &id), ("new words\n\n".to_owned(), Some(mtime(&file))));
     assert_eq!(body(&files.bench.open(), &id), ("new words\n\n".to_owned(), Some(mtime(&file))), "the library file holds it");
-    assert_eq!(store.document_reader().read(&only(&store), None), DocumentRead::Unchanged);
+    assert_eq!(store.document_reader().read(&only(&store), None), DocumentRead::UpToDate);
 }
 
 #[test]
@@ -154,19 +154,16 @@ fn a_file_that_became_a_document_the_port_cannot_read_keeps_its_text_and_gives_u
 #[test]
 fn a_file_that_cannot_be_read_keeps_the_text_and_time_it_had_and_says_why() {
     let whole = docx(&paragraph("whole"));
-    for (bytes, words) in [
-        (&b""[..], "This is not a valid document (no zip directory)."),
-        (&whole[..whole.len() / 2], "This is not a valid document (no zip directory)."),
-        (&[0xd0, 0xcf, 0x11, 0xe0][..], "This is not a valid document (no zip directory)."),
-    ] {
+    let damaged = "This file is damaged or is not a real Office document.";
+    for bytes in [&b""[..], &whole[..whole.len() / 2], &[0xd0, 0xcf, 0x11, 0xe0]] {
         let files = Files::new();
         files.put("report.docx", &whole, 0);
         let (mut store, id) = files.saved_by_notes_app("report.docx", "what notes-app read");
         let before = body(&store, &id);
         let file = files.put("report.docx", bytes, 60);
         let read = store.document_reader().read(&only(&store), None);
-        assert_eq!(failed(read), (mtime(&file), "EZIP", words.to_owned()));
-        assert_eq!(store.document_reader().read(&only(&store), Some(mtime(&file))), DocumentRead::Unchanged, "the same version is not tried twice");
+        assert_eq!(failed(read), (mtime(&file), "EZIP", damaged.to_owned()));
+        assert_eq!(store.document_reader().read(&only(&store), Some(mtime(&file))), DocumentRead::NotReadAgain, "the same version is not tried twice");
         assert_eq!(store.refresh_file_note(&id).expect_err("a refresh fails").code, "EZIP");
         assert_eq!(body(&store, &id), before);
         assert_eq!(body(&files.bench.open(), &id), before, "nothing was saved over it");
@@ -233,7 +230,7 @@ fn a_file_saved_while_it_is_read_gives_no_text_until_the_next_look() {
     files.saved_by_notes_app("report.docx", "old\n\n");
     files.put("report.docx", &docx(&paragraph("new")), 60);
     let store = files.bench.open().with_file_text(Arc::new(SavedWhileRead(file.clone())));
-    assert_eq!(store.document_reader().read(&only(&store), None), DocumentRead::Unchanged);
+    assert_eq!(store.document_reader().read(&only(&store), None), DocumentRead::NotReadAgain);
     fs::remove_file(&file).expect("the file goes");
     assert_eq!(store.document_reader().read(&only(&store), None), DocumentRead::Missing);
 }
@@ -303,5 +300,36 @@ fn an_empty_document_is_saved_as_empty_because_that_is_what_it_says() {
     let file = files.put("report.docx", &docx(""), 60);
     assert!(read_and_keep(&mut store));
     assert_eq!(body(&store, &id), (String::new(), Some(mtime(&file))));
-    assert_eq!(store.document_reader().read(&only(&store), Some(mtime(&file))), DocumentRead::Unchanged);
+    assert_eq!(store.document_reader().read(&only(&store), Some(mtime(&file))), DocumentRead::NotReadAgain);
+}
+
+#[test]
+fn an_unreadable_spreadsheet_never_empties_the_text_notes_app_saved() {
+    for (name, bytes) in
+        [("a.ods", office::zipped([("content.xml", &b""[..])])), ("b.ods", office::zipped([("content.xml", &b"<a/>"[..])])), ("c.xlsx", office::without_its_workbook())]
+    {
+        let files = Files::new();
+        files.put(name, b"", 0);
+        let (store, id) = files.saved_by_notes_app(name, "what notes-app read");
+        let before = body(&store, &id);
+        files.put(name, &bytes, 60);
+        assert_eq!(failed(store.document_reader().read(&only(&store), None)).1, "EZIP", "{name}");
+        assert_eq!(body(&store, &id), before, "{name}");
+    }
+}
+
+#[test]
+fn text_notes_app_emptied_because_it_reads_no_xlsm_or_ods_is_read_again_by_the_port() {
+    let files = Files::new();
+    for (name, bytes) in [
+        ("a.xlsm", xlsx(&format!("<row r=\"1\">{}</row>", cell("A1", "plums")))),
+        ("b.ods", ods(r#"<table:table table:name="A"><table:table-row><table:table-cell><text:p>plums</text:p></table:table-cell></table:table-row></table:table>"#)),
+    ] {
+        let file = files.put(name, &bytes, 0);
+        let (mut store, id) = files.saved_by_notes_app(name, "");
+        assert_eq!(body(&store, &id).1, Some(mtime(&file)), "{name}: notes-app saved no text with this version of the file");
+        assert!(read_and_keep(&mut store), "{name}");
+        assert!(body(&store, &id).0.contains("plums"), "{name}");
+        store.destroy(&id).expect("the note goes");
+    }
 }

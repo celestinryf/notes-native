@@ -2,13 +2,12 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
 use super::package::Package;
-use super::sheet::{Table, Workbook};
+use super::sheet::{Table, Workbook, one_line};
 use super::xml::reference;
 use super::{HAS_A_PASSWORD, OfficeError, OfficeResult};
 
 const MAX_ROWS: u32 = 1_048_576;
 const MAX_COLUMNS: u32 = 16_384;
-const NO_CONTENT: &str = "This is not a valid document (no content).";
 
 #[derive(Default)]
 struct Cell {
@@ -19,8 +18,8 @@ struct Cell {
 
 impl Cell {
     fn text(self) -> String {
-        let shown = self.paragraphs.join(" ");
-        if shown.trim().is_empty() { self.value.unwrap_or_default() } else { shown }
+        let shown = one_line(&self.paragraphs.join(" "));
+        if shown.is_empty() { one_line(&self.value.unwrap_or_default()) } else { shown }
     }
 }
 
@@ -124,7 +123,7 @@ impl Sheets {
                     let (from, repeat) = (row.next, cell.repeat);
                     row.next = row.next.saturating_add(repeat);
                     let text = cell.text();
-                    if !text.trim().is_empty() {
+                    if !text.is_empty() && from < MAX_COLUMNS {
                         row.cells.push((from, repeat, text));
                     }
                 }
@@ -134,14 +133,14 @@ impl Sheets {
                     let from = open.next;
                     open.next = open.next.saturating_add(row.repeat);
                     if !row.cells.is_empty() {
-                        for at in from..open.next.min(MAX_ROWS) {
+                        'rows: for at in from..open.next.min(MAX_ROWS) {
                             for (column, repeat, text) in &row.cells {
                                 for column in *column..column.saturating_add(*repeat).min(MAX_COLUMNS) {
-                                    self.workbook.put(&mut open.table, (at, column), text);
+                                    if self.workbook.is_full() {
+                                        break 'rows;
+                                    }
+                                    self.workbook.put(&mut open.table, (at, column), text.clone());
                                 }
-                            }
-                            if self.workbook.is_full() {
-                                break;
                             }
                         }
                     }
@@ -167,7 +166,7 @@ pub fn text(bytes: &[u8]) -> OfficeResult<String> {
     if needs_a_password(&mut package)? {
         return Err(OfficeError::zip(HAS_A_PASSWORD));
     }
-    let content = package.read("content.xml")?.ok_or_else(|| OfficeError::zip(NO_CONTENT))?;
+    let content = package.read("content.xml")?.ok_or_else(|| OfficeError::damaged(()))?;
     let mut reader = Reader::from_str(&content);
     reader.config_mut().expand_empty_elements = true;
     let mut sheets = Sheets::default();
@@ -186,12 +185,12 @@ pub fn text(bytes: &[u8]) -> OfficeResult<String> {
             Event::CData(t) => sheets.text(&t.into_inner()),
             Event::GeneralRef(entity) => sheets.text(&reference(&entity)?),
             Event::Eof if depth == 0 => break,
-            Event::Eof => return Err(OfficeError::damaged("it ends too early")),
+            Event::Eof => return Err(OfficeError::damaged(())),
             Event::Empty(_) | Event::Comment(_) | Event::Decl(_) | Event::PI(_) | Event::DocType(_) => {}
         }
     }
     if let Some(open) = sheets.table.take() {
         sheets.workbook.add(&open.name, open.table);
     }
-    Ok(sheets.workbook.finish())
+    sheets.workbook.finish()
 }

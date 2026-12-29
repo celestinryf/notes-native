@@ -6,12 +6,14 @@ use calamine::{Data, DataRef, ExcelDateTime, Reader, SheetType, Xls, XlsError, X
 use serde_json::json;
 
 use super::package::Package;
+use super::xls;
 use super::{HAS_A_PASSWORD, OfficeError, OfficeResult};
 use crate::{js, value};
 
 pub const MAX_SHEET_TEXT: usize = 1024 * 1024;
 
 const MAX_XLS_CELLS: usize = 5_000_000;
+const TOO_SLOW: &str = "This spreadsheet takes too long to read, so Notes stopped.";
 const CELL_MARKS: usize = 3;
 const MOST_BYTES_PER_UNIT: usize = 3;
 const DAY_SECONDS: f64 = 86_400.0;
@@ -35,11 +37,14 @@ impl Default for Workbook {
 
 impl Workbook {
     pub fn is_full(&self) -> bool {
-        self.left == 0 || self.text.len() > MAX_SHEET_TEXT * MOST_BYTES_PER_UNIT
+        self.left == 0 || !self.has_room()
     }
 
-    pub fn put(&mut self, table: &mut Table, at: (u32, u32), text: &str) {
-        let text = js::words(text).collect::<Vec<_>>().join(" ");
+    fn has_room(&self) -> bool {
+        self.text.len() <= MAX_SHEET_TEXT * MOST_BYTES_PER_UNIT
+    }
+
+    pub fn put(&mut self, table: &mut Table, at: (u32, u32), text: String) {
         if !text.is_empty() && !self.is_full() {
             self.left = self.left.saturating_sub(js::len16(&text) + CELL_MARKS);
             table.cells.insert(at, text);
@@ -61,7 +66,7 @@ impl Workbook {
         for ((row, column), text) in table.cells {
             if row_at != Some(row) {
                 self.end_row(rows, filled, columns.len());
-                if self.is_full() && self.left > 0 {
+                if !self.has_room() {
                     return;
                 }
                 row_at = Some(row);
@@ -93,9 +98,13 @@ impl Workbook {
         }
     }
 
-    pub fn finish(self) -> String {
-        js::prefix16(&self.text, MAX_SHEET_TEXT).to_owned()
+    pub fn finish(self) -> OfficeResult<String> {
+        if self.text.is_empty() { Err(OfficeError::damaged(())) } else { Ok(js::prefix16(&self.text, MAX_SHEET_TEXT).to_owned()) }
     }
+}
+
+pub fn one_line(text: &str) -> String {
+    js::words(text).collect::<Vec<_>>().join(" ")
 }
 
 fn number(n: f64) -> String {
@@ -158,12 +167,15 @@ where
     book.sheets_metadata().iter().filter(|s| s.typ == SheetType::WorkSheet).map(|s| s.name.clone()).collect()
 }
 
-pub fn xlsx_text(bytes: &[u8]) -> OfficeResult<String> {
+pub fn xlsx_text(bytes: &[u8], is_late: &dyn Fn() -> bool) -> OfficeResult<String> {
     Package::open(bytes)?.check_xml_parts()?;
     guarded(|| {
         let mut book = Xlsx::new(Cursor::new(bytes)).map_err(xlsx_error)?;
         let mut workbook = Workbook::default();
         for name in worksheets(&book) {
+            if is_late() {
+                return Err(OfficeError::zip(TOO_SLOW));
+            }
             let mut table = Table::default();
             let mut cells = match book.worksheet_cells_reader(&name) {
                 Ok(cells) => cells,
@@ -173,14 +185,17 @@ pub fn xlsx_text(bytes: &[u8]) -> OfficeResult<String> {
             while !workbook.is_full()
                 && let Some(cell) = cells.next_cell().map_err(xlsx_error)?
             {
-                workbook.put(&mut table, cell.get_position(), &cell_text(cell.get_value()));
+                if is_late() {
+                    return Err(OfficeError::zip(TOO_SLOW));
+                }
+                workbook.put(&mut table, cell.get_position(), one_line(&cell_text(cell.get_value())));
             }
             workbook.add(&name, table);
             if workbook.is_full() {
                 break;
             }
         }
-        Ok(workbook.finish())
+        workbook.finish()
     })
 }
 
@@ -188,21 +203,21 @@ pub fn xls_text(bytes: &[u8]) -> OfficeResult<String> {
     guarded(|| {
         let mut options = XlsOptions::default();
         options.max_cells = MAX_XLS_CELLS;
-        let mut book = Xls::new_with_options(Cursor::new(bytes), options).map_err(xls_error)?;
+        let mut book = Xls::new_with_options(Cursor::new(xls::without_repeats(bytes)?), options).map_err(xls_error)?;
         let mut workbook = Workbook::default();
         for name in worksheets(&book) {
             let range = book.worksheet_range(&name).map_err(xls_error)?;
             let (top, left) = range.start().unwrap_or_default();
             let mut table = Table::default();
             for (row, column, cell) in range.used_cells() {
-                workbook.put(&mut table, (top + row as u32, left + column as u32), &cell_text(&as_ref(cell)));
+                workbook.put(&mut table, (top + row as u32, left + column as u32), one_line(&cell_text(&as_ref(cell))));
             }
             workbook.add(&name, table);
             if workbook.is_full() {
                 break;
             }
         }
-        Ok(workbook.finish())
+        workbook.finish()
     })
 }
 

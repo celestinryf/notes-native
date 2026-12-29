@@ -9,6 +9,8 @@ use proptest::test_runner::{Config, RngSeed};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
+#[path = "office_text/hostile.rs"]
+mod hostile;
 #[path = "support/office.rs"]
 mod office;
 #[path = "office_text/parity.rs"]
@@ -39,6 +41,10 @@ fn refused(format: Format, bytes: &[u8]) -> OfficeError {
         Ok(text) => panic!("{format:?} was read as {:?}", text.chars().take(80).collect::<String>()),
         Err(err) => err,
     }
+}
+
+fn damaged() -> OfficeError {
+    OfficeError { code: "EZIP", message: "This file is damaged or is not a real Office document.".into() }
 }
 
 fn xls() -> Vec<u8> {
@@ -87,10 +93,9 @@ fn only_the_file_types_notes_reads_have_a_format() {
 
 #[test]
 fn an_empty_file_is_refused_not_read_as_no_text() {
-    for format in ZIPPED {
-        assert_eq!(refused(format, b"").message, "This is not a valid document (no zip directory).", "{format:?}");
+    for format in FORMATS {
+        assert_eq!(refused(format, b""), damaged(), "{format:?}");
     }
-    assert!(refused(Format::Xls, b"").message.starts_with("This document is damaged ("));
 }
 
 #[test]
@@ -223,19 +228,19 @@ fn text_kept_outside_the_file_is_never_fetched() {
         assert_eq!(refused(Format::Word, &main_part(Format::Word, xml.as_bytes())).code, "EZIP", "{body}");
     }
     let laughs = format!(r#"<!DOCTYPE d [<!ENTITY a "ha"><!ENTITY b "&a;&a;&a;&a;">]>{}"#, document(&paragraph("&b;")));
-    assert_eq!(refused(Format::Word, &main_part(Format::Word, laughs.as_bytes())).message, "This document is damaged (it refers to text kept outside the document).");
+    assert_eq!(refused(Format::Word, &main_part(Format::Word, laughs.as_bytes())).message, "This document refers to text kept outside it, which Notes does not open.");
     let table = r#"<table:table table:name="A"><table:table-row><table:table-cell><text:p>&secret;</text:p></table:table-cell></table:table-row></table:table>"#;
     assert_eq!(refused(Format::Ods, &ods(table)).code, "EZIP");
 }
 
 #[test]
-fn a_zip_with_no_document_in_it_says_what_is_missing() {
+fn a_zip_with_no_document_in_it_is_refused() {
     let empty = zipped([("readme.txt", &b"hello"[..])]);
-    assert_eq!(refused(Format::Word, &empty).message, "Could not find main document part. Are you sure this is a valid .docx file?");
-    assert_eq!(refused(Format::Ods, &empty).message, "This is not a valid document (no content).");
-    assert_eq!(refused(Format::Xlsx, &empty).code, "EZIP");
+    for format in ZIPPED {
+        assert_eq!(refused(format, &empty), damaged(), "{format:?}");
+    }
     let no_body = main_part(Format::Word, br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>"#);
-    assert_eq!(refused(Format::Word, &no_body).message, "Could not find the body element: are you sure this is a docx file?");
+    assert_eq!(refused(Format::Word, &no_body), damaged());
 }
 
 #[test]
@@ -245,10 +250,20 @@ fn text_a_reviewer_deleted_is_left_out_and_text_a_reviewer_added_is_kept() {
 }
 
 #[test]
-fn symbol_font_letters_become_greek_and_other_symbol_fonts_are_left_out() {
+fn symbols_from_word_s_symbol_fonts_are_read_as_the_characters_they_show() {
     let sym = |font: &str, char: &str| format!("<w:r><w:sym w:font=\"{font}\" w:char=\"{char}\"/></w:r>");
-    let body = format!("<w:p>{}{}{}{}</w:p>", sym("Symbol", "F061"), sym("Symbol", "57"), sym("Symbol", "F0B7"), sym("Wingdings", "F04A"));
-    assert_eq!(word(&body), "αΩ\n\n");
+    let body = [
+        sym("Symbol", "F061"),
+        sym("Symbol", "57"),
+        sym("symbol", "F0B7"),
+        sym("Wingdings", "F0E0"),
+        sym("Wingdings", "F0FC"),
+        sym("Webdings", "F0FF"),
+        sym("Arial", "F041"),
+        sym("Symbol", "1F"),
+    ]
+    .concat();
+    assert_eq!(word(&format!("<w:p>{body}</w:p>")), "αΩ•🡪✓🕊\n\n");
 }
 
 #[test]

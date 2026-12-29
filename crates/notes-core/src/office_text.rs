@@ -3,6 +3,7 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::disk::Disk;
 use crate::files::{FileKind, ext_of, is_ooxml_ext};
@@ -12,7 +13,9 @@ use crate::store::FileText;
 mod ods;
 mod package;
 mod sheet;
+mod symbols;
 mod word;
+mod xls;
 mod xml;
 
 pub use sheet::MAX_SHEET_TEXT;
@@ -21,6 +24,8 @@ const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
 
 const FILE_TOO_BIG: &str = "This document is larger than 50 MB; use \"Open with\u{2026}\" for it.";
 const HAS_A_PASSWORD: &str = "This document has a password, so Notes cannot read its text.";
+const DAMAGED: &str = "This file is damaged or is not a real Office document.";
+const READING_TIME: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OfficeError {
@@ -37,8 +42,8 @@ impl OfficeError {
         Self::new("EZIP", message)
     }
 
-    fn damaged(why: impl fmt::Display) -> Self {
-        Self::zip(format!("This document is damaged ({why})."))
+    fn damaged<E>(_: E) -> Self {
+        Self::zip(DAMAGED)
     }
 }
 
@@ -83,10 +88,16 @@ fn fits(size: u64) -> OfficeResult<()> {
 }
 
 pub fn text_of(format: Format, bytes: &[u8]) -> OfficeResult<String> {
+    text_within(READING_TIME, format, bytes)
+}
+
+pub fn text_within(time: Duration, format: Format, bytes: &[u8]) -> OfficeResult<String> {
+    let started = Instant::now();
+    let is_late = || started.elapsed() > time;
     fits(bytes.len() as u64)?;
     let text = match format {
         Format::Word => word::text(bytes)?,
-        Format::Xlsx => sheet::xlsx_text(bytes)?,
+        Format::Xlsx => sheet::xlsx_text(bytes, &is_late)?,
         Format::Xls => sheet::xls_text(bytes)?,
         Format::Ods => ods::text(bytes)?,
     };

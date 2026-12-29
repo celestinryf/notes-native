@@ -52,6 +52,9 @@ test('asset licences are recognised by their own text', () => {
   assert.equal(licenceOf('MIT License\n\nCopyright'), 'MIT');
   assert.equal(licenceOf('ISC License\n\nCopyright (c) 2026 Lucide'), 'ISC');
   assert.equal(licenceOf('mhchem.min.js is the mhchem extension.\n\nLicensed under the Apache License, Version 2.0 (the "License");'), 'Apache-2.0');
+  const bsd = 'Copyright (c) 2021, X\nAll rights reserved.\n\nRedistribution and use in source and binary forms, with or without\nmodification, are permitted';
+  assert.equal(licenceOf(bsd), 'BSD-2-Clause');
+  assert.equal(licenceOf(bsd + '\n3. Neither the name of X'), null);
   assert.equal(licenceOf('GNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007'), null);
   assert.equal(licenceOf('GNU AFFERO GENERAL PUBLIC LICENSE\nVersion 3'), null);
   assert.equal(familyOf('OFL-Geist.txt'), 'Geist');
@@ -81,7 +84,7 @@ test('a font under GPL, or with no licence file for its family, fails the check'
 test('the fonts and icons that ship all have an allowed licence, and the notices hold each licence text', () => {
   const run = spawnSync(process.execPath, [SCRIPT, 'assets'], { encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
-  for (const name of ['OFL-Geist.txt (OFL-1.1)', 'OFL-Fraunces.txt (OFL-1.1)', 'MIT-KaTeX.txt (MIT)', 'icons/LICENSE (ISC)', 'katex/LICENSE (MIT)', 'katex/LICENSE-mhchem (Apache-2.0)']) {
+  for (const name of ['OFL-Geist.txt (OFL-1.1)', 'OFL-Fraunces.txt (OFL-1.1)', 'MIT-KaTeX.txt (MIT)', 'icons/LICENSE (ISC)', 'katex/LICENSE (MIT)', 'katex/LICENSE-mhchem (Apache-2.0)', 'symbols/LICENSE (BSD-2-Clause)']) {
     assert.ok(run.stdout.includes(name), name);
   }
 });

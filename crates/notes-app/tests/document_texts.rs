@@ -21,7 +21,7 @@ use faulty_disk::{Faults, FaultyDisk};
 
 const NOW: i64 = 1_797_724_800_000;
 const READ_BY_NOTES_APP: &str = "what notes-app read";
-const NOT_A_ZIP: &str = "Could not read the text of this file. This is not a valid document (no zip directory).";
+const DAMAGED: &str = "Notes could not read this file, so the text here may be out of date. This file is damaged or is not a real Office document.";
 const TIP_WAIT: Duration = Duration::from_secs(1);
 
 struct Library {
@@ -137,10 +137,12 @@ fn a_file_that_cannot_be_read_keeps_the_text_notes_app_saved_and_its_badge_says_
     assert_eq!(text(cx, &window, "Broken.docx"), READ_BY_NOTES_APP);
     assert_eq!(library.saved("Broken.docx"), READ_BY_NOTES_APP);
     assert_ne!(std::fs::read(library.data().join("notes.json")).expect("the library"), before, "the good file next to it was saved");
-    assert_eq!(error(cx, &window, "Broken.docx").as_deref(), Some(NOT_A_ZIP));
+    assert_eq!(error(cx, &window, "Broken.docx").as_deref(), Some(DAMAGED));
     assert_eq!(error(cx, &window, "Good.docx"), None);
     assert!(!tip_over(cx, "file-Good.docx"), "a file that was read has no tooltip");
     assert!(tip_over(cx, "file-Broken.docx"));
+    let tip = cx.debug_bounds("tooltip").expect("the tooltip").size;
+    assert!(tip.width <= px(320.0) && tip.height > px(30.0), "a long reason wraps: {tip:?}");
     assert_eq!((cx.debug_bounds("unread-Broken.docx").is_some(), cx.debug_bounds("unread-Good.docx").is_some()), (true, false), "the mark is more than a colour");
     library.put("Broken.docx", &docx("mended"), 60);
     look_again(cx, &window);
@@ -156,7 +158,7 @@ fn a_file_another_program_has_open_is_read_once_it_is_free(cx: &mut TestAppConte
     faults.byte_reads.store(true, Ordering::SeqCst);
     let (cx, window) = window(cx, library.on_faulty_disk(&faults));
     assert_eq!(text(cx, &window, "Lease.docx"), READ_BY_NOTES_APP);
-    assert_eq!(error(cx, &window, "Lease.docx").as_deref(), Some("Could not read the text of this file. EPERM: locked"));
+    assert_eq!(error(cx, &window, "Lease.docx").as_deref(), Some("Notes could not read this file, so the text here may be out of date. Notes is not allowed to open it."));
     faults.byte_reads.store(false, Ordering::SeqCst);
     look_again(cx, &window);
     assert_eq!((text(cx, &window, "Lease.docx").as_str(), error(cx, &window, "Lease.docx")), ("until June\n\n", None), "the same version of the file is tried again");
@@ -236,4 +238,31 @@ fn a_look_asked_for_while_another_runs_happens_after_it(cx: &mut TestAppContext)
     assert!(!texts.read_with(cx, |texts, _| texts.is_reading()));
     let body = |id: &str| shared.borrow().store.get(id).expect("the note").body.clone();
     assert_eq!((body("First.docx").as_str(), body("Second.docx").as_str()), ("first\n\n", "second\n\n"));
+}
+
+#[gpui_kit::test]
+fn a_file_put_back_as_it_was_loses_its_mark(cx: &mut TestAppContext) {
+    let library = Library::with(&[("Lease.docx", docx("until June"))]);
+    let (cx, window) = window(cx, open(library.data(), false));
+    library.put("Lease.docx", b"half a file", 60);
+    look_again(cx, &window);
+    assert!(error(cx, &window, "Lease.docx").is_some());
+    library.put("Lease.docx", &docx("until June"), 0);
+    look_again(cx, &window);
+    assert_eq!((text(cx, &window, "Lease.docx").as_str(), error(cx, &window, "Lease.docx")), ("until June\n\n", None));
+}
+
+#[gpui_kit::test]
+fn a_note_whose_time_was_cleared_by_a_merge_is_read_again(cx: &mut TestAppContext) {
+    let library = Library::with(&[("Lease.docx", docx("until June"))]);
+    let shared = std::rc::Rc::new(std::cell::RefCell::new(open(library.data(), false)));
+    let texts = cx.new(|_| DocumentTexts::new(shared.clone()));
+    texts.update(cx, |texts, cx| texts.read(cx));
+    cx.run_until_parked();
+    let mut merged = (**shared.borrow().store.get("Lease.docx").expect("the note")).clone();
+    (merged.body, merged.file_mtime) = ("text from the other computer".to_owned(), None);
+    shared.borrow_mut().store.library.notes[0] = Arc::new(merged);
+    texts.update(cx, |texts, cx| texts.read(cx));
+    cx.run_until_parked();
+    assert_eq!(shared.borrow().store.get("Lease.docx").expect("the note").body, "until June\n\n");
 }

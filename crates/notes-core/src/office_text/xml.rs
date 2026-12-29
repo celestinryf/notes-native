@@ -6,11 +6,12 @@ use quick_xml::{Reader, XmlVersion};
 
 use super::{OfficeError, OfficeResult};
 
-const MAX_DEPTH: usize = 256;
+pub const MAX_DEPTH: usize = 256;
 const MAX_ELEMENTS: usize = 5_000_000;
 const MAX_NAMESPACES: usize = 256;
 
-const TOO_DEEP: &str = "This document nests its parts too deeply for Notes to read its text.";
+const KEPT_OUTSIDE: &str = "This document refers to text kept outside it, which Notes does not open.";
+pub const TOO_DEEP: &str = "This document nests its parts too deeply for Notes to read its text.";
 const TOO_MANY_ELEMENTS: &str = "This document has too many pieces for Notes to read its text.";
 
 #[derive(Debug, Default)]
@@ -63,7 +64,7 @@ pub fn reference(entity: &BytesRef<'_>) -> OfficeResult<Cow<'static, str>> {
     if let Some(c) = entity.resolve_char_ref().map_err(OfficeError::damaged)? {
         return Ok(Cow::Owned(c.to_string()));
     }
-    quick_xml::escape::resolve_predefined_entity(entity).map(Cow::Borrowed).ok_or_else(|| OfficeError::damaged("it refers to text kept outside the document"))
+    quick_xml::escape::resolve_predefined_entity(entity).map(Cow::Borrowed).ok_or_else(|| OfficeError::zip(KEPT_OUTSIDE))
 }
 
 #[derive(Debug)]
@@ -234,7 +235,7 @@ pub fn tree<V: Vocabulary>(text: &str) -> OfficeResult<Option<ElementOf<V>>> {
             Event::CData(t) => building.text(&t.into_inner()),
             Event::GeneralRef(entity) => building.text(&reference(&entity)?),
             Event::Eof if building.open.is_empty() => return Ok(building.root),
-            Event::Eof => return Err(OfficeError::damaged("it ends too early")),
+            Event::Eof => return Err(OfficeError::damaged(())),
             Event::Comment(_) | Event::Decl(_) | Event::PI(_) | Event::DocType(_) => {}
         }
     }

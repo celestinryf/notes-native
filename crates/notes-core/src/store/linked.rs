@@ -70,7 +70,8 @@ pub struct DocumentText {
 #[derive(Debug, Clone, PartialEq)]
 pub enum DocumentRead {
     Missing,
-    Unchanged,
+    UpToDate,
+    NotReadAgain,
     Text(DocumentText),
     Failed { mtime: f64, error: StoreError },
 }
@@ -85,16 +86,19 @@ impl DocumentReader {
     pub fn read(&self, document: &LinkedDocument, tried: Option<f64>) -> DocumentRead {
         let file = Path::new(&document.path);
         let Some(mtime) = mtime_of(&*self.disk, file) else { return DocumentRead::Missing };
-        if tried == Some(mtime) || (document.has_text && document.known == Some(mtime)) {
-            return DocumentRead::Unchanged;
+        if document.has_text && document.known == Some(mtime) {
+            return DocumentRead::UpToDate;
+        }
+        if tried == Some(mtime) {
+            return DocumentRead::NotReadAgain;
         }
         let read = self.file_text.read(document.kind, file);
         if mtime_of(&*self.disk, file) != Some(mtime) {
-            return DocumentRead::Unchanged;
+            return DocumentRead::NotReadAgain;
         }
         match read {
             Ok(Some(body)) => DocumentRead::Text(DocumentText { body, mtime }),
-            Ok(None) => DocumentRead::Unchanged,
+            Ok(None) => DocumentRead::NotReadAgain,
             Err(err) => DocumentRead::Failed { mtime, error: err.into() },
         }
     }

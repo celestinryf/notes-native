@@ -1,17 +1,14 @@
 use std::collections::{HashMap, HashSet};
 
 use super::package::Package;
-use super::xml::{self, Element, Node, Vocabulary};
+use super::symbols;
+use super::xml::{self, Element, MAX_DEPTH, Node, TOO_DEEP, Vocabulary};
 use super::{OfficeError, OfficeResult};
 
 const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
-const NO_MAIN_PART: &str = "Could not find main document part. Are you sure this is a valid .docx file?";
-const NO_BODY: &str = "Could not find the body element: are you sure this is a docx file?";
 
 const NO_BREAK_HYPHEN: &str = "\u{2011}";
 const SOFT_HYPHEN: &str = "\u{ad}";
-const SYMBOL_UPPER: &str = "ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ";
-const SYMBOL_LOWER: &str = "αβχδεφγηιϕκλμνοπθρστυϖωξψζ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Space {
@@ -233,9 +230,17 @@ impl Read {
 #[derive(Default)]
 struct Body<'a> {
     from_deleted_paragraphs: Vec<&'a WordElement>,
+    depth: usize,
+    is_too_deep: bool,
 }
 
 impl<'a> Body<'a> {
+    fn pieces_in(element: &'a WordElement) -> OfficeResult<Vec<Piece>> {
+        let mut body = Self::default();
+        let read = body.read_all(element.elements());
+        if body.is_too_deep { Err(OfficeError::zip(TOO_DEEP)) } else { Ok(read.pieces) }
+    }
+
     fn read_all(&mut self, elements: impl Iterator<Item = &'a WordElement>) -> Read {
         let mut all = Read::default();
         for element in elements {
@@ -245,6 +250,17 @@ impl<'a> Body<'a> {
     }
 
     fn read(&mut self, element: &'a WordElement) -> Read {
+        if self.depth == MAX_DEPTH {
+            self.is_too_deep = true;
+            return Read::default();
+        }
+        self.depth += 1;
+        let read = self.read_inside(element);
+        self.depth -= 1;
+        read
+    }
+
+    fn read_inside(&mut self, element: &'a WordElement) -> Read {
         match element.tag {
             Tag::Paragraph => self.paragraph(element),
             Tag::Text => Read::text(&element.text()),
@@ -328,13 +344,9 @@ fn replace_first_text(pieces: &mut [Piece]) -> bool {
 }
 
 fn symbol(element: &WordElement) -> Option<char> {
-    if !element.attr(Attr::Font)?.eq_ignore_ascii_case("symbol") {
-        return None;
-    }
     let char = element.attr(Attr::Char)?;
     let code = u8::from_str_radix(char.strip_prefix("F0").filter(|rest| rest.len() == 2).unwrap_or(char), 16).ok()?;
-    let letters = if code.is_ascii_uppercase() { SYMBOL_UPPER } else { SYMBOL_LOWER };
-    code.is_ascii_alphabetic().then(|| letters.chars().nth(usize::from(code.to_ascii_lowercase() - b'a')))?
+    symbols::shown(element.attr(Attr::Font)?, code)
 }
 
 fn without_merged_cells(mut rows: Vec<Piece>) -> Vec<Piece> {
@@ -417,14 +429,14 @@ pub fn text(bytes: &[u8]) -> OfficeResult<String> {
     let top = relationships_of(&mut package, "")?;
     let main = part_path(&package, &top, "", "officeDocument", "word/document.xml".to_owned());
     if !package.has(&main) {
-        return Err(OfficeError::zip(NO_MAIN_PART));
+        return Err(OfficeError::damaged(()));
     }
     let relationships = relationships_of(&mut package, &main)?;
     let document = read_xml(&mut package, &main)?;
-    let body = document.as_ref().and_then(|d| d.first(Tag::Body)).ok_or_else(|| OfficeError::zip(NO_BODY))?;
+    let body = document.as_ref().and_then(|d| d.first(Tag::Body)).ok_or_else(|| OfficeError::damaged(()))?;
     let mut out = String::new();
     let mut references = Vec::new();
-    raw_text(Body::default().read_all(body.elements()).pieces, &mut out, &mut references);
+    raw_text(Body::pieces_in(body)?, &mut out, &mut references);
     let mut told = HashSet::new();
     references.retain(|note| told.insert(note.clone()));
     for kind in [NoteKind::Footnote, NoteKind::Endnote] {
@@ -434,7 +446,7 @@ pub fn text(bytes: &[u8]) -> OfficeResult<String> {
         let Some(notes) = notes_of(&mut package, &relationships, split_path(&main).0, kind)? else { continue };
         let by_id: HashMap<&str, &WordElement> = notes.elements().filter(|e| e.tag == Tag::Note).filter_map(|e| Some((e.attr(Attr::Id)?, e))).collect();
         for note in references.iter().filter(|r| r.kind == kind).filter_map(|r| by_id.get(r.id.as_str())) {
-            raw_text(Body::default().read_all(note.elements()).pieces, &mut out, &mut Vec::new());
+            raw_text(Body::pieces_in(note)?, &mut out, &mut Vec::new());
         }
     }
     Ok(out)

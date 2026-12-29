@@ -40,6 +40,11 @@ pub fn workbook_parts(rows: &str) -> Vec<(&'static str, String)> {
     ]
 }
 
+pub fn without_its_workbook() -> Vec<u8> {
+    let parts = workbook_parts("");
+    zipped(parts.iter().filter(|(name, _)| *name != "xl/workbook.xml").map(|(name, text)| (*name, text.as_bytes())))
+}
+
 pub fn cell(at: &str, text: &str) -> String {
     format!(r#"<c r="{at}" t="inlineStr"><is><t>{text}</t></is></c>"#)
 }

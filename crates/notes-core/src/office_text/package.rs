@@ -10,7 +10,6 @@ use crate::files::ext_of;
 const MAX_UNPACKED: u64 = 100 * 1024 * 1024;
 const MAX_PARTS: usize = 20_000;
 
-const NOT_A_ZIP: &str = "This is not a valid document (no zip directory).";
 const TOO_MANY_PARTS: &str = "This document has too many parts to open safely.";
 const TOO_BIG_UNPACKED: &str = "This document unpacks to more than 100 MB, so Notes will not open it.";
 const UNKNOWN_COMPRESSION: &str = "This document uses a compression Notes does not open.";
@@ -41,7 +40,7 @@ impl<'a> Package<'a> {
         if is_encrypted_office_file(bytes) {
             return Err(OfficeError::zip(HAS_A_PASSWORD));
         }
-        let archive = ZipArchive::new(Cursor::new(bytes)).map_err(|_| OfficeError::zip(NOT_A_ZIP))?;
+        let archive = ZipArchive::new(Cursor::new(bytes)).map_err(OfficeError::damaged)?;
         if archive.len() > MAX_PARTS {
             return Err(OfficeError::zip(TOO_MANY_PARTS));
         }
