@@ -8,7 +8,7 @@ use notes_core::files::file_name_of;
 use notes_core::model::Note;
 use notes_core::text::derive_title;
 
-use super::NotesWindow;
+use super::{NotesWindow, has_text_to_share};
 use crate::confirm_dialog::{ConfirmDialog, Question};
 use crate::menu::{Menu, MenuEvent, Place};
 use crate::note_history::UNDO;
@@ -66,6 +66,7 @@ impl NotesWindow {
             from_band,
             vault_id: note.vault_id.clone(),
             file_path: note.file_path.clone(),
+            shares_text: has_text_to_share(note),
             history: !trashed && !matches!(note.file_kind.as_deref(), Some("pdf" | "docx")),
             keep_out: (writable && !trashed && (note.file_path.is_none() || note.file_kind.as_deref() == Some("text"))).then_some(note.keep_out_of_history),
         }
@@ -102,6 +103,7 @@ impl NotesWindow {
             "copyPathBtn" => self.copy_file_info(id, true, cx),
             "fileRevealBtn" => self.reveal_file(id, cx),
             "fileOpenBtn" => self.open_file(id, cx),
+            "share-html" => self.save_note_as_html(id, cx),
             "deleteBtn" => self.trash_note(id, window, cx),
             "restoreBtn" => self.restore_note(id, window, cx),
             "destroyBtn" => self.ask_destroy(id, window, cx),

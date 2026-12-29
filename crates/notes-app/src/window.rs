@@ -65,10 +65,12 @@ use crate::toast::{Action, Toast};
 mod crash_notice;
 mod dashboards;
 mod note_actions;
+mod save_html;
 
 pub use crash_notice::{CLOSED_UNEXPECTEDLY, SHOW_DETAILS, tells_of_crash};
 pub use dashboards::NOT_SAVED;
 pub use note_actions::{FileCall, FileCalls, MENU_LABEL, NOT_COPIED, NOT_MOVED};
+pub use save_html::{has_text_to_share, html_failed_message, saved_html_message, with_html_ending};
 
 pub const TITLE: &str = "Notes";
 pub const CONTROL_READ_ONLY: &str = "This library is open read-only, so it cannot be changed.";
@@ -847,6 +849,7 @@ impl NotesWindow {
             pinned: self.pinned_now(cx),
             note_changes: self.pinned_now(cx).is_some(),
             note_file: self.current_note(cx).is_some_and(|n| !n.is_trashed() && n.file_path.as_deref().is_some_and(|p| !p.is_empty())),
+            shares_text: note.as_ref().is_some_and(|n| n.shares_text),
             trash_label: self.current_note(cx).map(|n| self.trash_label_of(&n)).unwrap_or_default(),
             in_trash: self.trashed_now(cx),
             file_manager: crate::note_menu::file_manager_name(self.os),
@@ -896,7 +899,7 @@ impl NotesWindow {
                     self.set_keep_out(&note.id, !note.keep_out_of_history, true, cx);
                 }
             }
-            Act::Pin | Act::Duplicate | Act::CopyName | Act::CopyPath | Act::Reveal | Act::OpenFile | Act::Trash | Act::Restore | Act::Destroy => {
+            Act::Pin | Act::Duplicate | Act::CopyName | Act::CopyPath | Act::Reveal | Act::OpenFile | Act::Trash | Act::Restore | Act::Destroy | Act::SaveHtml => {
                 let Some(id) = self.current_id(cx).map(str::to_owned) else { return };
                 let action = match act {
                     Act::Pin => "pinBtn",
@@ -907,6 +910,7 @@ impl NotesWindow {
                     Act::OpenFile => "fileOpenBtn",
                     Act::Restore => "restoreBtn",
                     Act::Destroy => "destroyBtn",
+                    Act::SaveHtml => "share-html",
                     _ => "deleteBtn",
                 };
                 self.note_action(action, &id, window, cx);

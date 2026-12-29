@@ -10,6 +10,7 @@ use crate::note_list::key_text;
 pub const PINNED: &str = "Pinned";
 pub const UNPINNED: &str = "Unpinned";
 pub const DUPLICATED: &str = "Duplicated";
+pub const SAVE_AS_HTML: &str = "Save as HTML…";
 pub const UNDO: &str = "Undo";
 pub const RESTORE: &str = "Restore";
 pub const RESTORE_TITLE: &str = "Restore from trash";
@@ -132,6 +133,7 @@ pub struct MenuFacts {
     pub vault_id: Option<String>,
     pub file_path: Option<String>,
     pub history: bool,
+    pub shares_text: bool,
     pub keep_out: Option<bool>,
 }
 
@@ -175,10 +177,14 @@ pub fn menu_groups(facts: &MenuFacts, os: Os) -> Vec<Vec<MenuItem>> {
         on_file.push(item("fileRevealBtn", "icons/folder-open.svg", format!("Show in {}", file_manager_name(os)), "", os));
         on_file.push(item("fileOpenBtn", "icons/external-link.svg", "Open in default app", "", os));
     }
+    let mut share = Vec::new();
+    if facts.shares_text {
+        share.push(item("share-html", "icons/code-xml.svg", SAVE_AS_HTML, "", os));
+    }
     let mut remove = Vec::new();
     if facts.writable {
         let label = trash_label(TrashSide { vault_id: facts.vault_id.as_deref(), file_path: file }, system_bin(os));
         remove.push(MenuItem { danger: true, ..item("deleteBtn", "icons/trash-2.svg", label, "Ctrl+Shift+Del", os) });
     }
-    [note, on_file, remove].into_iter().filter(|group| !group.is_empty()).collect()
+    [note, on_file, share, remove].into_iter().filter(|group| !group.is_empty()).collect()
 }
