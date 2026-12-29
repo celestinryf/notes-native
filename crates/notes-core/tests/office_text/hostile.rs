@@ -191,3 +191,34 @@ fn an_old_spreadsheet_cut_into_countless_pieces_is_refused() {
     let table = [strings(&["Rent"]), record(0x3c, &[]).repeat(30_000)].concat();
     assert_eq!(refused(Format::Xls, &old_workbook(&table, &[old_sheet(vec![shared(0, 0, 0)])], |i, real| real[i])), damaged());
 }
+
+#[test]
+fn forty_thousand_old_sheets_on_the_same_records_are_refused_at_once() {
+    let padding = record(1, &[]).repeat(400_000);
+    let sheet = old_sheet(vec![padding, shared(0, 0, 0)]);
+    let start = opening(0x10).len();
+    for apart in [0, 4] {
+        let told = |i: usize, real: &[usize]| if i == 0 { real[0] } else { real[0] + start + i * apart };
+        let file = old_workbook(&[], &std::iter::once(sheet.clone()).chain((1..40_000).map(|_| Vec::new())).collect::<Vec<_>>(), told);
+        assert_eq!(soon(|| refused(Format::Xls, &file)), damaged(), "{apart} bytes apart");
+    }
+}
+
+#[test]
+fn a_cell_that_claims_more_letters_than_it_has_takes_no_room_for_them() {
+    let told_long = |kind: u16, before: &[u16], text: &[u8]| record(kind, &[&units(before)[..], &[0xff, 0xff, 0], text].concat());
+    for (kind, before) in [(0x204, &[0, 0, 0][..]), (0xd6, &[0, 0, 0]), (0x207, &[])] {
+        let cells = [vec![told_long(kind, before, b"Rent")], vec![told_long(kind, before, b""); 600_000], vec![told_long(kind, before, b"last")]].concat();
+        let file = old_workbook(&[], &[old_sheet(cells)], |i, real| real[i]);
+        assert_eq!(soon(|| text_of(Format::Xls, &file).expect("it reads")), "## S0000\n| last |\n| --- |", "{kind:#x}");
+    }
+}
+
+#[test]
+fn a_part_of_an_old_workbook_that_is_not_a_worksheet_does_not_keep_the_others_away() {
+    let mut file = old_workbook(&strings(&["Rent"]), &[old_sheet(vec![shared(0, 0, 0)]), old_sheet(Vec::new())], |i, real| if i == 1 { 0 } else { real[i] });
+    let macros = [&[0, 0, 0, 0, 0, 0, 5, 0][..], b"S0001"].concat();
+    let at = file.windows(macros.len()).position(|w| w == macros).expect("the second sheet");
+    file[at + 5] = 6;
+    assert_eq!(text_of(Format::Xls, &file).expect("it reads"), "## S0000\n| Rent |\n| --- |");
+}

@@ -11,6 +11,11 @@ const MAX_REPEATED_TEXT: usize = 4 * MAX_SHEET_TEXT;
 const LONGEST_STRING: usize = 0xffff;
 const FORMULA_LENGTH: Range<usize> = 20..22;
 const STRING_INDEX: Range<usize> = 6..10;
+const SHEET_START: Range<usize> = 0..4;
+const SHEET_KIND: Range<usize> = 5..6;
+const WORKSHEET: u8 = 0;
+const LABEL_LENGTH: Range<usize> = 6..8;
+const RESULT_LENGTH: Range<usize> = 0..2;
 
 const END: u16 = 0x000a;
 const START: u16 = 0x0809;
@@ -18,7 +23,10 @@ const CONTINUED: u16 = 0x003c;
 const SHEET_AT: u16 = 0x0085;
 const STRINGS: u16 = 0x00fc;
 const STRING_CELL: u16 = 0x00fd;
+const LABEL: u16 = 0x0204;
+const RICH_LABEL: u16 = 0x00d6;
 const FORMULA: u16 = 0x0006;
+const FORMULA_RESULT: u16 = 0x0207;
 const DEFINED_NAME: u16 = 0x0018;
 const OTHER_SHEETS: u16 = 0x0017;
 const SHARED_FORMULA: u16 = 0x04bc;
@@ -53,6 +61,14 @@ impl Records {
 
     fn within(&self, record: &Record, field: &Range<usize>) -> Option<usize> {
         (field.end <= record.data.len()).then_some(record.data.start + field.start)
+    }
+
+    fn hold_length(&mut self, record: &Record, field: &Range<usize>) {
+        let Some(at) = self.within(record, field) else { return };
+        let held = u16::try_from(record.data.len() - field.end).unwrap_or(u16::MAX);
+        if self.u16(at).is_some_and(|told| told > held) {
+            self.0[at..at + field.len()].copy_from_slice(&held.to_le_bytes());
+        }
     }
 
     fn continued(&self, record: &Record) -> Vec<&[u8]> {
@@ -141,7 +157,10 @@ fn read_contents(records: &mut Records) -> OfficeResult<Contents> {
         at = record.data.end;
         match record.kind {
             CONTINUED => continued += 1,
-            SHEET_AT => contents.sheets.extend(records.within(&record, &(0..4)).and_then(|at| records.u32(at)).map(|at| at as usize)),
+            SHEET_AT => match records.within(&record, &SHEET_KIND).map(|at| records.0[at]) {
+                Some(WORKSHEET) => contents.sheets.extend(records.within(&record, &SHEET_START).and_then(|at| records.u32(at)).map(|at| at as usize)),
+                _ => records.skip(&record),
+            },
             STRINGS => contents.strings = string_lengths(records.continued(&record)),
             DEFINED_NAME | OTHER_SHEETS => records.skip(&record),
             _ => {}
@@ -154,14 +173,16 @@ fn read_contents(records: &mut Records) -> OfficeResult<Contents> {
     Ok(contents)
 }
 
-fn trim_sheet(records: &mut Records, from: usize, strings: &[usize], text_left: &mut usize) -> Range<usize> {
-    let mut at = from;
+fn trim_sheet(records: &mut Records, sheet: Range<usize>, strings: &[usize], text_left: &mut usize) -> bool {
+    let mut at = sheet.start;
     let mut open = 0_usize;
-    while let Some(record) = records.at(at) {
+    while at < sheet.end
+        && let Some(record) = records.at(at)
+    {
         at = record.data.end;
         match record.kind {
             START => open += 1,
-            END if open <= 1 => break,
+            END if open <= 1 => return at <= sheet.end,
             END => open -= 1,
             _ if open > 1 => {}
             STRING_CELL => {
@@ -171,6 +192,8 @@ fn trim_sheet(records: &mut Records, from: usize, strings: &[usize], text_left: 
                     None => records.skip(&record),
                 }
             }
+            LABEL | RICH_LABEL => records.hold_length(&record, &LABEL_LENGTH),
+            FORMULA_RESULT => records.hold_length(&record, &RESULT_LENGTH),
             FORMULA => {
                 if let Some(at) = records.within(&record, &FORMULA_LENGTH) {
                     records.0[at..at + FORMULA_LENGTH.len()].fill(0);
@@ -180,7 +203,7 @@ fn trim_sheet(records: &mut Records, from: usize, strings: &[usize], text_left: 
             _ => {}
         }
     }
-    from..at
+    sheet.end == records.0.len()
 }
 
 pub fn without_repeats(bytes: &[u8]) -> OfficeResult<Vec<u8>> {
@@ -188,13 +211,16 @@ pub fn without_repeats(bytes: &[u8]) -> OfficeResult<Vec<u8>> {
     let mut records = Records(Vec::new());
     let mut stream = file.open_stream("Workbook").or_else(|_| file.open_stream("Book")).map_err(OfficeError::damaged)?;
     stream.read_to_end(&mut records.0).map_err(OfficeError::damaged)?;
-    let contents = read_contents(&mut records)?;
+    let Contents { mut sheets, strings, end } = read_contents(&mut records)?;
+    sheets.sort_unstable();
     let mut text_left = MAX_REPEATED_TEXT;
-    let mut read: Vec<Range<usize>> = contents.sheets.iter().map(|from| trim_sheet(&mut records, *from, &contents.strings, &mut text_left)).collect();
-    read.push(0..contents.end);
-    read.sort_by_key(|sheet| sheet.start);
-    if read.windows(2).any(|pair| pair[1].start < pair[0].end || pair[1].start == pair[0].start) {
-        return Err(OfficeError::damaged(()));
+    let mut earlier = end;
+    for (i, from) in sheets.iter().enumerate() {
+        let to = sheets.get(i + 1).copied().unwrap_or(records.0.len());
+        if *from < earlier || *from >= to || !trim_sheet(&mut records, *from..to, &strings, &mut text_left) {
+            return Err(OfficeError::damaged(()));
+        }
+        earlier = to;
     }
     let mut trimmed = CompoundFile::create(Cursor::new(Vec::new())).map_err(OfficeError::damaged)?;
     trimmed.create_stream("Workbook").and_then(|mut stream| stream.write_all(&records.0)).map_err(OfficeError::damaged)?;
