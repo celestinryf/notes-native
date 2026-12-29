@@ -209,6 +209,31 @@ fn a_conflict_on_a_waiting_note_that_is_no_longer_open_keeps_its_text_too(cx: &m
 }
 
 #[gpui_kit::test]
+fn a_waiting_note_whose_copy_cannot_be_saved_keeps_its_text_for_the_next_retry(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let plan = f.note("Plan", "Plan\nflights");
+    let other = f.note("Other", "Other\nnothing");
+    let (cx, window) = window_on(cx, f.opened());
+    let (view, live) = open_note(cx, &window, &plan);
+    let path = file_of(cx, &window, &plan);
+    f.fail(&["file writes"], true);
+    type_at_end(cx, &live, " and a car");
+    wait(cx, SAVE_PAUSE);
+    open_note(cx, &window, &other);
+    change_outside(&path, "Plan\nhotel booked by phone");
+    f.fail(&["file writes"], false);
+    f.refuse_new_files(true);
+    wait(cx, SAVE_RETRY);
+    assert!(copies(cx, &window).is_empty());
+    assert!(unsaved(cx, &view), "the typed text still waits");
+    f.refuse_new_files(false);
+    wait(cx, SAVE_RETRY);
+    assert_eq!(the_copy(cx, &window).body, "Plan\nflights and a car");
+    assert_eq!(read(&path), "Plan\nhotel booked by phone");
+    assert!(!unsaved(cx, &view));
+}
+
+#[gpui_kit::test]
 fn a_copy_that_cannot_be_saved_keeps_the_text_and_the_retry_makes_exactly_one(cx: &mut TestAppContext) {
     let f = Fixture::new();
     let plan = f.note("Plan", "Plan\nflights");
