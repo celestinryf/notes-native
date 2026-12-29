@@ -8,11 +8,19 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod backup;
+
+pub use backup::{
+    ASK_ANYWAY, CONFIRMED_NOT_FLAG, GIVE_NAME, HAS_COMMITS, HISTORY_OFF, HistoryCheck, HistoryNow, LastPush, NEVER_SAVED, NO_GIT, NO_REMOTE, NOTHING_PUSHED, News,
+    PRIVATE_NOT_FLAG, already_signed_in,
+};
+
 use serde::Serialize;
 use serde_json::{Map, Number, Value, json};
 use uuid::Uuid;
 
-use crate::github::valid_repo_name;
+use crate::git::RemoteRefs;
+use crate::github::{GitHubSession, valid_repo_name};
 use crate::js;
 use crate::model::Note;
 
@@ -126,6 +134,13 @@ pub trait ControlHost: Send + Sync {
     fn set_remote(&self, url: &str) -> Result<(), String>;
     fn update(&self) -> Outcome;
     fn restart(&self) -> Outcome;
+    fn github(&self) -> Result<Arc<GitHubSession>, String>;
+    fn start_sign_in(&self) -> Result<(), String>;
+    fn look_at_remote(&self, url: &str) -> Result<RemoteRefs, String>;
+    fn history(&self) -> Result<HistoryNow, String>;
+    fn sync(&self) -> Result<(), String>;
+    fn can_change(&self) -> Result<(), String>;
+    fn tell(&self, news: News);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -311,16 +326,7 @@ fn restart(_: &Map<String, Value>, host: &dyn ControlHost) -> Reply {
     if outcome.ok { Reply::Done(json!({ "restarting": true })) } else { Reply::fail(outcome.error.filter(|e| !e.is_empty()).unwrap_or_else(|| RESTART_FAILED.to_owned())) }
 }
 
-fn set_remote(args: &Map<String, Value>, host: &dyn ControlHost) -> Reply {
-    let Some(url) = args.get("url").and_then(Value::as_str) else { return Reply::fail(GIVE_URL) };
-    let Some(remote) = parse_history_remote(url) else { return Reply::fail(BAD_REMOTE) };
-    match host.set_remote(&remote) {
-        Ok(()) => Reply::Done(json!({ "remote": remote })),
-        Err(error) => Reply::fail(error),
-    }
-}
-
-pub const COMMANDS: [CommandSpec; 9] = [
+pub const COMMANDS: [CommandSpec; 15] = [
     CommandSpec { name: "commands", description: "List every command with what it does and the arguments it takes.", args: "{}", kinds: &[], run: list_commands },
     CommandSpec { name: "ping", description: "Check that Notes is listening.", args: "{}", kinds: &[], run: |_, _| Reply::Done(Value::String("pong".to_owned())) },
     CommandSpec {
@@ -367,10 +373,52 @@ pub const COMMANDS: [CommandSpec; 9] = [
     },
     CommandSpec {
         name: "history.remote.set",
-        description: "Set the git remote the version history is pushed to. Only https://github.com/<owner>/<repo> is accepted; an empty string clears it. Notes shows a notice in the window.",
-        args: "{ url: string }",
+        description: "Set the git remote the version history is pushed to. Only https://github.com/<owner>/<repo> is accepted; an empty string clears it. Notes shows a notice in the window. Ask the person first which repository to use: an existing one or a new one. When the repository already has commits, or Notes cannot tell, the answer has pending: true and nothing changes; ask the person whether to use it, and send confirmed: true only after they say yes.",
+        args: "{ url: string, confirmed?: boolean }",
+        kinds: &[("confirmed", ArgKind::Boolean)],
+        run: backup::set_remote,
+    },
+    CommandSpec {
+        name: "github.status",
+        description: "Whether Notes is signed in to GitHub, as which account, and whether GitHub still accepts the sign-in (tokenAccepted is null when signed out or when GitHub could not be asked; error says why). waitingForPerson is true while a sign-in code waits for the person on github.com. Nothing to ask the person first.",
+        args: "{}",
         kinds: &[],
-        run: set_remote,
+        run: backup::github_status,
+    },
+    CommandSpec {
+        name: "github.signIn.start",
+        description: "Open the Sync with GitHub window in Notes with a sign-in code showing. Ask the person first whether they want to sign in to GitHub. They type the code on github.com themselves; never ask them for the code, and it is not in the answer. Then run github.status every few seconds until signedIn is true, and stop when waitingForPerson turns false without it: they closed the window, said no, or the code ran out.",
+        args: "{}",
+        kinds: &[],
+        run: backup::start_sign_in,
+    },
+    CommandSpec {
+        name: "github.repos.list",
+        description: "The repositories the signed-in account owns, newest push first: name, url, private, empty and madeByNotes. empty is GitHub's own size and can lag a little; history.remote.set checks for certain. more is true when the list was cut at 500. Nothing to ask the person first; let them pick from the list.",
+        args: "{}",
+        kinds: &[],
+        run: backup::list_repos,
+    },
+    CommandSpec {
+        name: "github.repos.create",
+        description: "Make a new, empty repository on the signed-in account. Ask the person first whether they want a new repository or an existing one, and confirm the name. It is private unless private is false; pass false only when the person asked for a public repository, because anyone could then read the notes. It does not start the backup: history.remote.set does. Notes shows a notice in the window.",
+        args: "{ name: string, private?: boolean (default true) }",
+        kinds: &[("private", ArgKind::Boolean)],
+        run: backup::create_repo,
+    },
+    CommandSpec {
+        name: "history.check",
+        description: "Whether the backup works, one field per part: historyOn, savesVersions, signedIn, login, tokenAccepted, remoteSet, remoteReachable, lastPush (at is the last push that worked, ok and error are the latest try; empty when nothing was pushed since Notes started), linkedFilesSaved (text files outside the notes folder; null while another error hides it), changesWaiting (true until this computer and the repository hold the same versions) and syncing (a sync or save is running, so ask again when it ends). problem names the first part that fails and message says it in words; both are null when all is well. Nothing to ask the person first.",
+        args: "{}",
+        kinds: &[],
+        run: backup::check_history,
+    },
+    CommandSpec {
+        name: "history.sync",
+        description: "Save a version, bring in changes from the repository and push, then answer the same as history.check. Ask the person first when they have not yet agreed to back up to this repository.",
+        args: "{}",
+        kinds: &[],
+        run: backup::sync_history,
     },
 ];
 

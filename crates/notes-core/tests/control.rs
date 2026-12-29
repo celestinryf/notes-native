@@ -6,10 +6,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use notes_core::control::{
-    ARGS_NOT_OBJECT, COMMAND_CRASHED, CONTROL_FILE, ControlHost, ControlServer, Limits, MAX_LINE_BYTES, MAX_OPEN, NoteRow, Outcome, Reply, StartOptions, UNTITLED, WRONG_TOKEN,
-    command_names, handle_line, note_row_of, parse_history_remote, start_control,
+    ARGS_NOT_OBJECT, COMMAND_CRASHED, CONTROL_FILE, ControlHost, ControlServer, HistoryNow, Limits, MAX_LINE_BYTES, MAX_OPEN, News, NoteRow, Outcome, Reply, StartOptions,
+    UNTITLED, WRONG_TOKEN, command_names, handle_line, note_row_of, parse_history_remote, start_control,
 };
 use notes_core::control_client::{ClientReply, Endpoint, parse_cli_args, read_endpoint, run_cli, send_request};
+use notes_core::git::RemoteRefs;
+use notes_core::github::GitHubSession;
 use notes_core::model::{Note, note_from};
 use notes_core::store::{NoteInput, Store};
 use proptest::prelude::*;
@@ -18,6 +20,7 @@ use serde_json::{Map, Value, json};
 
 const TOKEN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const LONG: Duration = Duration::from_secs(30);
+const NOT_HERE: &str = "not part of these tests";
 
 #[derive(Default)]
 struct Calls {
@@ -108,6 +111,32 @@ impl ControlHost for FakeHost {
         held(&self.calls).restart += 1;
         held(&self.restart_result).clone().unwrap_or(Outcome { ok: true, error: None, restarting: false })
     }
+
+    fn github(&self) -> Result<Arc<GitHubSession>, String> {
+        Err(NOT_HERE.to_owned())
+    }
+
+    fn start_sign_in(&self) -> Result<(), String> {
+        Err(NOT_HERE.to_owned())
+    }
+
+    fn look_at_remote(&self, _: &str) -> Result<RemoteRefs, String> {
+        Ok(RemoteRefs::default())
+    }
+
+    fn history(&self) -> Result<HistoryNow, String> {
+        Err(NOT_HERE.to_owned())
+    }
+
+    fn sync(&self) -> Result<(), String> {
+        Err(NOT_HERE.to_owned())
+    }
+
+    fn can_change(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn tell(&self, _: News) {}
 }
 
 fn row(id: &str, title: &str) -> NoteRow {
@@ -742,6 +771,32 @@ impl ControlHost for StoreHost {
     fn restart(&self) -> Outcome {
         Outcome { ok: false, error: None, restarting: false }
     }
+
+    fn github(&self) -> Result<Arc<GitHubSession>, String> {
+        Err(NOT_HERE.to_owned())
+    }
+
+    fn start_sign_in(&self) -> Result<(), String> {
+        Err(NOT_HERE.to_owned())
+    }
+
+    fn look_at_remote(&self, _: &str) -> Result<RemoteRefs, String> {
+        Ok(RemoteRefs::default())
+    }
+
+    fn history(&self) -> Result<HistoryNow, String> {
+        Err(NOT_HERE.to_owned())
+    }
+
+    fn sync(&self) -> Result<(), String> {
+        Err(NOT_HERE.to_owned())
+    }
+
+    fn can_change(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn tell(&self, _: News) {}
 }
 
 #[test]

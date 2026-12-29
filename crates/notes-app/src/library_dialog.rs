@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
@@ -13,16 +13,17 @@ use gpui_kit::{
     Stateful, Task, TestSupportExt as _, Window, div, relative, svg,
 };
 use notes_core::dates::{DateStyle, Dates};
-use notes_core::git::Git;
+use notes_core::git::{Git, RemoteRefs};
 use notes_core::github::{
     GitHub, GitHubOptions, GitHubSession, GithubStatus, account_sentence, dry_mode, git_error_text, github_button_label, is_auth_failure, is_github_https, is_linked_notice,
-    system_token_store,
+    is_sync_error, system_token_store,
 };
 use notes_core::history::views::{LibraryVersion, VersionChange, bring_back, library_versions};
 use notes_core::history::{Changes, CommitResult, History, HistoryOptions, HistoryState, Hooks, KeptOut, LinkedFile, Pulled, SyncResult};
 use notes_core::store::{OutsideEdit, ScanOpts, Store, StoreResult};
 use serde_json::json;
 
+use crate::control_host::{Answer, answer_all};
 use crate::library::SharedLibrary;
 use crate::palette::SIDE_ROOM;
 use crate::theme::{
@@ -62,7 +63,7 @@ pub const READ_ONLY_NOTE: &str = "This library is open read-only, so history can
 pub const HISTORY_IS_OFF: &str = "History is off.";
 pub const SAVED: &str = "Saved a version";
 pub const NOTHING_NEW: &str = "Nothing new to save. The last version has every change.";
-pub const NO_GIT_SENTENCE: &str = "Notes keeps history with git, but could not start it. Install Git, then restart Notes.";
+pub const NO_GIT_SENTENCE: &str = notes_core::control::NO_GIT;
 pub const OFF_SENTENCE: &str = "History is off. Turn it on to keep every change to your notes, so any note can go back to an earlier version.";
 pub const SYNC_NOW: &str = "Sync now";
 pub const TRY_AGAIN: &str = "Try again";
@@ -106,10 +107,6 @@ fn look(icon: &'static str, label: impl Into<String>, error: bool) -> HistoryLoo
     HistoryLook { icon, label: label.into(), error }
 }
 
-fn sync_failed(error: &str) -> bool {
-    error.starts_with("push failed") || error.starts_with("sync failed")
-}
-
 pub fn history_look(s: &HistoryState, now: i64, sign_in_needed: bool, dates: &Dates) -> HistoryLook {
     if !s.enabled {
         return look("history", "History is off", false);
@@ -120,7 +117,7 @@ pub fn history_look(s: &HistoryState, now: i64, sign_in_needed: bool, dates: &Da
     if let Some(error) = &s.last_error {
         let label = if sign_in_needed && is_auth_failure(error) {
             "Sign in to sync"
-        } else if sync_failed(error) {
+        } else if is_sync_error(error) {
             "Sync failed"
         } else {
             "History needs attention"
@@ -278,6 +275,7 @@ pub struct SharedHistory {
     pulled: Arc<Mutex<Vec<Pulled>>>,
     github: Arc<GitHubSession>,
     git: Git,
+    dir: PathBuf,
 }
 
 fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -304,7 +302,8 @@ impl SharedHistory {
         };
         let history = History::new(store.dir.clone(), HistoryOptions { git: git.clone(), hooks, ..HistoryOptions::default() });
         let changes = history.changes();
-        Self { history: Arc::new(Mutex::new(history)), changes, inputs, pulled, github, git }
+        let dir = history.dir().to_path_buf();
+        Self { history: Arc::new(Mutex::new(history)), changes, inputs, pulled, github, git, dir }
     }
 
     pub fn changes(&self) -> &Changes {
@@ -317,6 +316,20 @@ impl SharedHistory {
 
     pub fn git(&self) -> &Git {
         &self.git
+    }
+
+    fn run_dir(&self) -> &Path {
+        self.dir.parent().filter(|_| !self.dir.is_dir()).unwrap_or(&self.dir)
+    }
+
+    pub fn look_at(&self, url: &str) -> Result<RemoteRefs, String> {
+        let env = remote_env(self.github.auth_env_for(url));
+        let pairs: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        self.git.remote_refs(url, self.run_dir(), &pairs)
+    }
+
+    pub fn head(&self) -> Option<String> {
+        self.git.head(&self.dir.join(".git"), self.run_dir())
     }
 
     pub fn take_pulled(&self) -> Vec<Pulled> {
@@ -410,6 +423,8 @@ pub struct LibraryDialog {
     account_status: Option<GithubStatus>,
     hint: String,
     armed_for: Option<i64>,
+    configuring: usize,
+    asked: Vec<Answer>,
     changed: async_channel::Receiver<i64>,
     _content: Task<()>,
 }
@@ -448,6 +463,8 @@ impl LibraryDialog {
             account_status: None,
             hint: String::new(),
             armed_for: None,
+            configuring: 0,
+            asked: Vec::new(),
             changed,
             _content: content,
         }
@@ -597,6 +614,7 @@ impl LibraryDialog {
         self.history.feed(&self.library.borrow().store);
         let history = self.history.clone();
         let now = self.now();
+        self.configuring += 1;
         let task = cx.background_executor().spawn(async move {
             let mut history = history.lock();
             let before = history.status();
@@ -612,6 +630,7 @@ impl LibraryDialog {
         cx.spawn(async move |this, cx| {
             task.await;
             let _ = this.update(cx, |this, cx| {
+                this.configuring -= 1;
                 this.refresh_status(cx);
                 if this.open {
                     this.load_versions(cx);
@@ -619,6 +638,7 @@ impl LibraryDialog {
                 if then_sync {
                     this.sync_now(cx);
                 }
+                this.sync_asked(cx);
             });
         })
         .detach();
@@ -652,14 +672,17 @@ impl LibraryDialog {
         }
         let settings = self.library.borrow().store.settings().clone();
         let history = self.history.clone();
+        self.configuring += 1;
         let task = cx.background_executor().spawn(async move { history.lock().configure(settings.git_enabled, &settings.git_remote) });
         cx.spawn(async move |this, cx| {
             task.await;
             let _ = this.update(cx, |this, cx| {
+                this.configuring -= 1;
                 this.refresh_status(cx);
                 if this.open {
                     this.load_versions(cx);
                 }
+                this.sync_asked(cx);
             });
         })
         .detach();
@@ -795,17 +818,32 @@ impl LibraryDialog {
     }
 
     pub fn sync_now(&mut self, cx: &mut Context<Self>) {
-        self.sync(false, cx);
+        self.sync(false, Vec::new(), cx);
+    }
+
+    pub fn sync_for(&mut self, answer: Answer, cx: &mut Context<Self>) {
+        self.asked.push(answer);
+        self.sync_asked(cx);
+    }
+
+    fn sync_asked(&mut self, cx: &mut Context<Self>) {
+        if self.asked.is_empty() || self.works_on_history() {
+            return;
+        }
+        let asked = std::mem::take(&mut self.asked);
+        self.refresh_status(cx);
+        self.sync(false, asked, cx);
     }
 
     pub fn sync_in_background(&mut self, min_gap_ms: i64, cx: &mut Context<Self>) {
         if self.sync_wanted(min_gap_ms) {
-            self.sync(true, cx);
+            self.sync(true, Vec::new(), cx);
         }
     }
 
-    fn sync(&mut self, quiet: bool, cx: &mut Context<Self>) {
+    fn sync(&mut self, quiet: bool, asked: Vec<Answer>, cx: &mut Context<Self>) {
         if !self.can_sync() {
+            answer_all(asked, &Ok(()));
             return;
         }
         let flushed = {
@@ -815,8 +853,10 @@ impl LibraryDialog {
             flushed
         };
         if let Err(err) = flushed {
+            let message = format!("Could not save the notes first: {}", err.message);
+            answer_all(asked, &Err(message.clone()));
             if !quiet {
-                cx.emit(LibraryEvent::Toast(format!("Could not save the notes first: {}", err.message)));
+                cx.emit(LibraryEvent::Toast(message));
             }
             return;
         }
@@ -838,6 +878,7 @@ impl LibraryDialog {
                 if settled.pulled {
                     cx.emit(LibraryEvent::Pulled);
                 }
+                answer_all(asked, &Ok(()));
                 this.settled(cx);
             });
         })
@@ -951,6 +992,10 @@ impl LibraryDialog {
         }
     }
 
+    pub fn works_on_history(&self) -> bool {
+        self.busy() || self.configuring > 0
+    }
+
     fn busy(&self) -> bool {
         self.saving || self.syncing || self.versioning
     }
@@ -971,6 +1016,7 @@ impl LibraryDialog {
             self.refresh_status(cx);
         }
         self.arm(cx);
+        self.sync_asked(cx);
     }
 
     pub fn armed_for(&self) -> Option<i64> {

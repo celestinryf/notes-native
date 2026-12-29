@@ -60,6 +60,17 @@ pub struct GitVersion {
     pub patch: u32,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RemoteRefs {
+    pub main: Option<String>,
+    pub any: bool,
+}
+
+pub fn parse_remote_refs(text: &str) -> RemoteRefs {
+    let refs: Vec<(&str, &str)> = text.lines().filter_map(|line| line.split_once('\t')).collect();
+    RemoteRefs { main: refs.iter().find(|(_, name)| *name == "refs/heads/main").map(|(oid, _)| (*oid).to_owned()), any: !refs.is_empty() }
+}
+
 pub const MERGE_TREE_VERSION: GitVersion = GitVersion { major: 2, minor: 38, patch: 0 };
 
 pub fn parse_git_version(text: &str) -> Option<GitVersion> {
@@ -104,6 +115,17 @@ impl Git {
     pub fn run_bytes(&self, args: &[&str], cwd: &Path, max_buffer: usize) -> Option<Vec<u8>> {
         let output = self.execute(args, cwd, DEFAULT_TIMEOUT, max_buffer, None, &[]);
         (output.code == GitCode::Exit(0)).then_some(output.stdout)
+    }
+
+    pub fn remote_refs(&self, url: &str, cwd: &Path, env: &[(&str, &str)]) -> Result<RemoteRefs, String> {
+        let r = self.run(&["ls-remote", "--", url], cwd, RunOptions { timeout: None, input: None, env });
+        r.error.map_or_else(|| Ok(parse_remote_refs(&r.stdout)), Err)
+    }
+
+    pub fn head(&self, git_dir: &Path, cwd: &Path) -> Option<String> {
+        let git_dir = git_dir.to_string_lossy();
+        let r = self.run(&["--git-dir", &git_dir, "rev-parse", "--verify", "-q", "HEAD"], cwd, RunOptions::default());
+        r.ok().then(|| r.stdout.trim().to_owned())
     }
 
     pub fn spawn(&self, args: &[&str], cwd: &Path) -> io::Result<Child> {

@@ -3,9 +3,9 @@ mod http;
 mod session;
 mod token;
 
-pub use client::{DEFAULT_CLIENT_ID, DENIED, DeviceCode, EXPIRED, GitHub, GitHubOptions, REJECTED, Refusal, Repo, UNREACHABLE, git_auth_env};
+pub use client::{DEFAULT_CLIENT_ID, DENIED, DeviceCode, EXPIRED, GitHub, GitHubOptions, ListedRepo, REJECTED, Refusal, Repo, RepoList, UNREACHABLE, git_auth_env};
 pub use http::{Http, HttpRequest, HttpResponse, UreqHttp};
-pub use session::{CodeShown, DryMode, GitHubSession, dry_mode};
+pub use session::{CodeShown, DryMode, GitHubSession, SIGN_IN_FIRST, TokenCheck, dry_mode};
 pub use token::{CANNOT_KEEP, KeptToken, SecretError, Secrets, SignIn, SystemSecrets, TokenStore, sign_in_from_text, sign_in_text, system_token_store};
 
 use crate::js;
@@ -72,6 +72,10 @@ pub fn is_linked_notice(raw: &str) -> bool {
     raw.starts_with(LINKED_NOTICE)
 }
 
+pub fn is_sync_error(raw: &str) -> bool {
+    raw.starts_with("push failed") || raw.starts_with("sync failed")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitError {
     pub text: &'static str,
@@ -103,10 +107,20 @@ fn known_git_error(raw: &str) -> Option<&'static str> {
     rules.iter().find(|(re, _)| re.is_match(raw)).map(|(_, text)| *text)
 }
 
+pub const NO_REPOSITORY: &str = "No repository answered at that address, or this account cannot see it.";
+pub const REPOSITORY_UNREACHABLE: &str = "Notes could not reach the repository.";
+
+pub fn remote_problem(raw: &str) -> &'static str {
+    if js_regex!(r"repository .*not found|does not appear to be a git repository|does not exist", "i").is_match(raw) {
+        return NO_REPOSITORY;
+    }
+    known_git_error(raw).unwrap_or(REPOSITORY_UNREACHABLE)
+}
+
 pub fn git_error_text(raw: &str) -> Option<GitError> {
     if raw.is_empty() {
         return None;
     }
-    let text = known_git_error(raw).unwrap_or(if js_regex!(r"^(push|sync) failed").is_match(raw) { "The sync failed." } else { "History could not save a version." });
+    let text = known_git_error(raw).unwrap_or(if is_sync_error(raw) { "The sync failed." } else { "History could not save a version." });
     Some(GitError { text, details: raw.to_owned() })
 }

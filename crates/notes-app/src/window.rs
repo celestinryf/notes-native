@@ -10,7 +10,7 @@ use gpui_kit::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Result, Role, ScrollHandle, SharedString, Size, Stateful, Subscription, Task, TestSupportExt as _,
     TitlebarOptions, Toggled, Window, WindowAppearance, WindowBounds, WindowControlArea, WindowOptions, canvas, div, linear_color_stop, linear_gradient, point, px, size, svg,
 };
-use notes_core::control::note_row_of;
+use notes_core::control::{News, note_row_of};
 use notes_core::dates::Dates;
 use notes_core::github::GithubStatus;
 use notes_core::links::{is_openable_link, new_note_name, wiki_link_label, wiki_link_name};
@@ -30,7 +30,7 @@ use crate::band::{
 };
 use crate::bot_panel::{self, BotPanel, BotPanelEvent};
 use crate::commands::{self, Act, Chord, Facts, FolderFact};
-use crate::control_host::{HostCall, VERSION};
+use crate::control_host::{Answer, Backup, HostCall, VERSION};
 use crate::editor::{ConflictKept, NoteSaved, NoteView, OPEN_COPY, Reloaded, SHOW_RENDERED, SHOW_SOURCE, bind_source_keys};
 use crate::github_dialog::{APPLICATIONS, GithubDialog, GithubEvent, OPEN, SIGNED_OUT};
 use crate::library::{OpenLibrary, SharedLibrary};
@@ -63,7 +63,13 @@ pub use note_actions::{FileCall, FileCalls, MENU_LABEL, NOT_COPIED, NOT_MOVED};
 
 pub const TITLE: &str = "Notes";
 pub const CONTROL_READ_ONLY: &str = "This library is open read-only, so it cannot be changed.";
+pub const CONTROL_UNSAVED: &str = "Notes could not save what the person typed, so it did not sync. The note says why.";
 pub const AGENT_CLEARED_REMOTE: &str = "An agent cleared the history remote.";
+
+pub fn agent_made_repo(name: &str, private: bool) -> String {
+    format!("An agent made the {} repository {name} on GitHub", if private { "private" } else { "public" })
+}
+
 pub const DEFAULT_SIZE: (f32, f32) = (1100.0, 720.0);
 pub const MIN_SIZE: (f32, f32) = (760.0, 480.0);
 pub const TAB_MAX: Pixels = theme::TAB_MAX;
@@ -272,14 +278,7 @@ impl NotesWindow {
                 this.note_list.update(cx, |list, cx| list.refresh(cx));
                 this.warn_if_typed_over(window, cx);
             }
-            LibraryEvent::SignInRejected => {
-                this.refresh_github_status(cx);
-                if window.is_window_active() {
-                    this.notice_sign_in_stopped(cx);
-                } else {
-                    this.sign_in_notice_waits = true;
-                }
-            }
+            LibraryEvent::SignInRejected => this.sign_in_rejected(window, cx),
             LibraryEvent::SyncDue => this.sync_in_background(SYNC_EVERY_MS, cx),
             LibraryEvent::SettingsChanged => {
                 this.refresh_theme(cx);
@@ -947,7 +946,52 @@ impl NotesWindow {
             HostCall::SetRemote(url, reply) => {
                 let _ = reply.send(self.control_set_remote(&url, window, cx));
             }
+            HostCall::Backup(reply) => {
+                let library = self.library.borrow();
+                let settings = library.store.settings().clone();
+                let dialog = self.library_dialog.read(cx);
+                let _ = reply.send(Backup {
+                    history: dialog.history(),
+                    enabled: settings.git_enabled,
+                    remote: settings.git_remote,
+                    writable: library.is_writable(),
+                    syncing: dialog.works_on_history(),
+                    shown: dialog.status().cloned(),
+                });
+            }
+            HostCall::SignIn(reply) => self.control_sign_in(reply, window, cx),
+            HostCall::Sync(reply) => self.control_sync(reply, cx),
+            HostCall::Tell(News::SignInStopped) => self.sign_in_rejected(window, cx),
+            HostCall::Tell(News::RepoMade { name, private }) => self.show_toast(agent_made_repo(&name, private), None, cx),
         }
+    }
+
+    fn control_sign_in(&mut self, reply: Answer, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu.update(cx, |menu, cx| menu.close(window, cx));
+        self.palette.update(cx, |palette, cx| palette.close(false, window, cx));
+        self.note_history.update(cx, |dialog, cx| dialog.close(cx));
+        let this = cx.entity().downgrade();
+        window.defer(cx, move |window, cx| {
+            let _ = this.update(cx, |this, cx| {
+                if !this.github_dialog.read(cx).is_open() {
+                    this.open_github(window, cx);
+                }
+                this.github_dialog.update(cx, |dialog, cx| dialog.sign_in_for(reply, window, cx));
+            });
+            Background::show(window, cx);
+        });
+    }
+
+    fn control_sync(&mut self, reply: Answer, cx: &mut Context<Self>) {
+        if !self.library.borrow().is_writable() {
+            let _ = reply.send(Err(CONTROL_READ_ONLY.to_owned()));
+            return;
+        }
+        if !self.note_view.update(cx, |view, cx| view.flush_all(cx)) {
+            let _ = reply.send(Err(CONTROL_UNSAVED.to_owned()));
+            return;
+        }
+        self.library_dialog.update(cx, |dialog, cx| dialog.sync_for(reply, cx));
     }
 
     fn control_set_remote(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
@@ -958,6 +1002,9 @@ impl NotesWindow {
         saved.map_err(|err| format!("Could not save the history remote: {}", err.message))?;
         self.library_dialog.update(cx, |dialog, cx| dialog.settings_saved(cx));
         self.settings_dialog.update(cx, |dialog, cx| dialog.saved_changed(window, cx));
+        if !url.is_empty() {
+            self.github_dialog.update(cx, |dialog, cx| dialog.repo_set_elsewhere(cx));
+        }
         let notice = if url.is_empty() { AGENT_CLEARED_REMOTE.to_owned() } else { format!("An agent set the history remote to {url}") };
         self.show_toast(notice, None, cx);
         Ok(())
@@ -1040,6 +1087,15 @@ impl NotesWindow {
     pub fn sync_now(&mut self, cx: &mut Context<Self>) {
         self.note_view.update(cx, |view, cx| view.flush(cx));
         self.library_dialog.update(cx, |dialog, cx| dialog.sync_now(cx));
+    }
+
+    fn sign_in_rejected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_github_status(cx);
+        if window.is_window_active() {
+            self.notice_sign_in_stopped(cx);
+        } else {
+            self.sign_in_notice_waits = true;
+        }
     }
 
     fn notice_sign_in_stopped(&mut self, cx: &mut Context<Self>) {

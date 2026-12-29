@@ -15,7 +15,7 @@ pub use pull::{PullFailure, Pulled, StageEntry, TreeChange, conflict_name, parse
 use crate::disk::{Disk, RealDisk};
 use crate::files::IMAGE_EXT;
 use crate::git::{AUTHOR, Git, GitCode, GitRun, RunOptions};
-use crate::github::is_auth_failure;
+use crate::github::{is_auth_failure, is_sync_error};
 use crate::js::{js_regex, len16};
 use crate::pictures::is_picture_name;
 use crate::vault_files::{MAX_TEXT_BYTES, NOTE_FILE_EXT};
@@ -885,7 +885,7 @@ impl History {
 
     fn kept_error(&self) -> Option<String> {
         match &self.state.last_error {
-            Some(last) if js_regex!(r"^(push|sync) failed").is_match(last) => Some(last.clone()),
+            Some(last) if is_sync_error(last) => Some(last.clone()),
             _ => self.linked_notice(),
         }
     }
@@ -954,6 +954,10 @@ impl History {
             self.run(&["remote", "add", "--", "origin", url], None, None);
         } else if !url.is_empty() && have != url {
             self.run(&["remote", "set-url", "--", "origin", url], None, None);
+        }
+        if self.state.remote != url {
+            self.state.last_push_at = None;
+            self.state.last_error = self.state.last_error.take().filter(|e| !is_sync_error(e));
         }
         self.state.remote = url.to_owned();
     }

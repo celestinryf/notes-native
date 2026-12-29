@@ -2,13 +2,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use super::client::{DeviceCode, GitHub, Refusal, Repo, git_auth_env};
+use super::client::{DeviceCode, GitHub, ListedRepo, Refusal, Repo, RepoList, git_auth_env};
 use super::token::{CANNOT_KEEP, SignIn, TokenStore};
 use super::{GITHUB_CANCELLED, GithubStatus, is_github_https};
 
 const DRY_POLL: Duration = Duration::from_millis(200);
 const DRY_CODE_MS: i64 = 15 * 60_000;
 const DRY_INTERVAL_MS: i64 = 5000;
+pub const SIGN_IN_FIRST: &str = "Sign in with GitHub first.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DryMode {
@@ -32,6 +33,14 @@ pub struct CodeShown {
     pub user_code: String,
     pub verification_uri: String,
     pub expires_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TokenCheck {
+    SignedOut,
+    Accepted { login: String },
+    Rejected { login: String },
+    Unknown { login: String, error: String },
 }
 
 struct Pending {
@@ -243,6 +252,26 @@ impl GitHubSession {
         true
     }
 
+    pub fn check_token(&self) -> TokenCheck {
+        loop {
+            let (sign_in, version) = self.current();
+            let Some(SignIn { token, login }) = sign_in else {
+                return self.status().rejected_login.map_or(TokenCheck::SignedOut, |login| TokenCheck::Rejected { login });
+            };
+            let answer = match self.dry {
+                DryMode::Off => self.github.who_am_i(&token),
+                DryMode::Rejected => Err(Refusal::rejected()),
+                DryMode::Code | DryMode::SignedIn => Ok(login.clone()),
+            };
+            match answer {
+                Ok(login) => return TokenCheck::Accepted { login },
+                Err(Refusal { error, rejected: false }) => return TokenCheck::Unknown { login, error },
+                Err(_) if self.rejected(version) => return TokenCheck::Rejected { login },
+                Err(_) => {}
+            }
+        }
+    }
+
     fn after_refusal<T>(&self, version: u64, r: Result<T, Refusal>) -> Result<T, Refusal> {
         if let Err(Refusal { rejected: true, .. }) = &r {
             self.rejected(version);
@@ -251,7 +280,7 @@ impl GitHubSession {
     }
 
     pub fn repos(&self) -> Result<Vec<Repo>, Refusal> {
-        let (Some(sign_in), version) = self.current() else { return Err(Refusal::plain("Sign in with GitHub first.")) };
+        let (Some(sign_in), version) = self.current() else { return Err(Refusal::plain(SIGN_IN_FIRST)) };
         if self.dry != DryMode::Off {
             return Ok(vec![dry_repo("notes", true), dry_repo("journal", false)]);
         }
@@ -259,12 +288,26 @@ impl GitHubSession {
         self.after_refusal(version, r)
     }
 
-    pub fn create_repo(&self, name: &str) -> Result<Repo, Refusal> {
-        let (Some(sign_in), version) = self.current() else { return Err(Refusal::plain("Sign in with GitHub first.")) };
+    pub fn all_repos(&self) -> Result<RepoList, Refusal> {
+        let (Some(sign_in), version) = self.current() else { return Err(Refusal::plain(SIGN_IN_FIRST)) };
         if self.dry != DryMode::Off {
-            return Ok(dry_repo(name, true));
+            let listed = |repo| ListedRepo { repo, private: true, empty: false };
+            return Ok(RepoList { repos: vec![listed(dry_repo("notes", true)), listed(dry_repo("journal", false))], more: false });
         }
-        let r = self.github.create_private_repo(&sign_in.token, name);
+        let r = self.github.all_repos(&sign_in.token);
+        self.after_refusal(version, r)
+    }
+
+    pub fn create_repo(&self, name: &str) -> Result<Repo, Refusal> {
+        self.create_repo_as(name, true).map(|made| made.repo)
+    }
+
+    pub fn create_repo_as(&self, name: &str, private: bool) -> Result<ListedRepo, Refusal> {
+        let (Some(sign_in), version) = self.current() else { return Err(Refusal::plain(SIGN_IN_FIRST)) };
+        if self.dry != DryMode::Off {
+            return Ok(ListedRepo { repo: dry_repo(name, true), private, empty: true });
+        }
+        let r = self.github.create_repo(&sign_in.token, name, private);
         self.after_refusal(version, r)
     }
 }
