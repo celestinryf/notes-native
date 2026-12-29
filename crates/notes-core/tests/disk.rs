@@ -70,6 +70,25 @@ fn a_path_whose_existence_cannot_be_checked_may_exist() {
     assert!(!RealDisk.may_exist(&dir.path().join("missing")));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_failed_existence_check_is_an_error_and_not_an_answer() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let file = dir.path().join("plain");
+    fs::write(&file, "x").expect("file");
+    RealDisk.exists(&file.join("child")).expect_err("the check itself fails");
+}
+
+#[test]
+fn a_file_or_folder_that_is_there_exists_and_a_missing_one_does_not() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let file = dir.path().join("plain");
+    fs::write(&file, "x").expect("file");
+    assert!(RealDisk.exists(&file).expect("a file"));
+    assert!(RealDisk.exists(dir.path()).expect("a folder"));
+    assert!(!RealDisk.exists(&dir.path().join("missing")).expect("nothing there"));
+}
+
 #[test]
 fn every_copy_lands_complete() {
     let dir = tempfile::tempdir().expect("a temp dir");

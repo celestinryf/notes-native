@@ -14,6 +14,7 @@ pub trait Disk: Send + Sync {
     fn remove(&self, file: &Path) -> io::Result<()>;
     fn create_dir_all(&self, dir: &Path) -> io::Result<()>;
     fn file_names(&self, dir: &Path) -> io::Result<Vec<String>>;
+    fn exists(&self, path: &Path) -> io::Result<bool>;
     fn may_exist(&self, path: &Path) -> bool;
     fn stamp(&self, file: &Path) -> Option<Stamp>;
     fn append(&self, file: &Path, text: &str) -> io::Result<()>;
@@ -258,6 +259,10 @@ impl Disk for RealDisk {
 
     fn file_names(&self, dir: &Path) -> io::Result<Vec<String>> {
         fs::read_dir(dir)?.map(|entry| entry.map(|e| e.file_name().to_string_lossy().into_owned())).collect()
+    }
+
+    fn exists(&self, path: &Path) -> io::Result<bool> {
+        path.try_exists()
     }
 
     fn may_exist(&self, path: &Path) -> bool {

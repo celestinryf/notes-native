@@ -69,6 +69,10 @@ impl Disk for ReadOnlyDisk {
         RealDisk.file_names(dir)
     }
 
+    fn exists(&self, path: &Path) -> io::Result<bool> {
+        RealDisk.exists(path)
+    }
+
     fn may_exist(&self, path: &Path) -> bool {
         RealDisk.may_exist(path)
     }

@@ -211,7 +211,7 @@ impl Store {
         };
         let mut files = self.file_steps();
         files.create_dir_all(Path::new(&dir))?;
-        let name = unique_name(&*self.disk, Path::new(&dir), &safe_filename(&web_link_name(&url)), &format!(".{WEB_LINK_EXT}"));
+        let name = unique_name(&*self.disk, Path::new(&dir), &safe_filename(&web_link_name(&url)), &format!(".{WEB_LINK_EXT}"))?;
         let full = joined(&dir, &name);
         let text = web_link_file_text(&url);
         let mtime = files.create_file(Path::new(&full), &text)?;

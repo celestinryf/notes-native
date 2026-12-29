@@ -19,6 +19,8 @@ mod move_to_files;
 mod parity;
 #[path = "vaults/properties.rs"]
 mod properties;
+#[path = "vaults/unreadable_folders.rs"]
+mod unreadable_folders;
 
 fn temp(prefix: &str) -> TempDir {
     tempfile::Builder::new().prefix(prefix).tempdir().expect("a temp dir")

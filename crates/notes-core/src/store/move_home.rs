@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -168,13 +168,13 @@ impl Store {
         let folders = self.plain_folders();
         let notes: Vec<_> = self.library.notes.iter().filter(|n| n.file_path.is_none() && n.vault_id.is_none()).cloned().collect();
         let mut taken = HashSet::new();
-        let mut claim = |parent: &str, base: &str, ext: &str| {
+        let mut claim = |parent: &str, base: &str, ext: &str| -> io::Result<String> {
             let mut i = 1;
             loop {
                 let full = joined(parent, &format!("{}{ext}", if i == 1 { base.to_owned() } else { format!("{base} {i}") }));
-                if !taken.contains(&path_key(&full)) && !disk.may_exist(Path::new(&full)) {
+                if !taken.contains(&path_key(&full)) && !disk.exists(Path::new(&full))? {
                     taken.insert(path_key(&full));
-                    return full;
+                    return Ok(full);
                 }
                 i += 1;
             }
@@ -183,7 +183,7 @@ impl Store {
         let mut dirs = Vec::new();
         for f in &folders {
             let parent = f.parent_id.as_ref().and_then(|p| dir_of_folder.get(p)).cloned().unwrap_or_else(|| vault.path.clone());
-            let d = claim(&parent, &folder_dir_name(&f.name), "");
+            let d = claim(&parent, &folder_dir_name(&f.name), "")?;
             dir_of_folder.insert(f.id.clone(), d.clone());
             dirs.push(d);
         }
@@ -195,7 +195,7 @@ impl Store {
             let fallback = if n.lock.is_some() { LOCKED_NAME.to_owned() } else { derive_title("", &n.body) };
             let base = safe_filename(if trimmed.is_empty() { &fallback } else { trimmed });
             let ext = if n.lock.is_some() { format!(".{LOCK_EXT}") } else { ".md".to_owned() };
-            let full = claim(if n.is_trashed() { &bin } else { &at }, &base, &ext);
+            let full = claim(if n.is_trashed() { &bin } else { &at }, &base, &ext)?;
             let origin = if n.is_trashed() { joined(&at, base_name(&full)) } else { full.clone() };
             plan.push(Planned { id: n.id.clone(), full, origin, locked: n.lock.is_some(), trashed: n.is_trashed() });
         }

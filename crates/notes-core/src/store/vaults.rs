@@ -237,7 +237,7 @@ impl Store {
         let fallback = if ext == format!(".{LOCK_EXT}") { LOCKED_NAME.to_owned() } else { derive_title("", body) };
         let trimmed = js::trim(title);
         let base = safe_filename(if trimmed.is_empty() { &fallback } else { trimmed });
-        Ok(joined(dir, &unique_name(&*self.disk, Path::new(dir), &base, ext)))
+        Ok(joined(dir, &unique_name(&*self.disk, Path::new(dir), &base, ext)?))
     }
 
     pub(super) fn insert_file_note(&mut self, files: FileSteps, mut raw: Map<String, Value>) -> StoreResult<Arc<Note>> {
@@ -287,7 +287,7 @@ impl Store {
         let mut files = self.file_steps();
         files.create_dir_all(Path::new(&dir))?;
         let title = data.title.as_deref().map(js::trim).filter(|t| !t.is_empty()).unwrap_or("Untitled");
-        let name = unique_name(&*self.disk, Path::new(&dir), &safe_filename(title), ".md");
+        let name = unique_name(&*self.disk, Path::new(&dir), &safe_filename(title), ".md")?;
         let full = joined(&dir, &name);
         let body = vault_file_text(data.body.as_deref().unwrap_or(""), &tag_list(data.tags.as_ref()), &full);
         let mtime = files.create_file(Path::new(&full), &body)?;
@@ -315,7 +315,7 @@ impl Store {
         if base == current {
             return Ok(note.title.clone());
         }
-        let name = renamed_name(&*self.disk, Path::new(&path), current, &base, ext);
+        let name = renamed_name(&*self.disk, Path::new(&path), current, &base, ext)?;
         let next = joined(&dir, &name);
         files.move_path(Path::new(&path), Path::new(&next))?;
         note.file_path = Some(next);
@@ -330,7 +330,8 @@ impl Store {
         let wanted = if explicit.is_empty() { safe_filename(&derive_title("", body.unwrap_or(""))) } else { safe_filename(explicit) };
         let path = note.file_path.clone().unwrap_or_default();
         let current = stem(base_name(&path));
-        let wanted_taken = self.disk.may_exist(&Path::new(&dir_of(&path)).join(format!("{wanted}{}", ext_or_md(&path))));
+        let wanted_path = joined(&dir_of(&path), &format!("{wanted}{}", ext_or_md(&path)));
+        let wanted_taken = if title == note.title { self.disk.may_exist(Path::new(&wanted_path)) } else { self.disk.exists(Path::new(&wanted_path))? };
         if (!numbered_name(current, &wanted) || (!explicit.is_empty() && current != wanted && !wanted_taken))
             && let Err(err) = self.rename_vault_file(files, note, &wanted)
             && !explicit.is_empty()
@@ -365,7 +366,7 @@ impl Store {
             self.home_file(files, &dir, &note.title, if locked { "" } else { &note.body }, if locked { ".mdlock" } else { ".md" })?
         } else {
             files.create_dir_all(Path::new(&dir))?;
-            joined(&dir, &unique_name(&*self.disk, Path::new(&dir), &safe_filename(&derive_title(&note.title, &note.body)), ".md"))
+            joined(&dir, &unique_name(&*self.disk, Path::new(&dir), &safe_filename(&derive_title(&note.title, &note.body)), ".md")?)
         };
         let text = match &note.lock {
             Some(lock) => lock_file_text(lock, &note.tags),
@@ -400,7 +401,7 @@ impl Store {
             return Err(vault_error("ELOCKED", LOCKED_INTO_VAULT));
         }
         files.create_dir_all(Path::new(&dir))?;
-        let name = unique_name(&*self.disk, Path::new(&dir), stem(base_name(&path)), ext_or_md(&path));
+        let name = unique_name(&*self.disk, Path::new(&dir), stem(base_name(&path)), ext_or_md(&path))?;
         let next = joined(&dir, &name);
         if path_key(&next) == path_key(&path) {
             return Ok(path);
@@ -426,7 +427,7 @@ impl Store {
             return Ok(());
         }
         let dir = self.vault_trash_dir(files, &vault_id)?;
-        let next = joined(&dir, &unique_name(&*self.disk, Path::new(&dir), stem(base_name(&path)), ext_or_md(&path)));
+        let next = joined(&dir, &unique_name(&*self.disk, Path::new(&dir), stem(base_name(&path)), ext_or_md(&path))?);
         files.move_path(Path::new(&path), Path::new(&next))?;
         note.trashed_from = Some(path);
         note.file_path = Some(next);
@@ -449,7 +450,7 @@ impl Store {
         let Some(origin) = origin.filter(|_| note.vault_id.is_some() && (in_bin || is_in_vault_trash(&path)) && self.disk.may_exist(Path::new(&path))) else { return Ok(()) };
         let dir = dir_of(&origin);
         files.create_dir_all(Path::new(&dir))?;
-        let next = joined(&dir, &unique_name(&*self.disk, Path::new(&dir), stem(base_name(&origin)), ext_or_md(&origin)));
+        let next = joined(&dir, &unique_name(&*self.disk, Path::new(&dir), stem(base_name(&origin)), ext_or_md(&origin))?);
         files.move_path(Path::new(&path), Path::new(&next))?;
         if in_bin {
             files.forget_bin_record_after_commit(&path);
@@ -560,7 +561,7 @@ impl Store {
         };
         let (Some(parent_dir), Some(parent_vault)) = (parent_dir, parent_vault) else { return Ok(()) };
         Self::check_dir_name(&folder.name)?;
-        let dir_name = unique_name(&*self.disk, Path::new(&parent_dir), &safe_filename(&folder.name), "");
+        let dir_name = unique_name(&*self.disk, Path::new(&parent_dir), &safe_filename(&folder.name), "")?;
         let dir = joined(&parent_dir, &dir_name);
         files.create_dir_all(Path::new(&dir))?;
         folder.name = dir_name;
@@ -574,7 +575,7 @@ impl Store {
         let parent_dir = dir_of(&dir);
         Self::check_dir_name(name)?;
         let wanted = safe_filename(name);
-        let next = renamed_name(&*self.disk, Path::new(&dir), base_name(&dir), &wanted, "");
+        let next = renamed_name(&*self.disk, Path::new(&dir), base_name(&dir), &wanted, "")?;
         let new_dir = joined(&parent_dir, &next);
         files.move_path(Path::new(&dir), Path::new(&new_dir))?;
         Ok((next, Some(new_dir)))
@@ -601,7 +602,7 @@ impl Store {
         if target.is_some_and(|t| t.vault_id != f.vault_id) {
             return Ok(Err(ONLY_FOLDER_WITHIN_VAULT.to_owned()));
         }
-        let new_dir = joined(&target_dir, &unique_name(&*self.disk, Path::new(&target_dir), base_name(&from), ""));
+        let new_dir = joined(&target_dir, &unique_name(&*self.disk, Path::new(&target_dir), base_name(&from), "")?);
         files.move_path(Path::new(&from), Path::new(&new_dir))?;
         Ok(Ok(Some(new_dir)))
     }
@@ -614,9 +615,9 @@ impl Store {
             let from = joined(&dir, &e.name);
             let is_dir = e.kind == crate::disk::EntryKind::Dir;
             let to = if is_dir {
-                joined(&parent_dir, &unique_name(&*self.disk, Path::new(&parent_dir), &e.name, ""))
+                joined(&parent_dir, &unique_name(&*self.disk, Path::new(&parent_dir), &e.name, "")?)
             } else {
-                joined(&parent_dir, &unique_name(&*self.disk, Path::new(&parent_dir), stem(&e.name), extname(&e.name)))
+                joined(&parent_dir, &unique_name(&*self.disk, Path::new(&parent_dir), stem(&e.name), extname(&e.name))?)
             };
             files.move_path(Path::new(&from), Path::new(&to))?;
             moved.push((from, to, is_dir));
