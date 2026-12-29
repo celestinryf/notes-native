@@ -31,6 +31,7 @@ use crate::band::{
 use crate::bot_panel::{self, BotPanel, BotPanelEvent};
 use crate::commands::{self, Act, Chord, Facts, FolderFact};
 use crate::control_host::{Answer, Backup, HostCall, VERSION};
+use crate::document_texts::{DocumentEvent, DocumentTexts};
 use crate::editor::{ConflictKept, NoteSaved, NoteView, OPEN_COPY, Reloaded, SHOW_RENDERED, SHOW_SOURCE, bind_source_keys};
 use crate::github_dialog::{APPLICATIONS, GithubDialog, GithubEvent, OPEN, SIGNED_OUT};
 use crate::library::{OpenLibrary, SharedLibrary};
@@ -193,6 +194,7 @@ pub struct NotesWindow {
     palette: Entity<Palette>,
     toast: Entity<Toast>,
     library_dialog: Entity<LibraryDialog>,
+    documents: Entity<DocumentTexts>,
     note_history: Entity<NoteHistory>,
     settings_dialog: Entity<SettingsDialog>,
     github_dialog: Entity<GithubDialog>,
@@ -229,6 +231,7 @@ pub struct NotesWindow {
     _trigger: Subscription,
     _quitting: Subscription,
     _library: Subscription,
+    _documents: Subscription,
     _history: Subscription,
     _activation: Subscription,
     _note_history: Subscription,
@@ -277,6 +280,7 @@ impl NotesWindow {
                 this.apply_system(window, cx);
                 this.note_list.update(cx, |list, cx| list.refresh(cx));
                 this.warn_if_typed_over(window, cx);
+                this.read_documents(cx);
             }
             LibraryEvent::SignInRejected => this.sign_in_rejected(window, cx),
             LibraryEvent::SyncDue => this.sync_in_background(SYNC_EVERY_MS, cx),
@@ -285,6 +289,14 @@ impl NotesWindow {
                 this.apply_system(window, cx);
             }
             LibraryEvent::OpenGithub => this.open_github(window, cx),
+        });
+        let documents = cx.new(|_| DocumentTexts::new(library.clone()));
+        let document_events = cx.subscribe_in(&documents, window, |this: &mut Self, _, event: &DocumentEvent, window, cx| match event {
+            DocumentEvent::Changed => {
+                this.note_list.update(cx, |list, cx| list.refresh(cx));
+                this.warn_if_typed_over(window, cx);
+            }
+            DocumentEvent::NotSaved(message) => this.show_toast(message.clone(), None, cx),
         });
         let note_history = cx.new(|cx| NoteHistory::new(library.clone(), theme, cx));
         let history_events = cx.subscribe_in(&note_history, window, |this: &mut Self, _, event: &NoteHistoryEvent, window, cx| match event {
@@ -301,6 +313,7 @@ impl NotesWindow {
                 this.notice_sign_in_stopped(cx);
             }
             this.sync_in_background(SYNC_ON_SHOW_MS, cx);
+            this.read_documents(cx);
         });
         let settings_dialog = cx.new(|cx| SettingsDialog::new(library.clone(), theme, window, cx));
         let settings_events = cx.subscribe_in(&settings_dialog, window, |this: &mut Self, _, event: &SettingsEvent, window, cx| this.settings_event(event, window, cx));
@@ -362,6 +375,7 @@ impl NotesWindow {
             palette,
             toast,
             library_dialog,
+            documents,
             settings_dialog,
             github_dialog,
             bot_panel,
@@ -398,6 +412,7 @@ impl NotesWindow {
             _conflicts: conflicts,
             _quitting: quitting,
             _library: library_events,
+            _documents: document_events,
             _history: history_click,
             _activation: activation,
             _note_history: history_events,
@@ -415,7 +430,16 @@ impl NotesWindow {
         });
         this.apply_system(window, cx);
         this.refresh_github_status(cx);
+        this.read_documents(cx);
         this
+    }
+
+    pub fn documents(&self) -> &Entity<DocumentTexts> {
+        &self.documents
+    }
+
+    pub fn read_documents(&mut self, cx: &mut Context<Self>) {
+        self.documents.update(cx, |documents, cx| documents.read(cx));
     }
 
     pub fn apply_system(&mut self, window: &mut Window, cx: &mut Context<Self>) {
