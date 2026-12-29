@@ -10,7 +10,7 @@ use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-use faulty_disk::{Faults, FaultyDisk};
+use faulty_disk::{Faults, FaultyDisk, Step};
 use notes_core::disk::{Disk, RealDisk};
 use notes_core::git::Git;
 use notes_core::history::{
@@ -863,6 +863,150 @@ fn a_pulled_note_that_needs_a_copy_beside_a_private_one_fails_the_sync_when_the_
         assert_eq!(b.sync(T0 + 2000), SyncResult::Done);
         assert_eq!(b.text("Diary.md"), "private words\n");
         assert_eq!(b.text(&copy_name("Diary.md", T0 + 2000, taken + 1)), "A's words\n");
+    }
+}
+
+const TYPED: &str = "typed while the sync ran\n";
+
+fn meddled_computer(remote: &Path, kept: Vec<String>) -> (Computer, Arc<Faults>) {
+    let faults = Arc::new(Faults::default());
+    (Computer::with_disk(remote, Some(Arc::new(FaultyDisk(Arc::clone(&faults)))), kept), faults)
+}
+
+fn write_before(faults: &Faults, step: Step, part: &'static str, file: PathBuf, text: &'static str) {
+    faults.once_before.lock().expect("faults").push((step, part, Box::new(move || write(&file, text))));
+}
+
+fn shared_note_edited_on_both(remote: &Path) -> (Computer, Computer, Arc<Faults>) {
+    let mut a = Computer::new(remote);
+    let (mut b, faults) = meddled_computer(remote, Vec::new());
+    a.put("Note.md", "start\n");
+    a.sync(T0);
+    b.sync(T0);
+    a.put("Note.md", "A's words\n");
+    a.sync(T0 + 1000);
+    write_before(&faults, Step::Stamp, "Note.md", b.at("Note.md"), TYPED);
+    (a, b, faults)
+}
+
+fn sync_fails_without_its_copy(b: &mut Computer, written: &[&str]) {
+    let reports = b.pulled.lock().expect("pulled").len();
+    let failed = b.sync(T0 + 2000);
+    assert!(matches!(&failed, SyncResult::Failed(e) if e == "could not write a conflict copy"), "{failed:?}");
+    let changed: Vec<String> = written.iter().map(|f| (*f).to_owned()).collect();
+    let expected = if changed.is_empty() { Vec::new() } else { vec![Pulled { changed, copies: Vec::new(), merged: false }] };
+    assert_eq!(b.pulled.lock().expect("pulled")[reports..], expected, "only what was written is reported");
+    assert!(b.files().iter().all(|f| !f.contains(".tmp")), "{:?}", b.files());
+    let theirs = git(b.history.dir(), &["rev-parse", "refs/remotes/origin/main"]);
+    assert!(git_fails(b.history.dir(), &["merge-base", "--is-ancestor", &theirs, "HEAD"]), "their version does not count as merged");
+}
+
+#[test]
+fn a_note_typed_in_during_a_sync_keeps_its_text_and_the_other_computers_text_is_listed_as_one_copy() {
+    let remote = bare();
+    let (_, mut b, _) = shared_note_edited_on_both(remote.path());
+    assert_eq!(b.sync(T0 + 2000), SyncResult::Done);
+    let copy = copy_name("Note.md", T0 + 2000, 1);
+    assert_eq!(b.pulled.lock().expect("pulled").last(), Some(&Pulled { changed: Vec::new(), copies: vec![copy.clone()], merged: false }));
+    assert_eq!((b.text("Note.md"), b.text(&copy)), (TYPED.to_owned(), "A's words\n".to_owned()));
+}
+
+#[test]
+fn a_conflict_copy_whose_name_is_taken_while_it_is_written_fails_the_sync_and_the_next_one_keeps_every_text() {
+    let remote = bare();
+    let (mut a, mut b, faults) = shared_note_edited_on_both(remote.path());
+    let (taken, copy) = (copy_name("Note.md", T0 + 2000, 1), copy_name("Note.md", T0 + 2000, 2));
+    write_before(&faults, Step::WriteInPlace, "(conflict ", b.at(&taken), "another program's file\n");
+    sync_fails_without_its_copy(&mut b, &[]);
+    assert_eq!((b.text("Note.md"), b.text(&taken)), (TYPED.to_owned(), "another program's file\n".to_owned()));
+    assert_eq!(b.sync(T0 + 2000), SyncResult::Done);
+    assert_eq!(a.sync(T0 + 3000), SyncResult::Done);
+    for c in [&a, &b] {
+        assert_eq!(c.files().len(), 3, "{:?}", c.files());
+        assert_eq!(c.text("Note.md"), TYPED);
+        assert_eq!(c.text(&taken), "another program's file\n");
+        assert_eq!(c.text(&copy), "A's words\n");
+    }
+}
+
+#[test]
+fn a_conflict_copy_whose_name_cannot_be_checked_again_before_it_lands_fails_the_sync_and_the_next_one_keeps_both_texts() {
+    let remote = bare();
+    let (mut a, mut b, faults) = shared_note_edited_on_both(remote.path());
+    let copy = copy_name("Note.md", T0 + 2000, 1);
+    let failing = Arc::clone(&faults);
+    let checks_fail = Box::new(move || *failing.refused_checks.lock().expect("faults") = Some("(conflict "));
+    faults.once_before.lock().expect("faults").push((Step::WriteInPlace, "(conflict ", checks_fail));
+    sync_fails_without_its_copy(&mut b, &[]);
+    assert_eq!(b.files(), ["Note.md"]);
+    *faults.refused_checks.lock().expect("faults") = None;
+    assert_eq!(b.sync(T0 + 2000), SyncResult::Done);
+    assert_eq!(a.sync(T0 + 3000), SyncResult::Done);
+    for c in [&a, &b] {
+        assert_eq!(c.files().len(), 2, "{:?}", c.files());
+        assert_eq!((c.text("Note.md"), c.text(&copy)), (TYPED.to_owned(), "A's words\n".to_owned()));
+    }
+}
+
+#[test]
+fn a_note_that_landed_before_a_conflict_copy_failed_is_reported_and_is_not_copied_by_the_next_sync() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let (mut b, faults) = meddled_computer(remote.path(), Vec::new());
+    a.put("Alpha.md", "first\n");
+    a.put("Note.md", "start\n");
+    a.sync(T0);
+    b.sync(T0);
+    a.put("Alpha.md", "first, edited on A\n");
+    a.put("Note.md", "A's words\n");
+    a.sync(T0 + 1000);
+    write_before(&faults, Step::Stamp, "Note.md", b.at("Note.md"), TYPED);
+    let (taken, copy) = (copy_name("Note.md", T0 + 2000, 1), copy_name("Note.md", T0 + 2000, 2));
+    write_before(&faults, Step::WriteInPlace, "(conflict ", b.at(&taken), "another program's file\n");
+    sync_fails_without_its_copy(&mut b, &["Alpha.md"]);
+    assert_eq!(b.text("Alpha.md"), "first, edited on A\n");
+    assert_eq!(b.sync(T0 + 2000), SyncResult::Done);
+    assert_eq!(b.files().len(), 4, "{:?}", b.files());
+    assert_eq!(b.text("Alpha.md"), "first, edited on A\n");
+    assert_eq!((b.text("Note.md"), b.text(&copy)), (TYPED.to_owned(), "A's words\n".to_owned()));
+}
+
+#[test]
+fn a_private_note_is_never_changed_when_the_copy_beside_it_cannot_be_written() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let (mut b, faults) = meddled_computer(remote.path(), vec!["Diary.md".to_owned()]);
+    a.put("Open.md", "public\n");
+    a.sync(T0);
+    b.sync(T0);
+    b.put("Diary.md", "private words\n");
+    a.put("Diary.md", "A's words\n");
+    a.sync(T0 + 1000);
+    let (taken, copy) = (copy_name("Diary.md", T0 + 2000, 1), copy_name("Diary.md", T0 + 2000, 2));
+    write_before(&faults, Step::WriteInPlace, "(conflict ", b.at(&taken), "another program's file\n");
+    sync_fails_without_its_copy(&mut b, &[]);
+    assert_eq!((b.text("Diary.md"), b.text(&taken)), ("private words\n".to_owned(), "another program's file\n".to_owned()));
+    assert_eq!(b.sync(T0 + 2000), SyncResult::Done);
+    assert_eq!((b.text("Diary.md"), b.text(&copy)), ("private words\n".to_owned(), "A's words\n".to_owned()));
+}
+
+#[test]
+fn two_notes_that_arrive_under_one_name_on_a_disk_that_ignores_capitals_both_survive_a_copy_that_cannot_be_written() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    a.put("Old.md", "gone\n");
+    a.sync(T0);
+    commit_elsewhere(remote.path(), &[("NOTE.md", "loud words\n"), ("Note.md", "quiet words\n")]);
+    let (mut b, faults) = meddled_computer(remote.path(), Vec::new());
+    faults.ignores_capitals.store(true, Ordering::SeqCst);
+    let taken = copy_name("Note.md", T0 + 2000, 1);
+    write_before(&faults, Step::WriteInPlace, "(conflict ", b.at(&taken), "another program's file\n");
+    sync_fails_without_its_copy(&mut b, &["NOTE.md"]);
+    assert_eq!((b.text("NOTE.md"), b.text(&taken)), ("loud words\n".to_owned(), "another program's file\n".to_owned()));
+    assert_eq!(b.sync(T0 + 2000), SyncResult::Done);
+    let texts: Vec<String> = b.files().iter().map(|f| b.text(f)).collect();
+    for text in ["loud words\n", "quiet words\n", "another program's file\n"] {
+        assert!(texts.iter().any(|t| t == text), "{text:?} is kept: {:?}", b.files());
     }
 }
 
