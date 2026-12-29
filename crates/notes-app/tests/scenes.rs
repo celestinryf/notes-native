@@ -198,6 +198,10 @@ mod scenes {
         Shot { name: "trash-confirm", library: Library::FullTrash, size: FULL, scene: trash_confirm, pointer: None, switch_view: false, hover: false },
         Shot { name: "trash-confirm-filtered", library: Library::FullTrash, size: FULL, scene: trash_confirm_filtered, pointer: None, switch_view: false, hover: false },
         Shot { name: "band-pinned", library: Library::Writable, size: FULL, scene: band_pinned, pointer: None, switch_view: false, hover: false },
+        Shot { name: "title-focused", library: Library::Writable, size: FULL, scene: title_focused, pointer: None, switch_view: false, hover: false },
+        Shot { name: "title-long", library: Library::Writable, size: FULL, scene: title_long, pointer: None, switch_view: false, hover: false },
+        Shot { name: "tags-focused", library: Library::Writable, size: FULL, scene: tags_focused, pointer: None, switch_view: false, hover: false },
+        Shot { name: "tags-empty", library: Library::Writable, size: FULL, scene: tags_empty, pointer: None, switch_view: false, hover: false },
     ];
 
     fn session_for(shot: &str) -> Arc<GitHubSession> {
@@ -467,6 +471,26 @@ mod scenes {
 
     fn open_q4_planning(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         view.open_note("n-plan", false, window, cx);
+    }
+
+    fn title_focused(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_q4_planning(view, window, cx);
+        view.note_view().update(cx, |note, cx| note.focus_title(window, cx));
+    }
+
+    fn title_long(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-ideas", false, window, cx);
+        let title = view.note_view().read(cx).title_field().clone();
+        title.update(cx, |field, cx| field.set_value("Ideas for the garden, the fence, the herb bed and what to plant before the first frost", window, cx));
+    }
+
+    fn tags_focused(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_q4_planning(view, window, cx);
+        view.note_view().update(cx, |note, cx| note.focus_tags(window, cx));
+    }
+
+    fn tags_empty(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-ideas", false, window, cx);
     }
 
     fn more_menu(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
