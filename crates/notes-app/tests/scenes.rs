@@ -62,6 +62,7 @@ mod scenes {
     const SMALL: (f32, f32) = (820.0, 560.0);
     const NARROW: (f32, f32) = (900.0, 640.0);
     const ON_FLOATING_TOGGLE: (f32, f32) = (23.0, 29.0);
+    const ON_CODE_BLOCK: (f32, f32) = (900.0, 270.0);
     const ON_SIDEBAR_TOGGLE: (f32, f32) = (if cfg!(target_os = "macos") { 96.0 } else { 16.0 }, 19.0);
     const TIP_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
     const AWAY: f32 = 100.0;
@@ -74,6 +75,7 @@ mod scenes {
         Empty,
         LongFolder,
         Source,
+        CodeBlocks,
         Spelling,
         Table,
         ManyFormulas,
@@ -114,6 +116,9 @@ mod scenes {
         Shot { name: "narrow", library: Library::Sample, size: NARROW, scene: main, pointer: None, switch_view: false, hover: false },
         Shot { name: "source", library: Library::Source, size: FULL, scene: source, pointer: None, switch_view: true, hover: false },
         Shot { name: "code-js", library: Library::Source, size: FULL, scene: code_js, pointer: None, switch_view: false, hover: false },
+        Shot { name: "code-block", library: Library::CodeBlocks, size: FULL, scene: short_note, pointer: None, switch_view: false, hover: false },
+        Shot { name: "code-block-hover", library: Library::CodeBlocks, size: FULL, scene: short_note, pointer: Some(ON_CODE_BLOCK), switch_view: false, hover: false },
+        Shot { name: "code-block-copied", library: Library::CodeBlocks, size: FULL, scene: code_block_copied, pointer: Some(ON_CODE_BLOCK), switch_view: false, hover: false },
         Shot { name: "spelling", library: Library::Spelling, size: FULL, scene: spelling, pointer: None, switch_view: false, hover: false },
         Shot { name: "short-note", library: Library::Sample, size: FULL, scene: short_note, pointer: None, switch_view: false, hover: false },
         Shot { name: "table-aligned", library: Library::Table, size: FULL, scene: short_note, pointer: None, switch_view: false, hover: false },
@@ -220,6 +225,18 @@ mod scenes {
         library["settings"]["editorMode"] = json!("source");
         if let Some(notes) = library["notes"].as_array_mut() {
             notes.push(json!({ "id": "n-trip", "title": "Trip notes", "body": TRIP_NOTES, "tags": [], "folderId": null, "pinned": true, "createdAt": now, "updatedAt": now }));
+        }
+        library
+    }
+
+    const CODE_NOTE: &str = "The loop totals come from this script:\n\n```js trail.js\n// Elevation gain over the first loop, in metres.\nconst loop = { name: 'North loop', gain: 640, open: true };\n\nexport function describe(trail) {\n  return trail.name + ': ' + trail.gain + ' m' + (trail.open ? '' : ' (closed)');\n}\n```\n\nThe same numbers in Python and in Rust:\n\n```py\ndef describe(trail: dict) -> str:\n    \"\"\"One line for the trail list.\"\"\"\n    closed = \"\" if trail[\"open\"] else \" (closed)\"\n    return f\"{trail['name']}: {trail['gain']} m{closed}\"\n```\n\n- For every loop:\n\n  ```rust\n  fn gain(metres: &[u32]) -> u32 {\n      metres.iter().sum() // in metres\n  }\n  ```\n\nA block with no language stays plain:\n\n```\nnorth  640 m  open\nsouth  410 m  closed\n```\n";
+
+    fn with_code_blocks(now: i64) -> Value {
+        let mut library = sample_library(now);
+        if let Some(notes) = library["notes"].as_array_mut() {
+            for note in notes.iter_mut().filter(|n| n["id"] == "n-groceries") {
+                note["body"] = json!(CODE_NOTE);
+            }
         }
         library
     }
@@ -663,6 +680,14 @@ mod scenes {
         view.open_note("n-groceries", false, window, cx);
     }
 
+    fn code_block_copied(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        short_note(view, window, cx);
+        let at = CODE_NOTE.find("```js").unwrap_or_default();
+        if let Some(live) = view.note_view().read(cx).live_note().cloned() {
+            live.update(cx, |live, cx| live.copy_code_at(at, cx));
+        }
+    }
+
     fn physics_note(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         view.open_note("n-math", false, window, cx);
     }
@@ -840,7 +865,7 @@ mod scenes {
     }
 
     fn is_writable(shot: &Shot) -> bool {
-        matches!(shot.library, Library::Spelling | Library::Source | Library::Vault | Library::RemoteVault | Library::Writable | Library::History)
+        matches!(shot.library, Library::Spelling | Library::Source | Library::CodeBlocks | Library::Vault | Library::RemoteVault | Library::Writable | Library::History)
     }
 
     fn measure_at(shot: &Shot, theme: &str, appearance: WindowAppearance, library: &Path, file: &Path, (width, height): (f32, f32), candidates: &[&'static str]) {
@@ -964,6 +989,8 @@ mod scenes {
         write(files.path(), &with_source_files(files.path(), SCENE_NOW));
         let trip = tempfile::tempdir().expect("a scratch folder");
         write(trip.path(), &with_trip_notes(SCENE_NOW));
+        let code = tempfile::tempdir().expect("a scratch folder");
+        write(code.path(), &with_code_blocks(SCENE_NOW));
         let table = tempfile::tempdir().expect("a scratch folder");
         write(table.path(), &with_aligned_table(SCENE_NOW));
         let many = tempfile::tempdir().expect("a scratch folder");
@@ -992,6 +1019,7 @@ mod scenes {
                 Library::LongFolder => long.path(),
                 Library::Source => files.path(),
                 Library::Spelling => trip.path(),
+                Library::CodeBlocks => code.path(),
                 Library::Table => table.path(),
                 Library::ManyFormulas => many.path(),
                 Library::Vault => garden.path(),

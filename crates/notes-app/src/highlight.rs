@@ -73,6 +73,18 @@ pub fn grammar_for(path: Option<&str>) -> Option<&'static str> {
     GRAMMARS.iter().find(|(language, _)| *language == name).map(|(_, grammar)| *grammar)
 }
 
+const SHORT_NAMES: [(&str, &str); 6] = [("golang", "go"), ("python3", "python"), ("node", "javascript"), ("json5", "json"), ("cxx", "cpp"), ("kts", "kotlin")];
+
+pub fn grammar_for_fence(info: &str) -> Option<&'static str> {
+    let word = info.trim_start().split(|c: char| c.is_whitespace() || c == ',' || c == '{').next()?.to_lowercase();
+    if word.is_empty() {
+        return None;
+    }
+    let named = GRAMMARS.iter().find(|(language, grammar)| *grammar == word || language.to_lowercase() == word).map(|(_, grammar)| *grammar);
+    let short = || SHORT_NAMES.iter().find(|(short, _)| *short == word).map(|(_, grammar)| *grammar);
+    named.or_else(short).or_else(|| grammar_for(Some(&format!("code.{word}"))))
+}
+
 pub fn unhighlighted_languages() -> Vec<&'static str> {
     crate::editor::language_names().into_iter().filter(|name| *name != "Plain text" && !GRAMMARS.iter().any(|(language, _)| language == name)).collect()
 }
@@ -192,6 +204,87 @@ impl Syntax {
 impl HighlightStyleResolver for Syntax {
     fn style(&self, name: &str) -> Option<HighlightStyle> {
         look_of(name).map(|look| self.look(look))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tint {
+    pub color: Option<Look>,
+    pub weight: Option<Look>,
+    pub italic: bool,
+    pub strike: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tinted {
+    pub range: Range<usize>,
+    pub tint: Tint,
+}
+
+const INKS: [Look; 5] = [Look::Keyword, Look::String, Look::Atom, Look::Comment, Look::Punct];
+
+fn stand_in(ink: Look) -> Hsla {
+    Hsla { h: INKS.iter().position(|i| *i == ink).unwrap_or(INKS.len()) as f32 / (INKS.len() + 1) as f32, s: 1.0, l: 0.5, a: 1.0 }
+}
+
+impl Tint {
+    fn stand_ins() -> Syntax {
+        Syntax { keyword: stand_in(Look::Keyword), string: stand_in(Look::String), atom: stand_in(Look::Atom), comment: stand_in(Look::Comment), punct: stand_in(Look::Punct) }
+    }
+
+    fn of(style: &HighlightStyle) -> Self {
+        Self {
+            color: style.color.and_then(|color| INKS.into_iter().find(|ink| stand_in(*ink) == color)),
+            weight: style.font_weight.map(|weight| if weight == STRONG_WEIGHT { Look::Strong } else { Look::Heading }),
+            italic: style.font_style == Some(FontStyle::Italic),
+            strike: style.strikethrough.is_some(),
+        }
+    }
+}
+
+pub const TINT_STEP: usize = 2 * 1024;
+
+fn settled_styles(highlighter: &SyntaxHighlighter, range: &Range<usize>, inks: &Syntax) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut styles = highlighter.styles(range, inks);
+    loop {
+        let again = highlighter.styles(range, inks);
+        if again == styles {
+            return styles;
+        }
+        styles = again;
+    }
+}
+
+pub fn tints_of(highlighter: &SyntaxHighlighter, code: &str) -> Vec<Tinted> {
+    let inks = Tint::stand_ins();
+    let mut out: Vec<Tinted> = Vec::new();
+    let mut start = 0;
+    while start < code.len() {
+        let end = code.floor_char_boundary(start + TINT_STEP);
+        for (range, style) in settled_styles(highlighter, &(start..end), &inks) {
+            let tint = Tint::of(&style);
+            if tint == Tint::default() || range.is_empty() {
+                continue;
+            }
+            match out.last_mut() {
+                Some(last) if range.start == start && last.range.end == start && last.tint == tint => last.range.end = range.end,
+                _ => out.push(Tinted { range, tint }),
+            }
+        }
+        start = end;
+    }
+    out
+}
+
+impl Syntax {
+    pub fn tint(&self, tint: Tint) -> HighlightStyle {
+        HighlightStyle {
+            color: tint.color.and_then(|ink| self.look(ink).color),
+            font_weight: tint.weight.and_then(|weight| self.look(weight).font_weight),
+            font_style: tint.italic.then_some(FontStyle::Italic),
+            strikethrough: if tint.strike { self.look(Look::Strike).strikethrough } else { None },
+            ..HighlightStyle::default()
+        }
     }
 }
 

@@ -29,6 +29,7 @@ pub enum Act {
     Github,
     GithubSignOut,
     Bot,
+    CopyCode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +68,7 @@ pub struct Facts {
     pub palette_open: bool,
     pub switches_view: bool,
     pub shows_source: bool,
+    pub code_at_caret: bool,
     pub folders: Vec<FolderFact>,
     pub tags: Vec<String>,
     pub history_on: bool,
@@ -107,7 +109,7 @@ fn menu_label(id: &str) -> String {
     menu_command(id).map(|c| c.label.to_owned()).unwrap_or_default()
 }
 
-pub const REGISTRY: [Entry; 29] = [
+pub const REGISTRY: [Entry; 30] = [
     Entry::One(Spec {
         id: "filter-list",
         group: "Go to",
@@ -177,6 +179,16 @@ pub const REGISTRY: [Entry; 29] = [
         title: |f| if f.shows_source { "Show the rendered view" } else { "Show Markdown source" }.to_owned(),
         ok: |f| f.switches_view,
         act: || Act::SwitchView,
+    }),
+    Entry::One(Spec {
+        id: "copy-code",
+        group: "This note",
+        icon: "icons/copy.svg",
+        keys: "Ctrl+Shift+C",
+        keywords: "clipboard snippet",
+        title: |_| "Copy code block".to_owned(),
+        ok: |f| f.code_at_caret,
+        act: || Act::CopyCode,
     }),
     Entry::One(Spec {
         id: "botBtn",

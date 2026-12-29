@@ -22,6 +22,8 @@ use notes_core::source_edit::{self, Edit};
 use notes_core::store::NoteInput;
 use notes_core::text::truncate;
 
+use crate::code_blocks::{CodeBlocks, CopyCodeFn, code_at, code_of};
+use crate::copy_button::COPY_FAILED;
 use crate::editor::{BODY_LINE_HEIGHT, EDITOR_FONT};
 use crate::inline_menu::{Choice, INLINE_MENU_GAP, INLINE_MENU_MAX_W, INLINE_MENU_MIN_W, INLINE_ROW_H, InlineMenu, picker_menu, picker_rows, slash_menu};
 use crate::library::SharedLibrary;
@@ -31,7 +33,9 @@ use crate::math_view::Formulas;
 use crate::note_list::{MENU_LINE, MENU_MAX_H, key_text};
 use crate::palette::ICON;
 use crate::pictures::{Pictures, clipboard_picture};
-use crate::rendered::{FormulaBoxes, FormulaFn, Hit, LinkTarget, LiveLook, Look, TaskFn, block_row, gap_row, link_at, rendered_list, row_gaps, unresolved_names};
+use crate::rendered::{
+    CODE_COPIED, CodeLook, FormulaBoxes, FormulaFn, Hit, LinkTarget, LiveLook, Look, TaskFn, block_row, gap_row, link_at, rendered_list, row_gaps, unresolved_names,
+};
 use crate::theme::{CARET_W, EDGE_TOLERANCE, FONT_MONO, FONT_SANS, HAIRLINE, OFF_LINE_REACH, R_MD, R_SM, S1, S2, S4, T_SM, T_XS, Theme};
 
 pub const MOVE_LIMIT: usize = 256;
@@ -150,6 +154,8 @@ pub struct LiveNote {
     frame: Option<Rc<LiveLook>>,
     pictures: Option<Rc<Pictures>>,
     formulas: Option<Rc<Formulas>>,
+    code: Option<Entity<CodeBlocks>>,
+    on_copy: CopyCodeFn,
     on_task: TaskFn,
     menu: Option<InlineMenu>,
     menu_key: Option<(TriggerKind, usize, String)>,
@@ -205,6 +211,15 @@ impl LiveNote {
             frame: None,
             pictures: None,
             formulas: None,
+            code: None,
+            on_copy: {
+                let this = cx.weak_entity();
+                Rc::new(move |at, _: &mut Window, cx: &mut App| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.copy_code_at(at, cx);
+                    });
+                })
+            },
             menu: None,
             menu_key: None,
             dismissed: None,
@@ -240,6 +255,28 @@ impl LiveNote {
     pub fn with_formulas(mut self, formulas: Rc<Formulas>) -> Self {
         self.formulas = Some(formulas);
         self
+    }
+
+    pub fn with_code(mut self, code: Entity<CodeBlocks>) -> Self {
+        self.code = Some(code);
+        self
+    }
+
+    pub fn code_at_caret(&self) -> Option<usize> {
+        let caret = self.selection.end;
+        live_edit::path_at(&self.blocks, caret).last().filter(|b| code_of(&b.kind).is_some_and(|code| !code.is_empty())).map(|b| b.range.start)
+    }
+
+    pub fn copy_code_at(&mut self, at: usize, cx: &mut Context<Self>) -> Option<bool> {
+        let text = code_at(&self.current_blocks(), at)?;
+        let code = self.code.as_ref()?;
+        Some(code.update(cx, |code, cx| code.copy(at, &text, cx)))
+    }
+
+    pub fn copy_code_at_caret(&mut self, cx: &mut Context<Self>) {
+        if let Some(copied) = self.code_at_caret().and_then(|at| self.copy_code_at(at, cx)) {
+            cx.emit(LiveRequest::Notice(if copied { CODE_COPIED } else { COPY_FAILED }));
+        }
     }
 
     fn settled(&mut self, at: usize, cx: &mut Context<Self>) -> Option<usize> {
@@ -1252,6 +1289,15 @@ impl LiveNote {
         {
             formulas.want_block(block, window, cx);
         }
+        let block = self.rows.get(ix).and_then(|row| match row {
+            Row::Block(i) => self.blocks.get(*i),
+            Row::Gap(_) => None,
+        });
+        let code = self.code.as_ref().zip(block).map(|(code, block)| CodeLook {
+            blocks: code.update(cx, |code, cx| code.blocks_in(block, Some(&self.text), cx)),
+            copy: Rc::clone(&self.on_copy),
+            held: code.clone(),
+        });
         let look = Look {
             theme: self.theme,
             note: &self.text,
@@ -1261,6 +1307,7 @@ impl LiveNote {
             on_task: Some(&self.on_task),
             follow: None,
             math: self.formulas.as_ref(),
+            code: code.as_ref(),
         };
         match self.rows.get(ix) {
             Some(Row::Block(i)) => {
@@ -1399,6 +1446,9 @@ impl Render for LiveNote {
         }
         self.formula_boxes.borrow_mut().clear();
         self.hits.borrow_mut().clear();
+        if let Some(code) = &self.code {
+            code.update(cx, |code, _| code.begin_frame());
+        }
         self.frame = Some(self.frame(focused));
         let t = self.theme;
         let entity = cx.entity();

@@ -5,9 +5,10 @@ use std::time::Duration;
 
 use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use notes_app::band::Os;
+use notes_app::copy_button::{COPY_CONFIRM, COPY_FAILED, CopyFace, CopyState, reads_back, system_clipboard};
 use notes_app::github_dialog::{
-    CODE_COPIED, CODE_HINT, COPY_CONFIRM, COPY_FAILED, COPY_FAILED_ERROR, CREATE, CopyState, GithubDialog, INTRO, OTHER_COMPUTER, SIGNED_OUT, Step, USE_REPO, WAIT_POLL,
-    chosen_repo, code_label, copy_face_parts, copy_fill, minutes_left, not_github_text, reads_back, repo_hint, same_repo, system_clipboard, wait_text,
+    CODE_COPIED, CODE_HINT, COPY_CODE, COPY_FAILED_ERROR, CREATE, GithubDialog, INTRO, OTHER_COMPUTER, SIGNED_OUT, Step, USE_REPO, WAIT_POLL, chosen_repo, code_label, copy_fill,
+    minutes_left, not_github_text, repo_hint, same_repo, wait_text,
 };
 use notes_app::library::{LIBRARY_FILE, OpenLibrary, open, open_read_only};
 use notes_app::library_dialog::GithubSource;
@@ -298,9 +299,9 @@ fn copy_width(o: &mut Opened<'_>) -> f32 {
 
 #[test]
 fn each_copy_state_has_its_own_icon_and_words_and_wayland_skips_the_read_back() {
-    assert_eq!(copy_face_parts(CopyState::Idle), (None, "Copy code"));
-    assert_eq!(copy_face_parts(CopyState::Copied), (Some("icons/check.svg"), "Copied"));
-    assert_eq!(copy_face_parts(CopyState::Failed), (Some("icons/circle-alert.svg"), COPY_FAILED));
+    assert_eq!(COPY_CODE.of(CopyState::Idle), CopyFace { icon: None, label: "Copy code" });
+    assert_eq!(COPY_CODE.of(CopyState::Copied), CopyFace { icon: Some("icons/check.svg"), label: "Copied" });
+    assert_eq!(COPY_CODE.of(CopyState::Failed), CopyFace { icon: Some("icons/circle-alert.svg"), label: COPY_FAILED });
     assert!(!reads_back("Wayland"), "Wayland hands the clipboard over later, so reading it back at once would report a false failure");
     assert!(reads_back("X11") && reads_back(""), "X11, macOS and Windows read their own copy straight back");
 }

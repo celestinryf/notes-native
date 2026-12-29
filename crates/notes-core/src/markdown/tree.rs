@@ -412,7 +412,17 @@ fn skip_ranges(inlines: &[Inline], out: &mut Vec<Range<usize>>) {
     }
 }
 
-fn label_end(src: &str, from: usize, end: usize, kids: &[Inline]) -> usize {
+fn drawn_until(kids: &[&Node], src: &str) -> usize {
+    let Some(last) = kids.last() else { return 0 };
+    let range = span(last);
+    match last.cast::<Text>() {
+        Some(t) if src[range.start..].starts_with(&t.content) => range.start + t.content.len(),
+        Some(_) => range.start,
+        None => range.end,
+    }
+}
+
+fn label_end(src: &str, from: usize, end: usize, drawn: usize, kids: &[Inline]) -> usize {
     let mut skips = Vec::new();
     skip_ranges(kids, &mut skips);
     let b = src.as_bytes();
@@ -426,12 +436,8 @@ fn label_end(src: &str, from: usize, end: usize, kids: &[Inline]) -> usize {
         match b[i] {
             b'\\' => i += 1,
             b'[' => depth += 1,
-            b']' => {
-                depth -= 1;
-                if depth == 0 {
-                    return i;
-                }
-            }
+            b']' if depth > 1 => depth -= 1,
+            b']' if i >= drawn => return i,
             _ => {}
         }
         i += 1;
@@ -520,7 +526,7 @@ fn inline(node: &Node, range: Range<usize>, src: &str) -> Inline {
         return wrap(InlineKind::Html { html: h.content.clone() }, range, Vec::new(), Vec::new());
     }
     if let Some(s) = node.cast::<SpacedImage>() {
-        let label = label_end(src, range.start + 2, range.end, &[]);
+        let label = label_end(src, range.start + 2, range.end, 0, &[]);
         let kind = InlineKind::Image { src: s.src.clone(), title: None, alt: s.alt.clone(), written: Some(s.written.clone()) };
         return wrap(kind, range.clone(), vec![range.start..range.start + 2, label..range.end], Vec::new());
     }
@@ -535,7 +541,7 @@ fn inline(node: &Node, range: Range<usize>, src: &str) -> Inline {
         let open = if image.is_some() { 2 } else { 1 };
         let kids: Vec<&Node> = node.children.iter().collect();
         let rough = inlines(&kids, range.start + open..range.end, src);
-        let end = label_end(src, range.start + open, range.end, &rough);
+        let end = label_end(src, range.start + open, range.end, drawn_until(&kids, src), &rough);
         let marks = vec![range.start..range.start + open, end..range.end];
         return match (node.cast::<Link>(), image) {
             (Some(l), _) => {

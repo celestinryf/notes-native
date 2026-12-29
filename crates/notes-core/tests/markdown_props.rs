@@ -178,6 +178,20 @@ fn formatting_around_an_escaped_pipe_in_a_table_cell_fits_the_cell() {
     }
 }
 
+#[test]
+fn a_link_label_holding_a_bracket_the_parser_kept_ends_where_its_text_ends() {
+    for (note, label) in [("[``]`\\[[x]](y)", 1..10), ("[``]`\\[x](y)", 1..8), ("[``]`x](y)", 1..6), ("[``]`*b*](y)", 1..8), ("[``]`&amp;](y)", 1..10), ("[a [b] c](y)", 1..8)] {
+        check_note(note).unwrap();
+        let link = &parse(note)[0].inlines[0];
+        assert!(matches!(&link.kind, InlineKind::Link { href, .. } if href == "y"), "{note}");
+        assert_eq!(link.marks, [0..1, label.end..note.len()], "{note}");
+        assert_eq!(link.children.first().map(|c| c.range.start), Some(label.start), "{note}");
+        assert_eq!(link.children.last().map(|c| c.range.end), Some(label.end), "{note}");
+    }
+    check_note("![``]`x](y)").unwrap();
+    assert!(matches!(&parse("![``]`x](y)")[0].inlines[0].kind, InlineKind::Image { alt, .. } if alt == "``]`x"));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 3000, ..ProptestConfig::default() })]
 
