@@ -10,6 +10,7 @@ use gpui_kit::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Result, Role, ScrollHandle, SharedString, Size, Stateful, Subscription, Task, TestSupportExt as _,
     TitlebarOptions, Toggled, Window, WindowAppearance, WindowBounds, WindowControlArea, WindowOptions, canvas, div, linear_color_stop, linear_gradient, point, px, size, svg,
 };
+use notes_core::attachments::is_attachment_link;
 use notes_core::control::{News, note_row_of};
 use notes_core::crash::CrashNews;
 use notes_core::dates::Dates;
@@ -347,7 +348,7 @@ impl NotesWindow {
             LiveRequest::Follow(target) => this.follow_link(target.clone(), window, cx),
             LiveRequest::Notice(message) => this.show_toast(*message, None, cx),
             LiveRequest::Toast(message) => this.show_toast(message.clone(), None, cx),
-            LiveRequest::Picture(_) | LiveRequest::PickPicture => {}
+            LiveRequest::Picture(_) | LiveRequest::PickPicture | LiveRequest::AttachFiles => {}
             LiveRequest::Created(message) => {
                 this.note_list.update(cx, |list, cx| list.refresh(cx));
                 this.note_view.update(cx, |view, cx| view.refresh_links(cx));
@@ -803,6 +804,8 @@ impl NotesWindow {
             self.switch_view(window, cx);
         } else if id == Some("historyBtn") {
             self.open_note_history(window, cx);
+        } else if id == Some("attachBtn") {
+            self.act(Act::AttachFiles, window, cx);
         } else if let Some(id) = id {
             self.run_command(id, window, cx);
         } else {
@@ -837,6 +840,7 @@ impl NotesWindow {
             palette_open: self.palette.read(cx).is_open(),
             switches_view: !self.dashboard.read(cx).is_open() && self.note_view.read(cx).switches_view(),
             shows_source: self.note_view.read(cx).shows_markdown_source(),
+            attaches: !self.dashboard.read(cx).is_open() && self.note_view.read(cx).is_editable(),
             code_at_caret: !self.dashboard.read(cx).is_open() && self.note_view.read(cx).has_code_at_caret(cx),
             folders,
             tags: sidebar.tags().iter().map(|tag| tag.tag.clone()).collect(),
@@ -893,6 +897,11 @@ impl NotesWindow {
             Act::Sync => self.sync_now(cx),
             Act::NoteHistory => self.open_note_history(window, cx),
             Act::Bot => self.toggle_bot(window, cx),
+            Act::AttachFiles => {
+                if !self.dashboard.read(cx).is_open() {
+                    self.note_view.update(cx, |view, cx| view.attach_files(window, cx));
+                }
+            }
             Act::CopyCode => self.note_view.update(cx, |view, cx| view.copy_code_at_caret(cx)),
             Act::KeepOut => {
                 if let Some(note) = self.current_note(cx) {
@@ -1253,6 +1262,8 @@ impl NotesWindow {
                     }
                     self.scope_list_to(&id, cx);
                     self.open_note(&id, false, window, cx);
+                } else if is_attachment_link(&href) {
+                    self.open_attachment(&href, cx);
                 } else if is_openable_link(&href) {
                     cx.open_url(&href);
                 }

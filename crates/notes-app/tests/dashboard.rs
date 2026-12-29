@@ -11,7 +11,7 @@ use notes_app::library::{LIBRARY_FILE, OpenLibrary, SharedLibrary, open};
 use notes_app::sidebar::View;
 use notes_app::theme::{CARD_LG_W, CARD_MD_W, CARD_SM_W, LIGHT};
 use notes_app::window::{NOT_SAVED, NotesWindow};
-use notes_core::attachments::data_uri;
+use notes_core::attachments::{ATTACHMENTS_DIR, data_uri};
 use notes_core::bot::ScopeKind;
 use notes_core::dashboard::{CardSize, DashboardSort, DashboardView, Layout};
 use notes_core::store::{NotePatch, Store};
@@ -585,6 +585,8 @@ fn commands_for_a_note_wait_while_a_page_covers_it(cx: &mut TestAppContext) {
     press(cx, &primary("d"));
     press(cx, &primary("shift-delete"));
     press(cx, &primary("e"));
+    press(cx, &primary("shift-o"));
+    assert!(!cx.did_prompt_for_paths(), "no file is attached to a note out of sight");
     let (pinned, trashed) = window.read_with(cx, |w, _| w.library().store.get("b").map(|n| (n.pinned, n.is_trashed())).expect("the note"));
     assert_eq!((pinned, trashed), (false, false));
     assert_eq!(window.read_with(cx, |w, cx| w.note_view().read(cx).shows_markdown_source()), source);
@@ -688,6 +690,16 @@ fn the_first_picture_is_the_preview_and_a_missing_one_falls_back_to_text(cx: &mu
         assert!(drawn(cx, &format!("dash-text-contents-{id}")).is_some(), "{id} shows its text");
         assert!(drawn(cx, &format!("dash-picture-contents-{id}")).is_none());
     }
+}
+
+#[gpui_kit::test]
+fn a_card_shows_a_picture_attached_to_its_note(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("a scratch folder");
+    write(dir.path(), &with_notes(trips(), vec![with_picture("shown", "![](attachment://ridge%20view.png)"), with_picture("lost", "Words.\n\n![](attachment://lost.png)")]));
+    write_sample_png(&dir.path().join(ATTACHMENTS_DIR).join("ridge view.png"), 64, 48);
+    let (mut cx, _page, _library) = page_alone(cx, writable(dir.path()), "trips");
+    assert!(drawn(&mut cx, "dash-picture-contents-shown").is_some());
+    assert!(drawn(&mut cx, "dash-text-contents-lost").is_some());
 }
 
 #[gpui_kit::test]

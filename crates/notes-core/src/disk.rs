@@ -26,6 +26,8 @@ pub trait Disk: Send + Sync {
     fn read_start(&self, file: &Path, max: usize) -> io::Result<Vec<u8>>;
     fn write_in_place(&self, file: &Path, bytes: &[u8]) -> io::Result<()>;
     fn create_new(&self, file: &Path, bytes: &[u8]) -> io::Result<()>;
+    fn copy_aside(&self, from: &Path, dir: &Path) -> io::Result<PathBuf>;
+    fn move_new(&self, from: &Path, to: &Path) -> io::Result<()>;
     fn set_mtime(&self, file: &Path, mtime_ms: i64) -> io::Result<()>;
     fn remove_dir(&self, dir: &Path) -> io::Result<()>;
     fn same_entry(&self, a: &Path, b: &Path) -> bool;
@@ -203,6 +205,31 @@ pub fn kept_before_path(file: &Path) -> PathBuf {
     with_suffix(file, &format!("{KEPT_BEFORE_INFIX}{nanos}-{}", SAVES.fetch_add(1, Ordering::Relaxed)))
 }
 
+pub const ASIDE_PREFIX: &str = ".notes-copy-";
+
+pub fn aside_prefix_of_this_run() -> String {
+    format!("{ASIDE_PREFIX}{}-", std::process::id())
+}
+
+fn aside_name() -> String {
+    static COPIES: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    format!("{}{nanos}-{}", aside_prefix_of_this_run(), COPIES.fetch_add(1, Ordering::Relaxed))
+}
+
+#[cfg(unix)]
+fn sync_copy(file: &Path) -> io::Result<()> {
+    File::open(file)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_copy(file: &Path) -> io::Result<()> {
+    match OpenOptions::new().write(true).open(file) {
+        Err(err) if err.kind() == ErrorKind::PermissionDenied => Ok(()),
+        opened => opened?.sync_all(),
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy)]
 pub struct RealDisk;
 
@@ -318,6 +345,21 @@ impl Disk for RealDisk {
         create_new_with(file, |out| out.write_all(bytes).and_then(|()| out.sync_all()))
     }
 
+    fn copy_aside(&self, from: &Path, dir: &Path) -> io::Result<PathBuf> {
+        fill_aside(dir, |aside| fs::copy(from, aside).and_then(|_| sync_copy(aside)))
+    }
+
+    fn move_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        create_new_with(to, |_| Ok(()))?;
+        let moved = retry_while_busy(|| fs::rename(from, to));
+        if moved.is_err() {
+            let _ = fs::remove_file(to);
+        } else {
+            let _ = sync_folder_of(to);
+        }
+        moved
+    }
+
     fn set_mtime(&self, file: &Path, mtime_ms: i64) -> io::Result<()> {
         let at = system_time(mtime_ms).ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, format!("{mtime_ms} is not a time a file can have")))?;
         retry_while_busy(|| OpenOptions::new().write(true).open(file)?.set_modified(at))
@@ -330,6 +372,15 @@ impl Disk for RealDisk {
     fn same_entry(&self, a: &Path, b: &Path) -> bool {
         same_entry(a, b)
     }
+}
+
+fn fill_aside(dir: &Path, fill: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<PathBuf> {
+    let aside = dir.join(aside_name());
+    if let Err(err) = fill(&aside) {
+        let _ = fs::remove_file(&aside);
+        return Err(err);
+    }
+    Ok(aside)
 }
 
 fn create_new_with(file: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
@@ -350,7 +401,7 @@ mod tests {
     use std::fs;
     use std::io::Write;
 
-    use super::{create_new_with, overwrite_in_place, replace_with};
+    use super::{ASIDE_PREFIX, Disk, RealDisk, create_new_with, fill_aside, overwrite_in_place, replace_with};
 
     #[test]
     fn a_new_file_whose_write_fails_halfway_is_removed() {
@@ -363,6 +414,60 @@ mod tests {
         });
         assert_eq!(failed.expect_err("the write fails").to_string(), "the disk is full");
         assert!(!file.exists(), "no half-written file is left behind");
+    }
+
+    fn names_in(dir: &std::path::Path) -> Vec<String> {
+        RealDisk.file_names(dir).expect("the folder")
+    }
+
+    #[test]
+    fn a_copy_that_breaks_off_halfway_leaves_no_file() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let failed = fill_aside(dir.path(), |aside| {
+            fs::write(aside, "%PDF-1.7 and th")?;
+            Err(io::Error::other("the drive was pulled out"))
+        });
+        assert_eq!(failed.expect_err("the copy fails").to_string(), "the drive was pulled out");
+        assert!(names_in(dir.path()).is_empty(), "no half-copied file is left behind");
+    }
+
+    #[test]
+    fn a_copy_waits_under_a_name_of_its_own_and_never_replaces_a_file() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let source = dir.path().join("source.pdf");
+        fs::write(&source, "%PDF-1.7 new").expect("the source");
+        let files = dir.path().join("files");
+        fs::create_dir(&files).expect("the folder");
+        let taken = files.join("report.pdf");
+        fs::write(&taken, "%PDF-1.7 old").expect("a file with that name");
+        let aside = RealDisk.copy_aside(&source, &files).expect("copied");
+        assert!(aside.file_name().is_some_and(|n| n.to_string_lossy().starts_with(ASIDE_PREFIX)), "{}", aside.display());
+        assert_eq!(RealDisk.move_new(&aside, &taken).expect_err("the name is taken").kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&taken).expect("the old file"), "%PDF-1.7 old");
+        assert!(aside.exists(), "the copy can still take another name");
+        RealDisk.move_new(&aside, &files.join("report 2.pdf")).expect("moved");
+        assert_eq!(fs::read_to_string(files.join("report 2.pdf")).expect("the new file"), "%PDF-1.7 new");
+        assert!(!aside.exists());
+    }
+
+    #[test]
+    fn a_move_that_fails_gives_the_name_free_again() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        RealDisk.move_new(&dir.path().join("gone"), &dir.path().join("report.pdf")).expect_err("nothing to move");
+        assert!(names_in(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_read_only_file_can_be_copied_and_moved() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let source = dir.path().join("source.pdf");
+        fs::write(&source, "%PDF-1.7").expect("the source");
+        let mut permissions = fs::metadata(&source).expect("metadata").permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&source, permissions).expect("read only");
+        let aside = RealDisk.copy_aside(&source, dir.path()).expect("copied");
+        RealDisk.move_new(&aside, &dir.path().join("report.pdf")).expect("moved");
+        assert_eq!(fs::read_to_string(dir.path().join("report.pdf")).expect("the new file"), "%PDF-1.7");
     }
 
     #[test]

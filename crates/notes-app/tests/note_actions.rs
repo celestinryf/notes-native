@@ -714,6 +714,12 @@ impl Disk for NoMoves {
     fn create_new(&self, file: &Path, bytes: &[u8]) -> std::io::Result<()> {
         RealDisk.create_new(file, bytes)
     }
+    fn copy_aside(&self, from: &Path, dir: &Path) -> std::io::Result<PathBuf> {
+        RealDisk.copy_aside(from, dir)
+    }
+    fn move_new(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        RealDisk.move_new(from, to)
+    }
     fn set_mtime(&self, file: &Path, mtime_ms: i64) -> std::io::Result<()> {
         RealDisk.set_mtime(file, mtime_ms)
     }

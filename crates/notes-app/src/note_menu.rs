@@ -116,8 +116,12 @@ pub fn opens_itself(path: &str) -> bool {
     OPENABLE_EXT.contains(&ext.as_str()) && !EXEC_EXT.contains(&ext.as_str())
 }
 
+pub fn shown_in_folder(os: Os) -> String {
+    format!("Shown in {} instead: Notes only opens documents and media itself.", file_manager_name(os))
+}
+
 pub fn shown_instead(os: Os) -> String {
-    format!("Could not open: Shown in {} instead: Notes only opens documents and media itself.", file_manager_name(os))
+    format!("Could not open: {}", shown_in_folder(os))
 }
 
 pub fn pin_title(pinned: bool) -> &'static str {

@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use gpui_kit::{App, AppContext as _, ClipboardEntry, ClipboardItem, ImageFormat, RenderImage, Window};
 use image::{Frame, RgbaImage};
-use notes_core::attachments::PictureSource;
+use notes_core::attachments::{PictureSource, attachment_name, find_attachment};
+use notes_core::disk::RealDisk;
 use notes_core::files::image_mime;
 use notes_core::markdown::{Block, Inline, InlineKind, parse};
 use notes_core::model::Note;
@@ -44,12 +45,13 @@ pub const PIXEL_DENSITY: u32 = 2;
 pub struct PictureContext {
     pub note_path: Option<String>,
     pub vault_root: Option<PathBuf>,
+    pub attachments: Option<PathBuf>,
 }
 
 impl PictureContext {
     pub fn of(library: &OpenLibrary, note: &Note) -> Self {
         let vault_root = note.vault_id.as_deref().and_then(|id| library.store.get_vault(id)).map(|v| PathBuf::from(&v.path));
-        Self { note_path: note.file_path.clone(), vault_root }
+        Self { note_path: note.file_path.clone(), vault_root, attachments: Some(library.store.attachments().dir) }
     }
 }
 
@@ -139,10 +141,25 @@ fn embedded_file(name: &str, context: &PictureContext, vault: &Mutex<VaultPictur
 }
 
 fn src_bytes(src: &str, context: &PictureContext) -> Option<Vec<u8>> {
+    if let Some(dir) = context.attachments.as_deref().filter(|_| attachment_name(src).is_some()) {
+        return std::fs::read(find_attachment(&RealDisk, dir, src).ok()?).ok();
+    }
     match resolve_image_src(src, context.note_path.as_deref())? {
         ImageSrc::File(path) => std::fs::read(path).ok(),
         ImageSrc::Data(uri) => data_uri_bytes(&uri),
         ImageSrc::Web(_) | ImageSrc::Other(_) => None,
+    }
+}
+
+fn ready(decoded: Decoded) -> Slot {
+    let (width, height) = (decoded.width as f32, decoded.height as f32);
+    Slot::Ready { image: render_image(decoded.image), width, height }
+}
+
+fn attached_picture(dir: &Path, name: &str, src: &str) -> Slot {
+    match find_attachment(&RealDisk, dir, src) {
+        Ok(file) => std::fs::read(file).ok().and_then(|bytes| decode(&bytes, PICTURE_MAX_PX)).map_or_else(|| Slot::Missing(broken_picture_title(name)), ready),
+        Err(missing) => Slot::Missing(missing),
     }
 }
 
@@ -176,13 +193,12 @@ fn load(request: &Request, context: &PictureContext, vault: &Mutex<VaultPictures
                 None => Slot::Missing(broken_picture_title(name)),
             }
         }
-        Request::Src(src) => match src_bytes(src, context).and_then(|b| decode(&b, PICTURE_MAX_PX)) {
-            Some(decoded) => {
-                let (width, height) = (decoded.width as f32, decoded.height as f32);
-                Slot::Ready { image: render_image(decoded.image), width, height }
+        Request::Src(src) => {
+            if let (Some(dir), Some(name)) = (&context.attachments, attachment_name(src)) {
+                return attached_picture(dir, &name, src);
             }
-            None => Slot::Alt,
-        },
+            src_bytes(src, context).and_then(|b| decode(&b, PICTURE_MAX_PX)).map_or(Slot::Alt, ready)
+        }
     }
 }
 

@@ -1,7 +1,7 @@
 use std::io;
 use std::path::Path;
 
-use crate::attachments::data_uri;
+use crate::attachments::{attachment_name, data_uri, find_attachment};
 use crate::disk::{Disk, temp_path};
 use crate::files::{FileKind, FileRef, ext_of, file_name_of, image_mime, is_plain_text_file, safe_filename};
 use crate::markdown::parse;
@@ -29,6 +29,7 @@ struct NotePictures<'a> {
     disk: &'a dyn Disk,
     note_path: Option<&'a str>,
     vault_root: Option<&'a Path>,
+    attachments: &'a Path,
     vault: VaultPictures,
     left_out: UniqueStrings,
 }
@@ -44,6 +45,7 @@ impl NotePictures<'_> {
     fn find(&mut self, picture: Picture<'_>) -> Option<String> {
         let (found, name) = match picture {
             Picture::Embed(name) => (self.embedded(name), name.to_owned()),
+            Picture::Src(src) if let Some(name) = attachment_name(src) => (find_attachment(self.disk, self.attachments, src).ok().and_then(|file| self.read(&file)), name),
             Picture::Src(src) => match resolve_image_src(src, self.note_path) {
                 Some(ImageSrc::Data(_) | ImageSrc::Web(_)) => return None,
                 Some(ImageSrc::File(path)) => (self.read(&path), file_name_of(&path.to_string_lossy()).to_owned()),
@@ -63,9 +65,9 @@ impl NotePictures<'_> {
     }
 }
 
-pub fn note_html(note: &Note, vault_root: Option<&Path>, disk: &dyn Disk, math: &MathEngine) -> NoteHtml {
+pub fn note_html(note: &Note, vault_root: Option<&Path>, attachments: &Path, disk: &dyn Disk, math: &MathEngine) -> NoteHtml {
     let file = FileRef { path: note.file_path.as_deref(), kind: note.file_kind.as_deref().and_then(FileKind::from_name) };
-    let mut pictures = NotePictures { disk, note_path: note.file_path.as_deref(), vault_root, vault: VaultPictures::default(), left_out: UniqueStrings::default() };
+    let mut pictures = NotePictures { disk, note_path: note.file_path.as_deref(), vault_root, attachments, vault: VaultPictures::default(), left_out: UniqueStrings::default() };
     let body = if is_plain_text_file(file) {
         format!("<pre><code>{}</code></pre>\n", escape_html(&note.body))
     } else {

@@ -47,9 +47,9 @@ pub fn with_html_ending(chosen: PathBuf, disk: &dyn Disk) -> PathBuf {
     if disk.may_exist(&named) { chosen } else { named }
 }
 
-fn write_html(note: &Note, vault_root: Option<&Path>, chosen: PathBuf) -> String {
+fn write_html(note: &Note, vault_root: Option<&Path>, attachments: &Path, chosen: PathBuf) -> String {
     let file = with_html_ending(chosen, &RealDisk);
-    let html = note_html(note, vault_root, &RealDisk, MathEngine::shared());
+    let html = note_html(note, vault_root, attachments, &RealDisk, MathEngine::shared());
     match save_html(&RealDisk, &file, &html.text) {
         Ok(()) => saved_html_message(&file, &html.left_out),
         Err(err) => html_failed_message(&err.to_string()),
@@ -77,11 +77,12 @@ impl NotesWindow {
             }
         }
         let vault_root = note.vault_id.as_deref().and_then(|id| self.library.borrow().store.get_vault(id).map(|vault| PathBuf::from(&vault.path)));
+        let attachments = self.library.borrow().store.attachments().dir;
         let folder = system_documents_dir().unwrap_or_default();
         let asked = cx.prompt_for_new_path(&folder, Some(&export_file_name(&note)));
         cx.spawn(async move |this, cx| {
             let message = match asked.await {
-                Ok(Ok(Some(chosen))) => cx.background_spawn(async move { write_html(&note, vault_root.as_deref(), chosen) }).await,
+                Ok(Ok(Some(chosen))) => cx.background_spawn(async move { write_html(&note, vault_root.as_deref(), &attachments, chosen) }).await,
                 Ok(Err(err)) => html_failed_message(&err.to_string()),
                 Ok(Ok(None)) | Err(_) => return,
             };

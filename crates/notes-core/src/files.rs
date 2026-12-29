@@ -271,13 +271,17 @@ fn is_drive(s: &str) -> bool {
     b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
 }
 
+pub fn is_device_name(name: &str) -> bool {
+    js_regex!(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$", "i").is_match(name)
+}
+
 pub fn safe_filename(name: &str) -> String {
     let name = if name.is_empty() { UNTITLED } else { name };
     let cleaned: String = name.chars().filter(|&c| !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '\u{0}'..='\u{1f}')).collect();
     let spaced = js::collapse_space(&cleaned);
     let cut: String = js::trim(&spaced).chars().take(80).collect();
     let mut s = cut.trim_end_matches(['.', ' ']).to_owned();
-    if js_regex!(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$", "i").is_match(&s) {
+    if is_device_name(&s) {
         s = format!("note-{s}");
     }
     if s.is_empty() { UNTITLED.to_owned() } else { s }

@@ -300,6 +300,12 @@ impl History {
         }
     }
 
+    pub fn end_typing(&mut self) {
+        if let Some(last) = self.undo.last_mut() {
+            last.typing = false;
+        }
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
