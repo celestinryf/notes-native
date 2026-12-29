@@ -786,6 +786,86 @@ fn a_folder_that_cannot_be_renamed_yet_fails_the_sync_and_the_next_one_finishes(
     assert_eq!(b.files(), ["Folder/Note.md"]);
 }
 
+fn sync_stops_until_the_copy_name_can_be_checked(b: &mut Computer, faults: &Faults, refused: &'static str) {
+    let (files, head) = (b.files(), git(b.history.dir(), &["rev-parse", "refs/remotes/origin/main"]));
+    let texts: Vec<String> = files.iter().map(|f| b.text(f)).collect();
+    *faults.refused_checks.lock().expect("faults") = Some(refused);
+    let failed = b.sync(T0 + 2000);
+    *faults.refused_checks.lock().expect("faults") = None;
+    assert!(matches!(&failed, SyncResult::Failed(e) if e.contains("locked")), "{failed:?}");
+    assert_eq!(b.files(), files, "no note was added or removed");
+    assert_eq!(b.files().iter().map(|f| b.text(f)).collect::<Vec<_>>(), texts, "no text changed");
+    let theirs = git(b.history.dir(), &["rev-parse", "refs/remotes/origin/main"]);
+    assert_ne!(theirs, head, "the other computer's version was fetched");
+    assert!(git_fails(b.history.dir(), &["merge-base", "--is-ancestor", &theirs, "HEAD"]), "it does not count as merged");
+}
+
+#[test]
+fn a_conflict_copy_whose_name_cannot_be_checked_fails_the_sync_and_the_next_one_keeps_both_texts() {
+    for (refused, taken) in [("(conflict ", 0), (" 4).md", 3)] {
+        let remote = bare();
+        let mut a = Computer::new(remote.path());
+        let faults = Arc::new(Faults::default());
+        let mut b = Computer::with_disk(remote.path(), Some(Arc::new(FaultyDisk(Arc::clone(&faults)))), Vec::new());
+        a.put("Note.md", "start\n");
+        a.sync(T0);
+        b.sync(T0);
+        for n in 1..=taken {
+            b.put(&copy_name("Note.md", T0 + 2000, n), "an older copy\n");
+        }
+        a.put("Note.md", "A's words\n");
+        b.put("Note.md", "B's words\n");
+        a.sync(T0 + 1000);
+        sync_stops_until_the_copy_name_can_be_checked(&mut b, &faults, refused);
+        assert_eq!(b.sync(T0 + 2000), SyncResult::Done);
+        assert_eq!(b.text("Note.md"), "B's words\n");
+        assert_eq!(b.text(&copy_name("Note.md", T0 + 2000, taken + 1)), "A's words\n");
+    }
+}
+
+#[test]
+fn a_copy_of_a_note_respelled_two_ways_whose_name_cannot_be_checked_fails_the_sync_and_the_next_one_keeps_both_texts() {
+    let remote = bare();
+    let mut a = Computer::new(remote.path());
+    let faults = Arc::new(Faults::default());
+    let mut b = Computer::with_disk(remote.path(), Some(Arc::new(FaultyDisk(Arc::clone(&faults)))), Vec::new());
+    a.put("note.md", &six_lines("note"));
+    a.sync(T0);
+    b.sync(T0);
+    fs::rename(a.at("note.md"), a.at("Note.md")).expect("rename");
+    fs::rename(b.at("note.md"), b.at("NOTE.md")).expect("rename");
+    a.put("Note.md", &(six_lines("note") + "A's words\n"));
+    b.put("NOTE.md", &(six_lines("note") + "B's words\n"));
+    a.sync(T0 + 1000);
+    sync_stops_until_the_copy_name_can_be_checked(&mut b, &faults, "(conflict ");
+    assert_eq!(b.sync(T0 + 2000), SyncResult::Done);
+    let lines = lines_on(&b);
+    assert!(lines.contains_key("A's words") && lines.contains_key("B's words"), "{:?}", b.files());
+}
+
+#[test]
+fn a_pulled_note_that_needs_a_copy_beside_a_private_one_fails_the_sync_when_the_name_cannot_be_checked() {
+    for (refused, taken) in [("(conflict ", 0), (" 4).md", 3)] {
+        let remote = bare();
+        let mut a = Computer::new(remote.path());
+        let faults = Arc::new(Faults::default());
+        let mut b = Computer::with_disk(remote.path(), Some(Arc::new(FaultyDisk(Arc::clone(&faults)))), vec!["Diary.md".to_owned()]);
+        a.put("Open.md", "public\n");
+        a.sync(T0);
+        b.sync(T0);
+        b.put("Diary.md", "private words\n");
+        for n in 1..=taken {
+            b.put(&copy_name("Diary.md", T0 + 2000, n), "an older copy\n");
+        }
+        a.put("Diary.md", "A's words\n");
+        a.sync(T0 + 1000);
+        sync_stops_until_the_copy_name_can_be_checked(&mut b, &faults, refused);
+        assert_eq!(b.sync(T0 + 2000), SyncResult::Done);
+        assert_eq!(b.text("Diary.md"), "private words\n");
+        assert_eq!(b.text(&copy_name("Diary.md", T0 + 2000, taken + 1)), "A's words\n");
+    }
+}
+
 #[test]
 fn a_note_kept_out_of_history_never_reaches_the_remote() {
     let remote = bare();
@@ -970,14 +1050,27 @@ fn a_remote_that_looks_like_an_option_is_refused() {
 
 #[test]
 fn conflict_names_count_up_inside_the_brackets_and_keep_the_folder_and_extension() {
-    let none = &mut |_: &str| false;
-    assert_eq!(conflict_name("Note.md", "2026-12-22 09-05", none), "Note (conflict 2026-12-22 09-05).md");
-    assert_eq!(conflict_name("a/b/Note.md", "S", none), "a/b/Note (conflict S).md");
-    assert_eq!(conflict_name(".hidden", "S", none), ".hidden (conflict S)");
-    assert_eq!(conflict_name("archive.tar.gz", "S", none), "archive.tar (conflict S).gz");
-    assert_eq!(conflict_name("dir.d/README", "S", none), "dir.d/README (conflict S)");
-    let mut taken = |c: &str| c == "Note (conflict S).md" || c == "Note (conflict S 2).md";
-    assert_eq!(conflict_name("Note.md", "S", &mut taken), "Note (conflict S 3).md");
+    let none = &mut |_: &str| Ok(false);
+    assert_eq!(conflict_name("Note.md", "2026-12-22 09-05", none).expect("a free name"), "Note (conflict 2026-12-22 09-05).md");
+    assert_eq!(conflict_name("a/b/Note.md", "S", none).expect("a free name"), "a/b/Note (conflict S).md");
+    assert_eq!(conflict_name(".hidden", "S", none).expect("a free name"), ".hidden (conflict S)");
+    assert_eq!(conflict_name("archive.tar.gz", "S", none).expect("a free name"), "archive.tar (conflict S).gz");
+    assert_eq!(conflict_name("dir.d/README", "S", none).expect("a free name"), "dir.d/README (conflict S)");
+    let mut taken = |c: &str| Ok(c == "Note (conflict S).md" || c == "Note (conflict S 2).md");
+    assert_eq!(conflict_name("Note.md", "S", &mut taken).expect("a free name"), "Note (conflict S 3).md");
+}
+
+#[test]
+fn a_conflict_name_that_cannot_be_checked_is_an_error_at_the_first_or_a_later_name() {
+    for fails_at in [1, 4] {
+        let mut asked = 0;
+        let failed = conflict_name("Note.md", "S", &mut |_| {
+            asked += 1;
+            if asked == fails_at { Err(std::io::Error::other("the folder is gone")) } else { Ok(true) }
+        });
+        assert_eq!(failed.expect_err("no name").to_string(), "the folder is gone");
+        assert_eq!(asked, fails_at, "it stops at the check that failed");
+    }
 }
 
 #[test]
@@ -1034,11 +1127,10 @@ proptest! {
         let rel = format!("{dir}{stem}{ext}");
         let stamp = "2026-12-22 09-05";
         let taken: Vec<String> = (1..=taken_count).map(|n| {
-            let mut none = |_: &str| false;
-            let first = conflict_name(&rel, stamp, &mut none);
+            let first = conflict_name(&rel, stamp, &mut |_| Ok(false)).expect("a free name");
             if n == 1 { first } else { first.replacen(&format!("{stamp})"), &format!("{stamp} {n})"), 1) }
         }).collect();
-        let name = conflict_name(&rel, stamp, &mut |c| taken.iter().any(|t| t == c));
+        let name = conflict_name(&rel, stamp, &mut |c| Ok(taken.iter().any(|t| t == c))).expect("a free name");
         prop_assert!(!taken.contains(&name));
         let last_ext = ext.rfind('.').map_or("", |i| &ext[i..]);
         let ending = format!("){last_ext}");

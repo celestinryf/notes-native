@@ -90,19 +90,19 @@ pub fn stamp_of(at: i64) -> String {
     jiff::Timestamp::from_millisecond(at).map_or_else(|_| "1970-01-01 00-00".to_owned(), |t| t.to_zoned_datetime(zone).strftime("%Y-%m-%d %H-%M").to_string())
 }
 
-pub fn conflict_name(rel: &str, stamp: &str, taken: &mut dyn FnMut(&str) -> bool) -> String {
+pub fn conflict_name(rel: &str, stamp: &str, taken: &mut dyn FnMut(&str) -> std::io::Result<bool>) -> std::io::Result<String> {
     let (dir, base) = rel.rfind('/').map_or(("", rel), |slash| (&rel[..=slash], &rel[slash + 1..]));
     let (stem, ext) = match base.rfind('.') {
         Some(dot) if dot > 0 => (&base[..dot], &base[dot..]),
         _ => (base, ""),
     };
-    (1..)
-        .map(|n: u64| {
-            let count = if n > 1 { format!(" {n}") } else { String::new() };
-            format!("{dir}{stem} (conflict {stamp}{count}){ext}")
-        })
-        .find(|candidate| !taken(candidate))
-        .unwrap_or_default()
+    let mut candidate = format!("{dir}{stem} (conflict {stamp}){ext}");
+    let mut n = 2;
+    while taken(&candidate)? {
+        candidate = format!("{dir}{stem} (conflict {stamp} {n}){ext}");
+        n += 1;
+    }
+    Ok(candidate)
 }
 
 pub fn parse_merge_tree(out: &str) -> (String, Vec<StageEntry>) {
@@ -154,7 +154,15 @@ struct Sides {
     theirs: Option<StageEntry>,
 }
 
-fn resolve_conflicts(ctx: &PullContext<'_>, merged_tree: &str, entries: &[StageEntry], stamp: &str) -> Option<(String, Vec<String>)> {
+fn unsettled() -> PullFailure {
+    PullFailure::plain("could not settle the conflicts")
+}
+
+fn free_copy_name(ctx: &PullContext<'_>, rel: &str, stamp: &str, taken: &HashSet<String>) -> Result<String, PullFailure> {
+    conflict_name(rel, stamp, &mut |c| Ok(taken.contains(&c.to_lowercase()) || ctx.disk.exists(&ctx.abs(c))?)).map_err(|e| PullFailure::plain(io_text(&e)))
+}
+
+fn resolve_conflicts(ctx: &PullContext<'_>, merged_tree: &str, entries: &[StageEntry], stamp: &str) -> Result<(String, Vec<String>), PullFailure> {
     let mut sides: Vec<(String, Sides)> = Vec::new();
     for e in entries {
         let at = match sides.iter().position(|(p, _)| *p == e.path) {
@@ -183,13 +191,13 @@ fn resolve_conflicts(ctx: &PullContext<'_>, merged_tree: &str, entries: &[StageE
             && ours.oid != theirs.oid
             && is_tracked(rel)
         {
-            let copy = conflict_name(rel, stamp, &mut |c| taken.contains(&c.to_lowercase()) || ctx.disk.may_exist(&ctx.abs(c)));
+            let copy = free_copy_name(ctx, rel, stamp, &taken)?;
             taken.insert(copy.to_lowercase());
             lines.push(format!("{} {} 0\t{copy}", theirs.mode, theirs.oid));
             copies.push(copy);
         }
     }
-    edited_tree(ctx, merged_tree, &lines).map(|tree| (tree, copies))
+    edited_tree(ctx, merged_tree, &lines).map(|tree| (tree, copies)).ok_or_else(unsettled)
 }
 
 fn edited_tree(ctx: &PullContext<'_>, tree: &str, lines: &[String]) -> Option<String> {
@@ -311,12 +319,12 @@ impl Sided {
     }
 }
 
-fn settle_spellings(ctx: &PullContext<'_>, merged_tree: &str, mut copies: Vec<String>, ours: &str, theirs: &str, stamp: &str) -> Option<(String, Vec<String>)> {
-    let names = |tree: &str| files_of(ctx, tree).map(|files| Names::of(&files));
+fn settle_spellings(ctx: &PullContext<'_>, merged_tree: &str, mut copies: Vec<String>, ours: &str, theirs: &str, stamp: &str) -> Result<(String, Vec<String>), PullFailure> {
+    let names = |tree: &str| files_of(ctx, tree).map(|files| Names::of(&files)).ok_or_else(unsettled);
     let base = ctx.run(&["merge-base", ours, theirs], None, None, &[]);
     let base = if base.ok() { names(base.stdout.trim())? } else { Names::default() };
     let sides = Sided { ours: names(ours)?, theirs: names(theirs)?, base };
-    let mut files = files_of(ctx, merged_tree)?;
+    let mut files = files_of(ctx, merged_tree).ok_or_else(unsettled)?;
     files.retain(|f| is_tracked(&f.path));
     let settled: Vec<String> = files.iter().map(|f| sides.settled_path(ctx, &f.path)).collect();
     let merged = Names::of(&files);
@@ -350,7 +358,7 @@ fn settle_spellings(ctx: &PullContext<'_>, merged_tree: &str, mut copies: Vec<St
         }
         removed.push(format!("0 {}\t{}", "0".repeat(40), file.path));
         if !is_double {
-            added.push(format!("{} {} 0\t{}", file.mode, file.new_oid.as_deref()?, settled[i]));
+            added.push(format!("{} {} 0\t{}", file.mode, file.new_oid.as_deref().ok_or_else(unsettled)?, settled[i]));
             continue;
         }
         let other = match texts {
@@ -364,17 +372,17 @@ fn settle_spellings(ctx: &PullContext<'_>, merged_tree: &str, mut copies: Vec<St
         if !copied.insert((key, other.clone())) {
             continue;
         }
-        let copy = conflict_name(keep_path, stamp, &mut |c| taken.contains(&c.to_lowercase()) || ctx.disk.may_exist(&ctx.abs(c)));
+        let copy = free_copy_name(ctx, keep_path, stamp, &taken)?;
         taken.insert(copy.to_lowercase());
         added.push(format!("{} {other} 0\t{copy}", file.mode));
         copies.push(copy);
     }
     if removed.is_empty() {
-        return Some((merged_tree.to_owned(), copies));
+        return Ok((merged_tree.to_owned(), copies));
     }
     removed.extend(added);
     removed.extend(keeps);
-    edited_tree(ctx, merged_tree, &removed).map(|tree| (tree, copies))
+    edited_tree(ctx, merged_tree, &removed).map(|tree| (tree, copies)).ok_or_else(unsettled)
 }
 
 #[derive(Clone, Debug)]
@@ -490,7 +498,7 @@ fn respell_folder(disk: &dyn Disk, parent: &Path, name: &str) -> std::io::Result
 fn write_copy(ctx: &PullContext<'_>, file: &Path, data: &[u8], stamp: &str) -> std::io::Result<String> {
     let dir = file.parent().unwrap_or(ctx.tree);
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let copy = dir.join(conflict_name(&name, stamp, &mut |c| ctx.disk.may_exist(&dir.join(c))));
+    let copy = dir.join(conflict_name(&name, stamp, &mut |c| ctx.disk.exists(&dir.join(c)))?);
     write_if_still(ctx.disk, &copy, data, None)?;
     let rel = copy.strip_prefix(ctx.tree).unwrap_or(&copy);
     Ok(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
@@ -644,9 +652,8 @@ pub fn pull_into(ctx: &PullContext<'_>) -> Result<Pulled, PullFailure> {
         if !js_regex!(r"^[0-9a-f]{40,64}$").is_match(&tree) {
             return Err(PullFailure::plain(format!("merge failed: {}", or_text(m.error, "no tree"))));
         }
-        let resolved = if entries.is_empty() { Some((tree, Vec::new())) } else { resolve_conflicts(ctx, &tree, &entries, &stamp) };
-        let settled = resolved.and_then(|(tree, copies)| settle_spellings(ctx, &tree, copies, ours, &theirs, &stamp));
-        let Some((tree, copies)) = settled else { return Err(PullFailure::plain("could not settle the conflicts")) };
+        let (tree, copies) = if entries.is_empty() { (tree, Vec::new()) } else { resolve_conflicts(ctx, &tree, &entries, &stamp)? };
+        let (tree, copies) = settle_spellings(ctx, &tree, copies, ours, &theirs, &stamp)?;
         let message = format!("sync {stamp}");
         let mut args: Vec<&str> = AUTHOR.to_vec();
         args.extend(["commit-tree", &tree, "-p", ours, "-p", &theirs, "-m", &message]);
