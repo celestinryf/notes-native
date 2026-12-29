@@ -9,6 +9,7 @@ pub mod commands;
 pub mod control_host;
 pub mod copy_button;
 pub mod data_folder;
+pub mod document_texts;
 pub mod editor;
 pub mod folder_tree;
 pub mod github_dialog;

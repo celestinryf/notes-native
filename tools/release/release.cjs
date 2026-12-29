@@ -4,8 +4,8 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..', '..');
-const ALLOWED_ASSET_LICENCES = ['OFL-1.1', 'MIT', 'ISC', 'Apache-2.0'];
-const ASSET_DIRS = ['crates/notes-app/assets/fonts', 'crates/notes-app/assets/icons', 'crates/notes-core/assets/katex'];
+const ALLOWED_ASSET_LICENCES = ['OFL-1.1', 'MIT', 'ISC', 'Apache-2.0', 'BSD-2-Clause'];
+const ASSET_DIRS = ['crates/notes-app/assets/fonts', 'crates/notes-app/assets/icons', 'crates/notes-core/assets/katex', 'crates/notes-core/assets/symbols'];
 
 function velopackVersion(cargoToml) {
   const found = /^velopack\s*=\s*"=([^"]+)"\s*$/m.exec(cargoToml);
@@ -41,6 +41,7 @@ function licenceOf(text) {
   if (/^\s*(The )?MIT License/i.test(head)) return 'MIT';
   if (/^\s*ISC License/i.test(head)) return 'ISC';
   if (/Licensed under the Apache License,? Version 2\.0/i.test(head)) return 'Apache-2.0';
+  if (/^\s*Copyright .*\s+All rights reserved\.\s+Redistribution and use in source and binary forms/i.test(head) && !/neither the name/i.test(text)) return 'BSD-2-Clause';
   return null;
 }
 

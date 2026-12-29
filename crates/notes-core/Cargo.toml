@@ -29,6 +29,10 @@ ureq.workspace = true
 markdown-it.workspace = true
 unicode-segmentation.workspace = true
 rquickjs.workspace = true
+zip.workspace = true
+quick-xml.workspace = true
+calamine.workspace = true
+cfb.workspace = true
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 trash.workspace = true

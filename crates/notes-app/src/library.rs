@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -7,6 +8,7 @@ use std::sync::Arc;
 
 use notes_core::disk::{Disk, RealDisk};
 use notes_core::model::Settings;
+use notes_core::office_text::OfficeText;
 use notes_core::process;
 use notes_core::search_index::{Answer, SearchIndex};
 use notes_core::store::Store;
@@ -56,6 +58,7 @@ pub struct OpenLibrary {
     lock: Option<File>,
     search: Option<Search>,
     pub preview: Option<Settings>,
+    pub file_errors: HashMap<String, String>,
 }
 
 pub type SharedLibrary = Rc<RefCell<OpenLibrary>>;
@@ -103,12 +106,13 @@ pub fn open_read_only(dir: impl Into<PathBuf>) -> OpenLibrary {
 fn read_only(dir: PathBuf, reason: ReadOnlyReason) -> OpenLibrary {
     let disk = Arc::new(ReadOnlyDisk::default());
     let store = Store::new(dir).with_disk(disk.clone()).load();
-    OpenLibrary { store, disk: Some(disk), mode: Mode::ReadOnly { reason }, lock: None, search: None, preview: None }
+    OpenLibrary { store, disk: Some(disk), mode: Mode::ReadOnly { reason }, lock: None, search: None, preview: None, file_errors: HashMap::new() }
 }
 
 fn writable(dir: PathBuf, lock: Option<File>) -> OpenLibrary {
-    let store = Store::new(dir).with_disk(Arc::new(RealDisk)).load();
-    OpenLibrary { store, disk: None, mode: Mode::Writable, lock, search: None, preview: None }
+    let disk = Arc::new(RealDisk);
+    let store = Store::new(dir).with_disk(disk.clone()).with_file_text(Arc::new(OfficeText::new(disk))).load();
+    OpenLibrary { store, disk: None, mode: Mode::Writable, lock, search: None, preview: None, file_errors: HashMap::new() }
 }
 
 pub fn notes_app_running(dir: &Path, is_alive: &dyn Fn(u32) -> io::Result<bool>) -> bool {

@@ -31,6 +31,7 @@ pub mod math_paths;
 pub mod menu_commands;
 pub mod model;
 pub mod note_index;
+pub mod office_text;
 pub mod palette;
 pub mod panes;
 pub mod pictures;

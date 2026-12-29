@@ -8,7 +8,9 @@ use serde_json::{Map, Value, json};
 use super::file_steps::{mtime_of, read_text, stamp_of, unique_name};
 use super::vaults::sync_file_tags;
 use super::{Store, StoreError, StoreResult, Tags};
-use crate::files::{FileKind, kind_of, safe_filename};
+use crate::disk::Disk;
+use crate::files::{FileKind, ext_of, kind_of, kind_of_ext, safe_filename};
+use crate::js;
 use crate::links::{WEB_LINK_EXT, loopback_url, web_link_file_text, web_link_name};
 use crate::model::Note;
 use crate::vault_files::{base_name, joined, resolved, stem};
@@ -16,6 +18,10 @@ use crate::vault_files::{base_name, joined, resolved, stem};
 const LOCAL_PAGES_ONLY: &str = "Notes shows pages from this computer only, such as http://localhost:5173.";
 
 pub trait FileText: Send + Sync {
+    fn reads(&self, _kind: FileKind, _file: &Path) -> bool {
+        true
+    }
+
     fn read(&self, kind: FileKind, file: &Path) -> io::Result<Option<String>>;
 }
 
@@ -23,6 +29,10 @@ pub trait FileText: Send + Sync {
 pub struct NoFileText;
 
 impl FileText for NoFileText {
+    fn reads(&self, _kind: FileKind, _file: &Path) -> bool {
+        false
+    }
+
     fn read(&self, _kind: FileKind, _file: &Path) -> io::Result<Option<String>> {
         Ok(None)
     }
@@ -42,6 +52,58 @@ pub struct FileRow {
     pub file_path: String,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinkedDocument {
+    pub id: String,
+    pub path: String,
+    pub kind: FileKind,
+    known: Option<f64>,
+    has_text: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DocumentText {
+    pub body: String,
+    pub mtime: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DocumentRead {
+    Missing,
+    UpToDate,
+    NotReadAgain,
+    Text(DocumentText),
+    Failed { mtime: f64, error: StoreError },
+}
+
+#[derive(Clone)]
+pub struct DocumentReader {
+    disk: Arc<dyn Disk>,
+    file_text: Arc<dyn FileText>,
+}
+
+impl DocumentReader {
+    pub fn read(&self, document: &LinkedDocument, tried: Option<f64>) -> DocumentRead {
+        let file = Path::new(&document.path);
+        let Some(mtime) = mtime_of(&*self.disk, file) else { return DocumentRead::Missing };
+        if document.has_text && document.known == Some(mtime) {
+            return DocumentRead::UpToDate;
+        }
+        if tried == Some(mtime) {
+            return DocumentRead::NotReadAgain;
+        }
+        let read = self.file_text.read(document.kind, file);
+        if mtime_of(&*self.disk, file) != Some(mtime) {
+            return DocumentRead::NotReadAgain;
+        }
+        match read {
+            Ok(Some(body)) => DocumentRead::Text(DocumentText { body, mtime }),
+            Ok(None) => DocumentRead::NotReadAgain,
+            Err(err) => DocumentRead::Failed { mtime, error: err.into() },
+        }
+    }
+}
+
 struct NoteText {
     body: Option<String>,
     mtime: Option<f64>,
@@ -56,6 +118,41 @@ fn has_file(note: &Note) -> bool {
 }
 
 impl Store {
+    fn reads_text_of(&self, kind: FileKind, file: &Path) -> bool {
+        !kind.is_document() || self.file_text.reads(kind, file)
+    }
+
+    pub fn document_reader(&self) -> DocumentReader {
+        DocumentReader { disk: Arc::clone(&self.disk), file_text: Arc::clone(&self.file_text) }
+    }
+
+    pub fn linked_documents(&self) -> Vec<LinkedDocument> {
+        let document = |n: &Note| {
+            let path = n.file_path.clone().filter(|p| !p.is_empty())?;
+            let kind = kind_of_ext(&ext_of(&path)).filter(|k| k.is_document() && self.file_text.reads(*k, Path::new(&path)))?;
+            Some(LinkedDocument { id: n.id.clone(), path, kind, known: n.file_mtime, has_text: !js::trim(&n.body).is_empty() })
+        };
+        self.library.notes.iter().filter(|n| !n.is_trashed() && n.lock.is_none()).filter_map(|n| document(n)).collect()
+    }
+
+    pub fn take_document_text(&mut self, document: &LinkedDocument, text: DocumentText) -> StoreResult<bool> {
+        let Some(index) = self.index_of(&document.id) else { return Ok(false) };
+        let note = &self.library.notes[index];
+        let kind = document.kind.name();
+        if note.is_trashed() || note.lock.is_some() || note.file_path.as_deref() != Some(document.path.as_str()) || note.file_mtime != document.known {
+            return Ok(false);
+        }
+        if note.body == text.body && note.file_mtime == Some(text.mtime) && note.file_kind.as_deref() == Some(kind) {
+            return Ok(false);
+        }
+        self.replace_note(index, move |n, _| {
+            n.body = text.body;
+            n.file_mtime = Some(text.mtime);
+            n.file_kind = Some(kind.to_owned());
+        })?;
+        Ok(true)
+    }
+
     fn read_note_text(&self, kind: Option<FileKind>, file: &Path) -> StoreResult<NoteText> {
         match kind {
             Some(FileKind::Text) => read_text(&*self.disk, file).map(|t| NoteText { body: Some(t.body), mtime: Some(t.mtime) }),
@@ -99,7 +196,7 @@ impl Store {
         raw.insert("folderId".to_owned(), json!(opts.folder_id));
         raw.insert("filePath".to_owned(), Value::String(abs.clone()));
         raw.insert("fileKind".to_owned(), json!(kind.name()));
-        raw.insert("fileMtime".to_owned(), json!(mtime));
+        raw.insert("fileMtime".to_owned(), json!(mtime.filter(|_| self.reads_text_of(kind, file))));
         let note = self.insert_file_note(self.file_steps(), raw)?;
         if !later {
             return Ok(note);
@@ -143,6 +240,9 @@ impl Store {
             return Ok((false, false));
         }
         let kind = if rekind { Some(known) } else { current };
+        if kind.is_some_and(|k| !self.reads_text_of(k, file)) {
+            return self.leave_text_to_notes_app(index, rekind, kind);
+        }
         let mut body = if rekind { String::new() } else { note.body.clone() };
         if let Some(texted) = kind.filter(|k| k.holds_text())
             && let Some(read) = self.read_note_text(Some(texted), file)?.body
@@ -157,6 +257,16 @@ impl Store {
             sync_file_tags(n);
         })?;
         Ok((changed, false))
+    }
+
+    fn leave_text_to_notes_app(&mut self, index: usize, rekind: bool, kind: Option<FileKind>) -> StoreResult<(bool, bool)> {
+        if rekind {
+            self.replace_note(index, move |n, _| {
+                n.file_mtime = None;
+                n.file_kind = kind.map(|k| k.name().to_owned());
+            })?;
+        }
+        Ok((rekind, false))
     }
 
     pub fn relink_file_note(&mut self, id: &str, new_path: &str, body: Option<&str>) -> StoreResult<Option<Arc<Note>>> {

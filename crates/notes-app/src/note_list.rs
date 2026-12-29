@@ -24,6 +24,7 @@ use crate::library::SharedLibrary;
 use crate::note_rows::{Away, Guide, RowKind, TreeRow, TreeState, away_mark, build};
 use crate::sidebar::{BODY_LINE_HEIGHT, CHEVRON_BOX, CHEVRON_ICON, FOCUS_RING, GUIDE_INSET, GUIDE_W, INDENT, View, guide_color};
 use crate::theme::{CONTROL_H, Color, R_MD, R_SM, R_XS, S1, S2, S3, S4, S5, S6, T_MD, T_SM, T_XS, Theme};
+use crate::window::tip;
 
 pub const TREE_ROW_H: Pixels = px(28.0);
 pub const TITLE_ROW_H: Pixels = px(36.0);
@@ -829,6 +830,11 @@ impl NoteList {
             .into_any_element()
     }
 
+    fn unread_icon(&self, id: &str, color: Color) -> Div {
+        let selector = format!("unread-{id}");
+        div().debug_selector(move || selector).flex_none().child(svg().path("icons/triangle-alert.svg").size(META_ICON).text_color(color))
+    }
+
     fn meta(&self, selector: String, icon: &'static str, text: String, share: f32, color: Color, faded: bool) -> Div {
         div()
             .debug_selector(move || selector.clone())
@@ -878,18 +884,32 @@ impl NoteList {
         }
         if let Some(badge) = file_badge(note) {
             let selector = format!("file-{id}");
+            let error = self.library.borrow().file_errors.get(id).cloned();
+            let color = if active {
+                t.selected_fg
+            } else if error.is_some() {
+                t.danger
+            } else {
+                t.fg_3
+            };
             line.push(
                 div()
+                    .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
                     .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(S1)
                     .ml(S2)
                     .px(FILE_MARK_PAD)
                     .rounded(R_XS)
                     .bg(t.well)
                     .text_size(T_XS)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if active { t.selected_fg } else { t.fg_3 })
+                    .text_color(color)
+                    .when(error.is_some(), |mark| mark.child(self.unread_icon(id, color)))
                     .child(badge)
+                    .when_some(error, |mark, error| mark.tooltip(tip(error, t)))
                     .into_any_element(),
             );
         }

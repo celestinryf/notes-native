@@ -18,6 +18,10 @@ mod long_folder;
 mod sample_png;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "support/docx.rs"]
+mod docx;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "support/measure.rs"]
 mod measure;
 
@@ -46,6 +50,7 @@ mod scenes {
     use notes_app::spelling::{WordSource, Words};
     use notes_app::window::{self, NotesWindow};
 
+    use super::docx::docx;
     use super::github;
     use super::libraries::{open_at, write};
     use super::long_folder::with_long_folder;
@@ -64,6 +69,7 @@ mod scenes {
     const ON_FLOATING_TOGGLE: (f32, f32) = (23.0, 29.0);
     const ON_CODE_BLOCK: (f32, f32) = (900.0, 270.0);
     const ON_SIDEBAR_TOGGLE: (f32, f32) = (if cfg!(target_os = "macos") { 96.0 } else { 16.0 }, 19.0);
+    const ON_UNREAD_FILE: (f32, f32) = (479.0, 276.0);
     const TIP_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
     const AWAY: f32 = 100.0;
 
@@ -84,6 +90,7 @@ mod scenes {
         Writable,
         History,
         SchemeCustom,
+        Documents,
     }
 
     struct Shot {
@@ -103,6 +110,8 @@ mod scenes {
         Shot { name: "list-view", library: Library::Sample, size: FULL, scene: list_view, pointer: None, switch_view: false, hover: false },
         Shot { name: "tree-see-more", library: Library::LongFolder, size: FULL, scene: tree_see_more, pointer: None, switch_view: false, hover: false },
         Shot { name: "list-view-small", library: Library::Sample, size: SMALL, scene: list_view, pointer: None, switch_view: false, hover: false },
+        Shot { name: "list-file-unread", library: Library::Documents, size: FULL, scene: list_view, pointer: Some(ON_UNREAD_FILE), switch_view: false, hover: true },
+        Shot { name: "list-file-unread-open", library: Library::Documents, size: FULL, scene: list_file_unread_open, pointer: None, switch_view: false, hover: false },
         Shot { name: "list-empty", library: Library::Sample, size: FULL, scene: list_empty, pointer: None, switch_view: false, hover: false },
         Shot { name: "two-tabs", library: Library::Sample, size: FULL, scene: two_tabs, pointer: None, switch_view: false, hover: false },
         Shot { name: "band", library: Library::Sample, size: FULL, scene: main, pointer: None, switch_view: false, hover: false },
@@ -354,6 +363,20 @@ mod scenes {
                 "createdAt": now,
                 "updatedAt": now,
             }));
+        }
+        library
+    }
+
+    fn with_documents(dir: &Path, now: i64) -> Value {
+        let mut library = sample_library(now);
+        let files =
+            [("Lease.docx", docx("The lease runs until June."), "The lease ran until May.", now + 2), ("Quote.docx", b"half a file".to_vec(), "Roof quote: 4,200.", now + 1)];
+        if let Some(notes) = library["notes"].as_array_mut() {
+            for (name, bytes, body, at) in files {
+                let file = dir.join(name);
+                std::fs::write(&file, bytes).expect("the document is written");
+                notes.push(json!({ "id": name, "title": name, "body": body, "tags": [], "folderId": null, "pinned": false, "filePath": file.to_string_lossy(), "fileKind": "docx", "createdAt": now, "updatedAt": at }));
+            }
         }
         library
     }
@@ -836,6 +859,11 @@ mod scenes {
         view.note_list().update(cx, |list, cx| list.set_mode(ListMode::Cards, cx));
     }
 
+    fn list_file_unread_open(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        list_view(view, window, cx);
+        view.open_note("Quote.docx", false, window, cx);
+    }
+
     fn tree_see_more(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         open_q4_planning(view, window, cx);
         view.note_list().update(cx, |list, cx| list.toggle_folder("f-long", cx));
@@ -865,7 +893,10 @@ mod scenes {
     }
 
     fn is_writable(shot: &Shot) -> bool {
-        matches!(shot.library, Library::Spelling | Library::Source | Library::CodeBlocks | Library::Vault | Library::RemoteVault | Library::Writable | Library::History)
+        matches!(
+            shot.library,
+            Library::Spelling | Library::Source | Library::CodeBlocks | Library::Vault | Library::RemoteVault | Library::Writable | Library::History | Library::Documents
+        )
     }
 
     fn measure_at(shot: &Shot, theme: &str, appearance: WindowAppearance, library: &Path, file: &Path, (width, height): (f32, f32), candidates: &[&'static str]) {
@@ -1010,6 +1041,8 @@ mod scenes {
             "dark": { "background": "#141a21", "text": "#e3e9ef", "accent": "#5b9bd5" },
         } });
         Store::new(scheme.path()).load().set_settings(&custom).expect("the custom colours are saved");
+        let documents = tempfile::tempdir().expect("a scratch folder");
+        write(documents.path(), &with_documents(documents.path(), SCENE_NOW));
         let source = scan(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"));
         let mut named: std::collections::HashMap<PathBuf, Vec<&'static str>> = std::collections::HashMap::new();
         for shot in SCENES {
@@ -1027,6 +1060,7 @@ mod scenes {
                 Library::Writable => writable.path(),
                 Library::History => history.as_path(),
                 Library::SchemeCustom => scheme.path(),
+                Library::Documents => documents.path(),
             };
             let var = std::env::var_os(MEASURE_VAR);
             let selectors: &[&'static str] = if measuring(var.as_deref()) {
