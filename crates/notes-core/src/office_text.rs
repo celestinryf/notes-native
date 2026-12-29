@@ -15,10 +15,15 @@ mod package;
 mod sheet;
 mod symbols;
 mod word;
+mod word_lists;
+mod word_markdown;
+mod word_marks;
+mod word_page;
 mod xls;
 mod xml;
 
 pub use sheet::MAX_SHEET_TEXT;
+pub use word_markdown::{WordMarkdown, WordPicture, docx_to_markdown};
 
 const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
 
@@ -118,6 +123,17 @@ fn format_of(kind: FileKind, file: &Path) -> Option<Format> {
     Format::of(kind, &ext_of(&file.to_string_lossy()))
 }
 
+fn bytes_of(disk: &dyn Disk, file: &Path) -> io::Result<Vec<u8>> {
+    if let Some(stamp) = disk.stamp(file) {
+        fits(stamp.size)?;
+    }
+    disk.read_bytes(file)
+}
+
+pub fn read_word_file(disk: &dyn Disk, file: &Path) -> io::Result<WordMarkdown> {
+    Ok(docx_to_markdown(&bytes_of(disk, file)?)?)
+}
+
 impl FileText for OfficeText {
     fn reads(&self, kind: FileKind, file: &Path) -> bool {
         format_of(kind, file).is_some()
@@ -125,9 +141,6 @@ impl FileText for OfficeText {
 
     fn read(&self, kind: FileKind, file: &Path) -> io::Result<Option<String>> {
         let Some(format) = format_of(kind, file) else { return Ok(None) };
-        if let Some(stamp) = self.disk.stamp(file) {
-            fits(stamp.size)?;
-        }
-        Ok(Some(text_of(format, &self.disk.read_bytes(file)?)?))
+        Ok(Some(text_of(format, &bytes_of(&*self.disk, file)?)?))
     }
 }

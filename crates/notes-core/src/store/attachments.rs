@@ -25,7 +25,7 @@ pub struct InsertedPicture {
 
 const NAME_TRIES: usize = 1000;
 
-fn save_new(files: &mut FileSteps, dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> StoreResult<String> {
+pub(super) fn save_new(files: &mut FileSteps, dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> StoreResult<String> {
     for n in 1..=NAME_TRIES {
         let name = if n == 1 { format!("{stem}{ext}") } else { format!("{stem} {n}{ext}") };
         match files.create_bytes(&dir.join(&name), bytes) {

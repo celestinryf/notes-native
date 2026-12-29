@@ -99,7 +99,7 @@ fn ids(groups: &[Vec<MenuItem>]) -> Vec<Vec<&'static str>> {
 }
 
 fn note_facts() -> MenuFacts {
-    MenuFacts { trashed: false, writable: true, pinned: false, from_band: false, vault_id: None, file_path: None, history: true, keep_out: Some(false) }
+    MenuFacts { trashed: false, writable: true, pinned: false, from_band: false, vault_id: None, file_path: None, history: true, keep_out: Some(false), word: false }
 }
 
 #[test]

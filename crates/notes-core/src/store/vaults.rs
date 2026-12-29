@@ -258,11 +258,14 @@ impl Store {
     }
 
     pub(super) fn create_home_note(&mut self, data: NoteInput, folder: Option<&Folder>) -> StoreResult<Arc<Note>> {
+        self.create_home_note_after(self.file_steps(), data, folder)
+    }
+
+    pub(super) fn create_home_note_after(&mut self, mut files: FileSteps, data: NoteInput, folder: Option<&Folder>) -> StoreResult<Arc<Note>> {
         let home_id = self.home_vault().map(|v| v.id.clone()).ok_or_else(|| StoreError::new("ENOENT", NO_NOTES_FOLDER))?;
         let title = data.title.clone().unwrap_or_default();
         let body = data.body.clone().unwrap_or_default();
         let tags = tag_list(data.tags.as_ref());
-        let mut files = self.file_steps();
         let full = self.home_file(&mut files, &self.home_dir(folder)?, &title, &body, ".md")?;
         let text = with_tags(&body, &tags);
         let mtime = files.create_file(Path::new(&full), &text)?;
@@ -279,12 +282,15 @@ impl Store {
     }
 
     pub fn create_vault_note(&mut self, folder_id: &str, data: NoteInput) -> StoreResult<Arc<Note>> {
+        self.create_vault_note_after(self.file_steps(), folder_id, data)
+    }
+
+    pub(super) fn create_vault_note_after(&mut self, mut files: FileSteps, folder_id: &str, data: NoteInput) -> StoreResult<Arc<Note>> {
         let folder = self.get_folder(folder_id).filter(|f| f.vault_id.is_some() && f.dir_path.is_some()).cloned().ok_or_else(|| StoreError::new("EINVAL", "Not a vault folder"))?;
         if self.is_home(folder.vault_id.as_deref()) {
-            return self.create_home_note(data, Some(&folder));
+            return self.create_home_note_after(files, data, Some(&folder));
         }
         let dir = folder.dir_path.clone().unwrap_or_default();
-        let mut files = self.file_steps();
         files.create_dir_all(Path::new(&dir))?;
         let title = data.title.as_deref().map(js::trim).filter(|t| !t.is_empty()).unwrap_or("Untitled");
         let name = unique_name(&*self.disk, Path::new(&dir), &safe_filename(title), ".md")?;

@@ -9,6 +9,8 @@ use crate::note_list::key_text;
 pub const PINNED: &str = "Pinned";
 pub const UNPINNED: &str = "Unpinned";
 pub const DUPLICATED: &str = "Duplicated";
+pub const SAVE_AS_MARKDOWN: &str = "Save as a Markdown note";
+pub const SAVED_AS_MARKDOWN: &str = "Saved as a Markdown note";
 pub const UNDO: &str = "Undo";
 pub const COPY_LIMIT: usize = 80;
 pub const TITLE_LIMIT: usize = 30;
@@ -62,6 +64,16 @@ pub fn trashed_message(before: TrashSide, after: Option<TrashSide>, title: &str,
     }
 }
 
+pub fn saved_as_markdown_message(left_out: usize, not_backed_up: bool) -> String {
+    let left_out = match left_out {
+        0 => String::new(),
+        1 => ". 1 picture could not be kept".to_owned(),
+        n => format!(". {n} pictures could not be kept"),
+    };
+    let not_backed_up = if not_backed_up { ". Pictures over 25 MB stay on this computer and are not backed up." } else { "" };
+    format!("{SAVED_AS_MARKDOWN}{left_out}{not_backed_up}")
+}
+
 pub fn copied_message(text: &str) -> String {
     format!("Copied {}", truncate(text, COPY_LIMIT))
 }
@@ -106,6 +118,7 @@ pub struct MenuFacts {
     pub file_path: Option<String>,
     pub history: bool,
     pub keep_out: Option<bool>,
+    pub word: bool,
 }
 
 pub fn keep_out_title(on: bool) -> &'static str {
@@ -133,6 +146,9 @@ pub fn menu_groups(facts: &MenuFacts, os: Os) -> Vec<Vec<MenuItem>> {
     }
     if facts.writable {
         note.push(item("duplicateBtn", "icons/copy.svg", "Duplicate", "", os));
+    }
+    if facts.writable && facts.word {
+        note.push(item("saveMarkdownBtn", "icons/file-output.svg", SAVE_AS_MARKDOWN, "", os));
     }
     if file.is_some() {
         note.push(item("copyNameBtn", "icons/file-text.svg", "Copy file name", "", os));
