@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -12,19 +12,24 @@ use gpui_kit::{
 };
 use notes_core::attachments::PictureSource;
 use notes_core::dates::{DateStyle, Dates};
+use notes_core::html_markdown::{Converted, html_to_markdown};
 use notes_core::inline_menu::{BlockItem, PickerNote, TriggerKind, apply_item, detect_trigger, formula_block, link_edit, note_link};
 use notes_core::link_dialog::{link_around, link_range, remove_link, set_link};
 use notes_core::live_edit::{self, History, shift, shift_range};
 use notes_core::live_marks::{line_around, ordered, shown};
-use notes_core::markdown::{Block, BlockKind, parse};
+use notes_core::markdown::{Block, BlockKind, InlineKind, parse_with_tags};
 use notes_core::math_edit::{FormulaSpot, formula_at, formula_edit, is_empty_formula, preview_edit, restore_edit};
+use notes_core::paste::{follow, place_markdown, selection_after, takes_only_text};
 use notes_core::source_edit::{self, Edit};
 use notes_core::store::NoteInput;
+use notes_core::tag_edit::{Format, toggle};
 use notes_core::text::truncate;
 
+use crate::clipboard_html::clipboard_html;
 use crate::code_blocks::{CodeBlocks, CopyCodeFn, code_at, code_of};
 use crate::copy_button::COPY_FAILED;
 use crate::editor::{BODY_LINE_HEIGHT, EDITOR_FONT};
+use crate::folds::{Fold, Folds};
 use crate::inline_menu::{Choice, INLINE_MENU_GAP, INLINE_MENU_MAX_W, INLINE_MENU_MIN_W, INLINE_ROW_H, InlineMenu, LastPlace, picker_menu, picker_rows, slash_menu};
 use crate::library::SharedLibrary;
 use crate::link_dialog::{LinkDialog, LinkDialogEvent, ONE_BLOCK, SELECT_FIRST};
@@ -34,7 +39,7 @@ use crate::note_list::{MENU_LINE, MENU_MAX_H, key_text};
 use crate::palette::ICON;
 use crate::pictures::{Pictures, clipboard_picture};
 use crate::rendered::{
-    CODE_COPIED, CodeLook, FormulaBoxes, FormulaFn, Hit, LinkTarget, LiveLook, Look, TaskFn, block_row, gap_row, link_at, rendered_list, row_gaps, unresolved_names,
+    CODE_COPIED, CodeLook, FoldFn, FormulaBoxes, FormulaFn, Hit, LinkTarget, LiveLook, Look, TaskFn, folding_row, gap_row, link_at, rendered_list, row_gaps, unresolved_names,
 };
 use crate::theme::{CARET_W, EDGE_TOLERANCE, FONT_MONO, FONT_SANS, OFF_LINE_REACH, R_MD, R_SM, S1, S2, S4, T_SM, T_XS, Theme};
 
@@ -51,9 +56,11 @@ pub enum LiveRequest {
     Created(String),
     Picture(PictureSource),
     PickPicture,
+    AttachFiles,
 }
 
 pub const NO_LINK_AT_CARET: &str = "Put the caret on a link to open it.";
+pub const NOT_TEXT: &str = "Select some text first. Code, formulas and pictures cannot be formatted.";
 pub const CREATE_FAILED: &str = "Could not create the note: ";
 
 pub fn created_message(title: &str) -> String {
@@ -68,7 +75,7 @@ pub enum Row {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Key {
-    Block(Range<usize>, u8),
+    Block(Range<usize>, u8, Fold),
     Gap(usize),
 }
 
@@ -99,6 +106,14 @@ pub struct Editing {
     inserted: Option<Edit>,
     version: u64,
     place: LastPlace,
+}
+
+struct Pasting {
+    id: usize,
+    version: u64,
+    target: Range<usize>,
+    text: String,
+    html: Task<Option<String>>,
 }
 
 fn caret_box(hit: &Hit, at: usize) -> Option<Bounds<Pixels>> {
@@ -210,6 +225,8 @@ pub struct LiveNote {
     code: Option<Entity<CodeBlocks>>,
     on_copy: CopyCodeFn,
     on_task: TaskFn,
+    folds: Folds,
+    on_fold: FoldFn,
     menu: Option<InlineMenu>,
     menu_key: Option<(TriggerKind, usize, String)>,
     dismissed: Option<(TriggerKind, usize)>,
@@ -223,6 +240,9 @@ pub struct LiveNote {
     editing: Option<Editing>,
     on_formula: FormulaFn,
     formula_boxes: FormulaBoxes,
+    pastes: VecDeque<Pasting>,
+    last_paste: usize,
+    pasting: Option<Task<()>>,
 }
 
 impl EventEmitter<LiveEdited> for LiveNote {}
@@ -236,9 +256,10 @@ impl Focusable for LiveNote {
 
 impl LiveNote {
     pub fn new(library: SharedLibrary, id: String, text: String, theme: &'static Theme, cx: &mut Context<Self>) -> Self {
-        let blocks = parse(&text);
+        let blocks = parse_with_tags(&text);
         let unresolved = unresolved_names(&blocks, |names| library.borrow().store.resolve_wiki_links(&id, names));
         let gaps = row_gaps(&blocks);
+        let folds = Folds::new(&text, &blocks);
         let rows = rows_for(&blocks, 0);
         let list = rendered_list();
         list.reset(rows.len());
@@ -291,6 +312,16 @@ impl LiveNote {
                 })
             },
             formula_boxes: Rc::new(RefCell::new(Vec::new())),
+            pastes: VecDeque::new(),
+            last_paste: 0,
+            pasting: None,
+            folds,
+            on_fold: {
+                let this = cx.weak_entity();
+                Rc::new(move |at, _: &mut Window, cx: &mut App| {
+                    let _ = this.update(cx, |this, cx| this.toggle_details(at, cx));
+                })
+            },
             on_task: {
                 let this = cx.weak_entity();
                 Rc::new(move |at, _: &mut Window, cx: &mut App| {
@@ -352,6 +383,29 @@ impl LiveNote {
         self.apply(edit, true, cx);
     }
 
+    pub fn toggle_details(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some(at) = self.settled(at, cx) else { return };
+        let old = self.keys();
+        self.folds.flip(at);
+        self.sync_rows(old, &[]);
+        cx.notify();
+    }
+
+    pub fn format(&mut self, format: &Format, cx: &mut Context<Self>) {
+        self.commit_open_edit(cx);
+        if self.marked.is_some() {
+            return;
+        }
+        match toggle(&self.text, &self.current_blocks(), &self.selection, format) {
+            Some(edit) => self.apply(edit, true, cx),
+            None => cx.emit(LiveRequest::Notice(NOT_TEXT)),
+        }
+    }
+
+    pub fn selection_place(&self) -> Option<Bounds<Pixels>> {
+        self.position_of(ordered(&self.selection).start).map(|(origin, line, _)| Bounds { origin, size: gpui_kit::size(CARET_W, line) })
+    }
+
     pub fn caret_link(&self) -> Option<LinkTarget> {
         let selection = ordered(&self.selection);
         if !selection.is_empty() {
@@ -368,7 +422,7 @@ impl LiveNote {
     }
 
     fn current_blocks(&self) -> Cow<'_, [Block]> {
-        if self.parsing.is_some() { Cow::Owned(parse(&self.text)) } else { Cow::Borrowed(&self.blocks) }
+        if self.parsing.is_some() { Cow::Owned(parse_with_tags(&self.text)) } else { Cow::Borrowed(&self.blocks) }
     }
 
     pub fn link_dialog(&self) -> Option<&Entity<LinkDialog>> {
@@ -539,7 +593,7 @@ impl LiveNote {
     fn finish_new_formula(&mut self, spot: &FormulaSpot, inserted: Edit, latex: Option<&str>, cx: &mut Context<Self>) {
         let latex = latex.filter(|latex| !is_empty_formula(spot.kind, latex));
         let Some(latex) = latex else {
-            self.undo(cx);
+            self.undo_step(cx);
             return;
         };
         let end = spot.range.end;
@@ -548,7 +602,7 @@ impl LiveNote {
         let to = from + spot.range.len();
         let (Some(head), Some(tail)) = (inserted.text.get(..from), inserted.text.get(to..)) else { return };
         let joined = Edit { range: inserted.range.clone(), text: format!("{head}{}{tail}", edit.text), selection: edit.selection };
-        self.undo(cx);
+        self.undo_step(cx);
         self.apply(joined, true, cx);
     }
 
@@ -633,7 +687,8 @@ impl LiveNote {
         self.commit_open_edit(cx);
         let Some(menu) = self.menu.take() else { return };
         let Some(item) = menu.items.get(at) else { return };
-        let range = menu.trigger.range.clone();
+        let range = self.after_waiting_pastes(&menu.trigger.range);
+        self.settle_pastes(cx);
         let place = menu.place.get();
         if self.text.get(range.clone()) != Some(menu.trigger.typed().as_str()) {
             cx.notify();
@@ -644,6 +699,10 @@ impl LiveNote {
             Choice::Block(BlockItem::Picture) => {
                 self.apply(apply_item(&self.text, &range, BlockItem::Picture, ""), true, cx);
                 cx.emit(LiveRequest::PickPicture);
+            }
+            Choice::Block(BlockItem::Attach) => {
+                self.apply(apply_item(&self.text, &range, BlockItem::Attach, ""), true, cx);
+                cx.emit(LiveRequest::AttachFiles);
             }
             Choice::Block(block) => {
                 let today = {
@@ -823,10 +882,11 @@ impl LiveNote {
     }
 
     fn keys(&self) -> Vec<Key> {
+        let folds = self.folds.of(&self.blocks);
         self.rows
             .iter()
             .map(|row| match row {
-                Row::Block(i) => self.blocks.get(*i).map_or(Key::Gap(usize::MAX), |b| Key::Block(b.range.clone(), kind_tag(&b.kind))),
+                Row::Block(i) => self.blocks.get(*i).map_or(Key::Gap(usize::MAX), |b| Key::Block(b.range.clone(), kind_tag(&b.kind), folds.get(*i).copied().unwrap_or_default())),
                 Row::Gap(at) => Key::Gap(*at),
             })
             .collect()
@@ -834,7 +894,7 @@ impl LiveNote {
 
     fn touches_row(&self, key: &Key, touched: &[Range<usize>]) -> bool {
         let range = match key {
-            Key::Block(r, _) => r.clone(),
+            Key::Block(r, ..) => r.clone(),
             Key::Gap(at) => *at..*at,
         };
         touched.iter().any(|t| t.start <= range.end && t.end >= range.start)
@@ -863,6 +923,7 @@ impl LiveNote {
         let old = self.keys();
         self.selection = selection;
         self.marked = None;
+        self.folds.open_around(self.selection.end, &self.blocks);
         let touched = [ordered(&before), ordered(&self.selection)];
         self.sync_rows(old, &touched);
         self.reveal();
@@ -889,6 +950,12 @@ impl LiveNote {
         }
     }
 
+    pub fn apply_apart(&mut self, edit: Edit, cx: &mut Context<Self>) {
+        self.history.end_typing();
+        self.apply(edit, true, cx);
+        self.history.end_typing();
+    }
+
     pub fn apply(&mut self, edit: Edit, record: bool, cx: &mut Context<Self>) {
         if edit.range.end > self.text.len() || !self.text.is_char_boundary(edit.range.start) || !self.text.is_char_boundary(edit.range.end) {
             return;
@@ -900,14 +967,19 @@ impl LiveNote {
             .keys()
             .into_iter()
             .map(|k| match k {
-                Key::Block(r, tag) => Key::Block(shift_range(&r, &edit.range, edit.text.len()), tag),
+                Key::Block(r, tag, fold) => Key::Block(shift_range(&r, &edit.range, edit.text.len()), tag, fold),
                 Key::Gap(at) => Key::Gap(at),
             })
             .collect();
+        for paste in &mut self.pastes {
+            paste.target = follow(&paste.target, &edit.range, edit.text.len());
+        }
         let before = ordered(&self.selection);
         self.text = edit.apply(&self.text);
         shift(&mut self.blocks, &edit.range, edit.text.len());
+        self.folds.shift(&edit.range, edit.text.len());
         self.selection = edit.selection.clone();
+        self.folds.open_around(self.selection.end, &self.blocks);
         self.marked = None;
         self.goal_x = None;
         let changed = edit.range.start..edit.range.start + edit.text.len();
@@ -929,7 +1001,7 @@ impl LiveNote {
         let version = self.version;
         let text = self.text.clone();
         self.parsing = Some(cx.spawn(async move |this, cx| {
-            let blocks = cx.background_executor().spawn(async move { parse(&text) }).await;
+            let blocks = cx.background_executor().spawn(async move { parse_with_tags(&text) }).await;
             let _ = this.update(cx, |this, cx| {
                 if this.version == version {
                     this.parsing = None;
@@ -943,6 +1015,8 @@ impl LiveNote {
         let old = self.keys();
         self.blocks = blocks;
         self.gaps = row_gaps(&self.blocks);
+        self.folds.update(&self.text, &self.blocks);
+        self.folds.open_around(self.selection.end, &self.blocks);
         let library = self.library.clone();
         let id = self.id.clone();
         self.unresolved = unresolved_names(&self.blocks, |names| library.borrow().store.resolve_wiki_links(&id, names));
@@ -1006,7 +1080,9 @@ impl LiveNote {
     }
 
     fn hit_for(&self, at: usize) -> Option<Hit> {
-        self.hits.borrow().iter().find(|h| h.map.claims(at)).cloned()
+        let hits = self.hits.borrow();
+        let holds = |h: &&Hit| h.map.claims(at);
+        hits.iter().filter(holds).find(|h| at < h.source.end).or_else(|| hits.iter().find(holds)).cloned()
     }
 
     fn position_of(&self, at: usize) -> Option<(Point<Pixels>, Pixels, Bounds<Pixels>)> {
@@ -1088,12 +1164,28 @@ impl LiveNote {
         if self.invisible(line.start) { self.step(line.start, true) } else { line.start }
     }
 
+    fn break_before(&self, at: usize) -> Option<Range<usize>> {
+        let mut found = None;
+        for leaf in live_edit::path_at(&self.blocks, at) {
+            leaf.inlines.iter().for_each(|i| {
+                i.walk(&mut |i| {
+                    if i.kind == InlineKind::TagBreak && i.range.end == at {
+                        found = Some(i.range.clone());
+                    }
+                });
+            });
+        }
+        found
+    }
+
     fn line_edge(&mut self, end: bool, extend: bool, cx: &mut Context<Self>) {
         let head = self.selection.end;
         let at = match self.position_of(head) {
             Some((p, line, bounds)) => {
                 let x = if end { bounds.right() + OFF_LINE_REACH } else { bounds.left() - OFF_LINE_REACH };
-                self.index_at(point(x, p.y + line / 2.0)).unwrap_or(head)
+                let at = self.index_at(point(x, p.y + line / 2.0)).unwrap_or(head);
+                let drawn_below = end && self.position_of(at).is_some_and(|(next, ..)| next.y > p.y + line / 2.0);
+                self.break_before(at).filter(|_| drawn_below).map_or(at, |tag| tag.start.max(head))
             }
             None => {
                 let line = line_around(&self.text, head);
@@ -1157,7 +1249,14 @@ impl LiveNote {
     }
 
     pub fn undo(&mut self, cx: &mut Context<Self>) {
+        if self.pastes.pop_back_if(|paste| paste.version == self.version).is_some() {
+            return;
+        }
         self.commit_open_edit(cx);
+        self.undo_step(cx);
+    }
+
+    fn undo_step(&mut self, cx: &mut Context<Self>) {
         if let Some(edit) = self.history.undo() {
             self.apply(edit, false, cx);
         }
@@ -1194,8 +1293,82 @@ impl LiveNote {
         if let Some(picture) = clipboard_picture(&item) {
             cx.emit(LiveRequest::Picture(picture));
         } else if let Some(text) = item.text() {
-            self.type_text(&text, cx);
+            self.commit_open_edit(cx);
+            let html = if takes_only_text(&self.text, &self.current_blocks(), &self.selection) { Task::ready(None) } else { clipboard_html(cx) };
+            self.queue_paste(text, html, cx);
         }
+    }
+
+    fn paste_only_text(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.commit_open_edit(cx);
+            self.queue_paste(text, Task::ready(None), cx);
+        }
+    }
+
+    fn queue_paste(&mut self, text: String, html: Task<Option<String>>, cx: &mut Context<Self>) {
+        self.marked = None;
+        self.last_paste += 1;
+        self.pastes.push_back(Pasting { id: self.last_paste, version: self.version, target: ordered(&self.selection), text, html });
+        if self.pasting.is_none() {
+            self.pasting = Some(cx.spawn(async move |this, cx| {
+                while let Ok(Some((id, html))) = this.update(cx, |this, _| this.next_paste()) {
+                    let converted = match html.await {
+                        Some(html) => cx.background_executor().spawn(async move { html_to_markdown(&html) }).await,
+                        None => None,
+                    };
+                    let _ = this.update(cx, |this, cx| {
+                        if this.pastes.front().is_some_and(|paste| paste.id == id) {
+                            this.land_paste(converted, cx);
+                        }
+                    });
+                }
+            }));
+        }
+    }
+
+    fn next_paste(&mut self) -> Option<(usize, Task<Option<String>>)> {
+        let next = self.pastes.front_mut().map(|paste| (paste.id, std::mem::replace(&mut paste.html, Task::ready(None))));
+        if next.is_none() {
+            self.pasting = None;
+        }
+        next
+    }
+
+    fn land_paste(&mut self, converted: Option<Converted>, cx: &mut Context<Self>) {
+        self.commit_open_edit(cx);
+        let Some(Pasting { target, text, .. }) = self.pastes.pop_front() else { return };
+        let placed = converted.filter(|converted| converted.says_more_than_text).and_then(|converted| {
+            let blocks = self.current_blocks();
+            if takes_only_text(&self.text, &blocks, &target) { None } else { place_markdown(&self.text, &blocks, &target, &converted.spaced_like(&text)) }
+        });
+        let mut edit = placed.unwrap_or_else(|| live_edit::replace(&target, &text));
+        let end = edit.selection.end;
+        let next: Vec<bool> = self.pastes.iter().map(|paste| paste.target == target).collect();
+        edit.selection = selection_after(&self.selection, &target, &edit);
+        let marked = self.marked.as_ref().map(|marked| follow(marked, &edit.range, edit.text.len()));
+        self.history.record_alone(&self.text, &edit, &self.selection);
+        self.apply(edit, false, cx);
+        self.marked = marked;
+        for (paste, _) in self.pastes.iter_mut().zip(next).filter(|(_, next)| *next) {
+            paste.target = end..end;
+        }
+    }
+
+    fn after_waiting_pastes(&self, range: &Range<usize>) -> Range<usize> {
+        self.pastes
+            .iter()
+            .filter(|paste| paste.target.end <= range.start)
+            .fold(range.clone(), |at, paste| at.start - paste.target.len() + paste.text.len()..at.end - paste.target.len() + paste.text.len())
+    }
+
+    pub fn settle_pastes(&mut self, cx: &mut Context<Self>) -> bool {
+        self.pasting = None;
+        let waiting = !self.pastes.is_empty();
+        while !self.pastes.is_empty() {
+            self.land_paste(None, cx);
+        }
+        waiting
     }
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
@@ -1258,6 +1431,7 @@ impl LiveNote {
             ("c", true, false, false) => self.copy(cx),
             ("x", true, false, false) => self.cut(cx),
             ("v", true, false, false) => self.paste(cx),
+            ("v", true, true, false) => self.paste_only_text(cx),
             _ => return,
         }
         window.prevent_default();
@@ -1350,7 +1524,7 @@ impl LiveNote {
                 if let Some(block) = self.blocks.get(*i) {
                     live.cover(&self.text, block);
                 }
-                block_row(&self.blocks, &self.gaps, *i, &look)
+                folding_row(&self.blocks, &self.gaps, *i, &look, self.folds.at(*i, &self.blocks), &self.on_fold)
             }
             Some(Row::Gap(at)) => gap_row(*at, ix == 0, &look, &live),
             None => div().into_any_element(),

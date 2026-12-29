@@ -327,6 +327,7 @@ fn sample_facts() -> Facts {
         palette_open: false,
         switches_view: true,
         shows_source: false,
+        takes_formats: true,
         code_at_caret: false,
         folders: vec![
             FolderFact { id: "f-work".into(), name: "Work".into(), book: false },
@@ -341,8 +342,10 @@ fn sample_facts() -> Facts {
         github_signed_in: false,
         writable: true,
         pinned: Some(false),
+        attaches: true,
         note_changes: true,
         note_file: false,
+        shares_text: true,
         trash_label: "Move to trash".into(),
         in_trash: false,
         file_manager: "Explorer",
@@ -360,12 +363,17 @@ fn the_registry_holds_each_command_once_in_notes_app_order() {
             "library",
             "github",
             "sourceBtn",
+            "underline",
+            "highlight",
+            "text-colour",
             "botBtn",
             "historyBtn",
             "historyKeepBtn",
             "pinBtn",
             "duplicateBtn",
+            "attachBtn",
             "deleteBtn",
+            "share-html",
             "sidebar",
             "list",
             "new-tab",
@@ -397,6 +405,11 @@ fn the_registry_holds_each_command_once_in_notes_app_order() {
     assert!(commands(&source).iter().any(|c| c.id == "sourceBtn" && c.title == "Show the rendered view"));
     let plain = Facts { switches_view: false, ..sample_facts() };
     assert!(!commands(&plain).iter().any(|c| c.id == "sourceBtn"), "a file with no Markdown view has no switch");
+    let fixed = Facts { takes_formats: false, ..sample_facts() };
+    for id in ["underline", "highlight", "text-colour"] {
+        assert!(!commands(&fixed).iter().any(|c| c.id == id), "{id} needs a note that takes formats");
+    }
+    assert!(commands(&sample_facts()).iter().any(|c| c.id == "underline" && c.keys == "Ctrl+U"));
     assert_eq!(lookup("close-tab", &closed).map(|(_, ok)| ok), Some(false));
     assert_eq!(lookup("folder-f-book", &closed).map(|(c, ok)| (c.act, ok)), Some((Act::Go(View::Folder("f-book".into())), true)));
     assert_eq!(lookup("zoom-in", &closed), None, "the port has no zoom");

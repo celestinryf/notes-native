@@ -6,7 +6,7 @@ use gpui_kit::{
 
 use crate::note_list::MENU_LINE;
 use crate::sidebar::BODY_LINE_HEIGHT;
-use crate::theme::{CONTROL_H, FONT_SANS, HAIRLINE, ICON, MENU_MAX_W, MENU_MIN_W, R_MD, R_SM, S1, S2, S4, T_SM, T_XS, Theme};
+use crate::theme::{CONTROL_H, Color, FONT_SANS, HAIRLINE, ICON, MENU_MAX_W, MENU_MIN_W, R_MD, R_SM, S1, S2, S4, T_SM, T_XS, Theme};
 
 pub const GAP: Pixels = S1;
 pub const EDGE: Pixels = S2;
@@ -38,6 +38,7 @@ pub struct Menu {
     theme: &'static Theme,
     label: SharedString,
     groups: Vec<Vec<MenuItem>>,
+    tints: Vec<(&'static str, Color)>,
     active: Option<usize>,
     place: Option<Place>,
     focus: FocusHandle,
@@ -58,7 +59,17 @@ pub fn step(active: Option<usize>, count: usize, key: &str) -> Option<usize> {
 
 impl Menu {
     pub fn new(theme: &'static Theme, cx: &mut Context<Self>) -> Self {
-        Self { theme, label: SharedString::default(), groups: Vec::new(), active: None, place: None, focus: cx.focus_handle(), back: None, scroll: ScrollHandle::new() }
+        Self {
+            theme,
+            label: SharedString::default(),
+            groups: Vec::new(),
+            tints: Vec::new(),
+            active: None,
+            place: None,
+            focus: cx.focus_handle(),
+            back: None,
+            scroll: ScrollHandle::new(),
+        }
     }
 
     pub fn set_theme(&mut self, theme: &'static Theme, cx: &mut Context<Self>) {
@@ -104,6 +115,18 @@ impl Menu {
     }
 
     pub fn open(&mut self, label: impl Into<SharedString>, groups: Vec<Vec<MenuItem>>, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_tinted(label, groups, Vec::new(), place, window, cx);
+    }
+
+    pub fn open_tinted(
+        &mut self,
+        label: impl Into<SharedString>,
+        groups: Vec<Vec<MenuItem>>,
+        tints: Vec<(&'static str, Color)>,
+        place: Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let groups: Vec<_> = groups.into_iter().filter(|group| !group.is_empty()).collect();
         if groups.is_empty() {
             return;
@@ -113,6 +136,7 @@ impl Menu {
         }
         self.label = label.into();
         self.groups = groups;
+        self.tints = tints;
         self.active = window.last_input_was_keyboard().then_some(0);
         self.place = Some(place);
         self.focus.focus(window, cx);
@@ -198,7 +222,8 @@ impl Menu {
         let t = self.theme;
         let active = self.active == Some(at);
         let fg = if item.danger { t.danger } else { t.fg };
-        let quiet = if item.danger { t.danger } else { t.fg_3 };
+        let tint = self.tints.iter().find(|(id, _)| *id == item.id).map(|(_, tint)| *tint);
+        let quiet = tint.unwrap_or(if item.danger { t.danger } else { t.fg_3 });
         let selector = format!("menu-item-{}", item.id);
         div()
             .id(SharedString::from(selector.clone()))

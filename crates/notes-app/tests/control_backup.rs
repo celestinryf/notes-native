@@ -326,6 +326,29 @@ fn a_repository_with_commits_waits_for_a_yes_and_exits_4(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn notes_another_repository_brings_in_show_at_once_with_no_sync(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let work = f.root.path().join("work");
+    git(f.root.path(), &["clone", "-q", &f.remote.to_string_lossy(), &work.to_string_lossy()]);
+    std::fs::write(work.join("Remote.md"), "from the other computer\n").expect("a note");
+    git(&work, &["add", "-A"]);
+    git(&work, &["-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "-m", "first"]);
+    git(&work, &["push", "-q", "origin", "HEAD:main"]);
+    let mut o = start(cx, &f, f.writable(), Some("you"));
+    assert_eq!(o.ctl(&["history.remote.set", "--url", URL, "--confirmed"]).code, 0);
+    o.cx.run_until_parked();
+    assert_eq!(f.versions(), 3, "the first version, theirs and the merge are in the repository");
+    let remote = o.view.read_with(o.cx, |w, _| w.library().store.find_by_path(&f.home.join("Remote.md").to_string_lossy()).map(|n| n.body.clone()));
+    assert_eq!(remote.as_deref(), Some("from the other computer\n"), "the note is in the library before any sync");
+    let brought = "Brought in the changes to Remote from another computer.";
+    let announced = |o: &Opened<'_>| o.toasts.borrow().iter().filter(|shown| *shown == brought).count();
+    assert_eq!(announced(&o), 1);
+    o.toasts.borrow_mut().clear();
+    assert_eq!(o.answer(&["history.sync"])["problem"], Value::Null);
+    assert_eq!(announced(&o), 0, "the sync after it does not announce it again");
+}
+
+#[gpui_kit::test]
 fn a_sync_asked_right_after_the_remote_changes_or_while_one_runs_waits_and_then_runs(cx: &mut TestAppContext) {
     let f = Fixture::new();
     let mut o = start(cx, &f, f.writable(), Some("you"));
