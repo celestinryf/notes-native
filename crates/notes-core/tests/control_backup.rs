@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use notes_core::control::{
-    ASK_ANYWAY, COMMANDS, CONFIRMED_NOT_FLAG, ControlHost, GIVE_NAME, HAS_COMMITS, HISTORY_OFF, HistoryNow, NO_GIT, NO_REMOTE, NOTHING_PUSHED, News, NoteRow, Outcome,
-    PRIVATE_NOT_FLAG, Reply, already_signed_in, handle_line,
+    ASK_ANYWAY, COMMANDS, CONFIRMED_NOT_FLAG, ControlHost, GIVE_NAME, HAS_COMMITS, HISTORY_OFF, HistoryNow, IS_PUBLIC, MAY_BE_PUBLIC, NO_GIT, NO_REMOTE, NOTHING_PUSHED, News,
+    NoteRow, Outcome, PRIVATE_NOT_FLAG, Reply, already_signed_in, handle_line,
 };
 use notes_core::git::{Git, RemoteRefs, parse_remote_refs};
 use notes_core::github::{
@@ -78,6 +78,23 @@ impl Http for FakeGitHub {
         }
         if path.ends_with("/login/oauth/access_token") {
             return if self.granted.load(Ordering::SeqCst) { answer(200, json!({ "access_token": NEW_SECRET })) } else { answer(200, json!({ "error": "authorization_pending" })) };
+        }
+        if let Some(name) = path.strip_prefix("/repos/you/") {
+            let token = request.headers.iter().any(|(name, _)| *name == "Authorization");
+            let error = self.server_error.load(Ordering::SeqCst);
+            let public = held(&self.repos).iter().any(|r| r["private"] == false && r["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)));
+            return answer(
+                if token {
+                    500
+                } else if error != 0 {
+                    error
+                } else if public {
+                    200
+                } else {
+                    404
+                },
+                json!({}),
+            );
         }
         if self.revoked.load(Ordering::SeqCst) {
             return answer(401, json!({ "message": "Bad credentials" }));
@@ -492,6 +509,36 @@ fn remote_set_takes_an_empty_repository_at_once_and_asks_before_one_with_commits
     assert_eq!(done(&host, "history.remote.set", json!({ "url": "https://github.com/You/Journal/" })), json!({ "remote": "https://github.com/You/Journal.git" }));
     assert_eq!(done(&host, "history.remote.set", json!({ "url": "" })), json!({ "remote": "" }));
     assert_eq!(host.looks.load(Ordering::SeqCst), looks, "a yes, the repository already in use and clearing it need no look");
+}
+
+#[test]
+fn remote_set_asks_before_a_public_repository_whether_it_is_empty_or_not() {
+    let host = Host::new(Some("you"));
+    host.bare("open");
+    host.bare_with_commit("site");
+    held(&host.api.repos).push(repo("OPEN", false, 0, ""));
+    let set = |url: &str| pending(&ask(&host, "history.remote.set", json!({ "url": url })));
+    assert_eq!(set("https://github.com/you/open"), (true, IS_PUBLIC.to_owned()));
+    assert_eq!(set("https://github.com/you/site"), (true, format!("{IS_PUBLIC} {HAS_COMMITS}")));
+    assert!(held(&host.set).is_empty(), "nothing changed while the person has not said yes");
+    done(&host, "history.remote.set", json!({ "url": "https://github.com/you/open", "confirmed": true }));
+    assert_eq!(*held(&host.set), ["https://github.com/you/open.git"]);
+    let signed_out = Host::new(None);
+    signed_out.bare("site");
+    let reply = ask(&signed_out, "history.remote.set", json!({ "url": "https://github.com/you/site" }));
+    assert_eq!(pending(&reply), (true, IS_PUBLIC.to_owned()), "signed out it is asked too");
+}
+
+#[test]
+fn remote_set_asks_when_it_cannot_see_whether_a_repository_is_public() {
+    let host = Host::new(Some("you"));
+    host.bare("notes");
+    host.api.server_error.store(503, Ordering::SeqCst);
+    let set = |host: &Host| pending(&ask(host, "history.remote.set", json!({ "url": NOTES })));
+    assert_eq!(set(&host), (true, MAY_BE_PUBLIC.to_owned()));
+    host.api.offline.store(true, Ordering::SeqCst);
+    assert_eq!(set(&host), (true, MAY_BE_PUBLIC.to_owned()));
+    assert!(held(&host.set).is_empty());
 }
 
 #[test]

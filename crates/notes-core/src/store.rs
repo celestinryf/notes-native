@@ -1562,7 +1562,15 @@ impl Store {
     }
 
     pub fn empty_trash(&mut self) -> StoreResult<usize> {
-        let trashed: Vec<Arc<Note>> = self.library.notes.iter().filter(|n| n.is_trashed()).cloned().collect();
+        self.destroy_where(|_| true)
+    }
+
+    pub fn destroy_trashed(&mut self, ids: &HashSet<String>) -> StoreResult<usize> {
+        self.destroy_where(|n| ids.contains(&n.id))
+    }
+
+    fn destroy_where(&mut self, chosen: impl Fn(&Note) -> bool) -> StoreResult<usize> {
+        let trashed: Vec<Arc<Note>> = self.library.notes.iter().filter(|n| n.is_trashed() && chosen(n)).cloned().collect();
         if trashed.is_empty() {
             return Ok(0);
         }

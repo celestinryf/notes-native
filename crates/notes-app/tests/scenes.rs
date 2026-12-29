@@ -94,6 +94,8 @@ mod scenes {
         SchemeCustom,
         Documents,
         Dashboard,
+        Trash,
+        FullTrash,
     }
 
     struct Shot {
@@ -186,11 +188,17 @@ mod scenes {
         Shot { name: "github-code-copied", library: Library::Writable, size: FULL, scene: github_code_copied, pointer: None, switch_view: false, hover: false },
         Shot { name: "github-repo", library: Library::Writable, size: FULL, scene: github_repo, pointer: None, switch_view: false, hover: false },
         Shot { name: "bot-panel", library: Library::Writable, size: FULL, scene: bot_panel, pointer: None, switch_view: false, hover: false },
+        Shot { name: "bot-panel-backup", library: Library::Writable, size: FULL, scene: bot_panel_backup, pointer: None, switch_view: false, hover: false },
+        Shot { name: "teach-confirm", library: Library::Writable, size: FULL, scene: teach_confirm, pointer: None, switch_view: false, hover: false },
         Shot { name: "bot-panel-run", library: Library::Writable, size: FULL, scene: bot_panel_run, pointer: None, switch_view: false, hover: false },
         Shot { name: "more-menu", library: Library::Writable, size: FULL, scene: more_menu, pointer: None, switch_view: false, hover: false },
         Shot { name: "more-menu-vault-file", library: Library::Vault, size: FULL, scene: more_menu_vault_file, pointer: None, switch_view: false, hover: false },
         Shot { name: "list-row-menu", library: Library::Writable, size: FULL, scene: list_row_menu, pointer: None, switch_view: false, hover: false },
         Shot { name: "trashed-toast", library: Library::Vault, size: FULL, scene: trashed_toast, pointer: None, switch_view: false, hover: false },
+        Shot { name: "trash-note", library: Library::Trash, size: FULL, scene: trash_note, pointer: None, switch_view: false, hover: false },
+        Shot { name: "trash-empty", library: Library::Writable, size: FULL, scene: list_empty, pointer: None, switch_view: false, hover: false },
+        Shot { name: "trash-confirm", library: Library::FullTrash, size: FULL, scene: trash_confirm, pointer: None, switch_view: false, hover: false },
+        Shot { name: "trash-confirm-filtered", library: Library::FullTrash, size: FULL, scene: trash_confirm_filtered, pointer: None, switch_view: false, hover: false },
         Shot { name: "band-pinned", library: Library::Writable, size: FULL, scene: band_pinned, pointer: None, switch_view: false, hover: false },
     ];
 
@@ -252,6 +260,26 @@ mod scenes {
         if let Some(notes) = library["notes"].as_array_mut() {
             for note in notes.iter_mut().filter(|n| n["id"] == "n-groceries") {
                 note["body"] = json!(CODE_NOTE);
+            }
+        }
+        library
+    }
+
+    const TRASHED: [(&str, &str, &str); 4] = [
+        ("n-packing", "Old packing list", "Tent, stove, map."),
+        ("n-draft", "Newsletter draft", "Three stories and a photo of the new office."),
+        ("n-trail", "Trail packing", "Water, map, first aid."),
+        ("n-party", "Party plan", "Cake for twelve, candles, a playlist."),
+    ];
+
+    fn with_trash(now: i64, count: usize) -> Value {
+        let mut library = sample_library(now);
+        if let Some(notes) = library["notes"].as_array_mut() {
+            for (at, (id, title, body)) in (0_i64..).zip(&TRASHED[..count]) {
+                let when = now - at * 26 * 3_600_000;
+                notes.push(
+                    json!({ "id": id, "title": title, "body": body, "tags": [], "folderId": null, "pinned": false, "createdAt": when, "updatedAt": when, "trashedAt": when }),
+                );
             }
         }
         library
@@ -461,6 +489,24 @@ mod scenes {
     fn trashed_toast(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         view.open_note("n-garden-ideas", false, window, cx);
         view.run_command("deleteBtn", window, cx);
+    }
+
+    fn trash_note(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.sidebar().update(cx, |sidebar, cx| sidebar.set_view(View::Trash, cx));
+        view.open_note("n-packing", false, window, cx);
+    }
+
+    fn trash_confirm(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        trash_note(view, window, cx);
+        cx.defer_in(window, |view, window, cx| view.ask_empty_trash(window, cx));
+    }
+
+    fn trash_confirm_filtered(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        trash_note(view, window, cx);
+        cx.defer_in(window, |view, window, cx| {
+            type_filter(view, "packing", window, cx);
+            cx.defer_in(window, |view, window, cx| view.ask_empty_trash(window, cx));
+        });
     }
 
     fn band_pinned(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
@@ -870,6 +916,17 @@ mod scenes {
         view.toggle_bot(window, cx);
     }
 
+    fn bot_panel_backup(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-plan", false, window, cx);
+        view.run_command("backup-with-claude", window, cx);
+    }
+
+    fn teach_confirm(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-plan", false, window, cx);
+        view.set_home(Some("/home/ana".into()));
+        view.run_command("teach-claude", window, cx);
+    }
+
     fn bot_panel_run(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         bot_panel(view, window, cx);
         let cwd = std::env::temp_dir().join("Notes");
@@ -956,7 +1013,16 @@ mod scenes {
     fn is_writable(shot: &Shot) -> bool {
         matches!(
             shot.library,
-            Library::Spelling | Library::Source | Library::CodeBlocks | Library::Vault | Library::RemoteVault | Library::Writable | Library::History | Library::Documents
+            Library::Spelling
+                | Library::Source
+                | Library::CodeBlocks
+                | Library::Vault
+                | Library::RemoteVault
+                | Library::Writable
+                | Library::History
+                | Library::Trash
+                | Library::FullTrash
+                | Library::Documents
         )
     }
 
@@ -1097,6 +1163,10 @@ mod scenes {
         write(remote_vault.path(), &with_remote_vault(remote_vault.path(), SCENE_NOW));
         let history_root = tempfile::tempdir().expect("a scratch folder");
         let history = with_history(history_root.path(), SCENE_NOW);
+        let trash = tempfile::tempdir().expect("a scratch folder");
+        write(trash.path(), &with_trash(SCENE_NOW, 1));
+        let full_trash = tempfile::tempdir().expect("a scratch folder");
+        write(full_trash.path(), &with_trash(SCENE_NOW, TRASHED.len()));
         let scheme = tempfile::tempdir().expect("a scratch folder");
         write_sample_library(scheme.path(), SCENE_NOW).expect("the sample library is written");
         let custom = json!({ "colorScheme": "custom", "customColors": {
@@ -1125,6 +1195,8 @@ mod scenes {
                 Library::History => history.as_path(),
                 Library::SchemeCustom => scheme.path(),
                 Library::Documents => documents.path(),
+                Library::Trash => trash.path(),
+                Library::FullTrash => full_trash.path(),
             };
             let var = std::env::var_os(MEASURE_VAR);
             let selectors: &[&'static str] = if measuring(var.as_deref()) {

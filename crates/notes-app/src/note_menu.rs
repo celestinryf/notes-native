@@ -3,15 +3,26 @@ use notes_core::recycle_bin::system_bin_of;
 use notes_core::text::truncate;
 
 use crate::band::Os;
+use crate::confirm_dialog::Question;
 use crate::menu::MenuItem;
 use crate::note_list::key_text;
+use crate::settings_dialog::ButtonKind;
 
 pub const PINNED: &str = "Pinned";
 pub const UNPINNED: &str = "Unpinned";
 pub const DUPLICATED: &str = "Duplicated";
 pub const UNDO: &str = "Undo";
+pub const RESTORE: &str = "Restore";
+pub const RESTORE_TITLE: &str = "Restore from trash";
+pub const RESTORED: &str = "Restored";
+pub const DELETE_FOREVER: &str = "Delete forever";
+pub const DELETED: &str = "Deleted";
+pub const EMPTY_TRASH: &str = "Empty trash";
+pub const TRASH_EMPTIED: &str = "Trash emptied";
+pub const NO_UNDO: &str = "This cannot be undone.";
 pub const COPY_LIMIT: usize = 80;
 pub const TITLE_LIMIT: usize = 30;
+pub const QUESTION_TITLE_LIMIT: usize = 80;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrashSide<'a> {
@@ -60,6 +71,23 @@ pub fn trashed_message(before: TrashSide, after: Option<TrashSide>, title: &str,
         (Some(_), Some(bin)) => format!("Moved {name} to Notes' Trash. It could not go to the {bin}."),
         _ => format!("Moved {name} to trash"),
     }
+}
+
+pub fn destroy_question(title: &str) -> Question {
+    Question { title: format!("Delete \"{}\" forever?", truncate(title, QUESTION_TITLE_LIMIT)), detail: NO_UNDO.to_owned(), confirm: DELETE_FOREVER, kind: ButtonKind::Danger }
+}
+
+fn counted_notes(count: usize) -> String {
+    format!("{count} {}", if count == 1 { "note" } else { "notes" })
+}
+
+pub fn empty_question(count: usize, filtered: bool) -> Question {
+    let (scope, confirm) = if filtered { ("matching your search", DELETE_FOREVER) } else { ("in the trash", EMPTY_TRASH) };
+    Question { title: format!("Permanently delete {} {scope}?", counted_notes(count)), detail: NO_UNDO.to_owned(), confirm, kind: ButtonKind::Danger }
+}
+
+pub fn emptied_message(deleted: usize, filtered: bool, left: usize) -> String {
+    if filtered || left > 0 { format!("Deleted {}", counted_notes(deleted)) } else { TRASH_EMPTIED.to_owned() }
 }
 
 pub fn copied_message(text: &str) -> String {
@@ -118,7 +146,12 @@ fn item(id: &'static str, icon: &'static str, label: impl Into<String>, keys: &s
 
 pub fn menu_groups(facts: &MenuFacts, os: Os) -> Vec<Vec<MenuItem>> {
     if facts.trashed {
-        return Vec::new();
+        if !facts.writable || facts.from_band {
+            return Vec::new();
+        }
+        let restore = item("restoreBtn", "icons/rotate-ccw.svg", RESTORE, "", os);
+        let destroy = MenuItem { danger: true, ..item("destroyBtn", "icons/trash-2.svg", DELETE_FOREVER, "", os) };
+        return vec![vec![restore], vec![destroy]];
     }
     let file = facts.file_path.as_deref().filter(|p| !p.is_empty());
     let mut note = Vec::new();
