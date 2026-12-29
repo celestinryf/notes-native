@@ -150,7 +150,10 @@ fn only_the_trash_row_is_the_danger_row_and_shortcuts_follow_the_system() {
 #[test]
 fn rows_that_would_change_the_note_are_gone_in_the_trash_and_in_a_read_only_library() {
     let file = MenuFacts { vault_id: Some("v".into()), file_path: Some("/notes/Plan.md".into()), ..note_facts() };
-    assert!(menu_groups(&MenuFacts { trashed: true, history: false, keep_out: None, ..file.clone() }, Os::Windows).is_empty());
+    let trashed = MenuFacts { trashed: true, history: false, keep_out: None, ..file.clone() };
+    assert_eq!(ids(&menu_groups(&trashed, Os::Windows)), vec![vec!["restoreBtn"], vec!["destroyBtn"]], "a trashed row can only come back or go for good");
+    assert!(menu_groups(&MenuFacts { from_band: true, ..trashed.clone() }, Os::Windows).is_empty(), "the band has both as buttons, so it has no menu");
+    assert!(menu_groups(&MenuFacts { writable: false, ..trashed }, Os::Windows).is_empty());
     let read_only = ids(&menu_groups(&MenuFacts { writable: false, keep_out: None, ..file }, Os::Windows));
     assert_eq!(read_only, vec![vec!["historyBtn", "copyNameBtn", "copyPathBtn"], vec!["fileRevealBtn", "fileOpenBtn"]]);
 }
@@ -960,7 +963,7 @@ fn the_menu_stays_inside_a_small_window_at_the_right_and_bottom_edges(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn a_note_in_the_trash_has_no_star_or_menu_and_a_read_only_library_changes_nothing(cx: &mut TestAppContext) {
+fn a_note_in_the_trash_has_no_star_or_more_menu_and_a_read_only_library_changes_nothing(cx: &mut TestAppContext) {
     let f = Fixture::new(Kind::Home);
     let id = f.note("Plan", "Four beds.");
     let gone = f.note("Old", "Gone.");
@@ -973,7 +976,8 @@ fn a_note_in_the_trash_has_no_star_or_menu_and_a_read_only_library_changes_nothi
     assert!(cx.debug_bounds("pin-button").is_none());
     assert!(cx.debug_bounds("more-button").is_none());
     window.update_in(cx, |w, window, cx| w.open_note_menu(&gone, notes_app::menu::Place::At(gpui_kit::point(px(300.0), px(200.0))), window, cx));
-    assert!(!menu_open(cx, &window));
+    assert_eq!(menu_ids(cx, &window), ["restoreBtn", "destroyBtn"], "a right-click offers only the way back and the way out");
+    press(cx, "escape");
     window.update_in(cx, |w, window, cx| w.run_command("pinBtn", window, cx));
     window.update_in(cx, |w, window, cx| w.note_action("deleteBtn", &gone, window, cx));
     assert!(note(cx, &window, &gone).is_some_and(|n| !n.pinned && n.is_trashed()));

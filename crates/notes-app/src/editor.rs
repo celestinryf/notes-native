@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1164,6 +1164,20 @@ impl NoteView {
             }
         }
         !failed
+    }
+
+    pub fn forget(&mut self, gone: &HashSet<String>, cx: &mut Context<Self>) {
+        self.pending.retain(|id, _| !gone.contains(id));
+        if self.note.as_ref().is_some_and(|n| gone.contains(&n.id)) {
+            self.dirty = false;
+            self.save = SaveState::Saved;
+            self.save_timer = None;
+        }
+        if !self.has_unsaved() {
+            self.error = None;
+            self.retry_timer = None;
+        }
+        cx.notify();
     }
 
     pub fn has_unsaved(&self) -> bool {

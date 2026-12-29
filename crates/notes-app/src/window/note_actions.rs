@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -8,9 +9,13 @@ use notes_core::model::Note;
 use notes_core::text::derive_title;
 
 use super::NotesWindow;
+use crate::confirm_dialog::{ConfirmDialog, Question};
 use crate::menu::{Menu, MenuEvent, Place};
 use crate::note_history::UNDO;
-use crate::note_menu::{self, DUPLICATED, MenuFacts, PINNED, TrashSide, UNPINNED, copied_message, menu_groups, opens_itself, shown_instead, system_bin, trashed_message};
+use crate::note_menu::{
+    self, DELETED, DUPLICATED, MenuFacts, PINNED, RESTORED, TrashSide, UNPINNED, copied_message, destroy_question, emptied_message, empty_question, menu_groups, opens_itself,
+    shown_instead, system_bin, trashed_message,
+};
 use crate::toast::Action;
 
 pub const MENU_LABEL: &str = "More actions";
@@ -98,6 +103,8 @@ impl NotesWindow {
             "fileRevealBtn" => self.reveal_file(id, cx),
             "fileOpenBtn" => self.open_file(id, cx),
             "deleteBtn" => self.trash_note(id, window, cx),
+            "restoreBtn" => self.restore_note(id, window, cx),
+            "destroyBtn" => self.ask_destroy(id, window, cx),
             "historyBtn" => {
                 if self.current_id(cx) != Some(id) {
                     self.open_note(id, false, window, cx);
@@ -116,6 +123,15 @@ impl NotesWindow {
     fn writable_note(&self, id: &str) -> Option<Arc<Note>> {
         let library = self.library.borrow();
         library.store.get(id).filter(|note| library.is_writable() && !note.is_trashed()).cloned()
+    }
+
+    fn trashed_note(&self, id: &str) -> Option<Arc<Note>> {
+        let library = self.library.borrow();
+        library.store.get(id).filter(|note| library.is_writable() && note.is_trashed()).cloned()
+    }
+
+    pub(super) fn trashed_now(&self, cx: &App) -> bool {
+        self.current_id(cx).is_some_and(|id| self.trashed_note(id).is_some())
     }
 
     pub(super) fn notes_changed(&mut self, cx: &mut Context<Self>) {
@@ -209,17 +225,8 @@ impl NotesWindow {
                 return;
             }
         };
-        if current {
-            self.tabs.blank_current();
-        }
-        if after.is_none() {
-            self.tabs.forget(id);
-        }
-        self.notes_changed(cx);
-        if current && let Some(first) = self.note_list.read(cx).first_id() {
-            self.tabs.place(&first, false);
-        }
-        self.tabs_changed(window, cx);
+        let gone = if after.is_none() { HashSet::from([id.to_owned()]) } else { HashSet::new() };
+        self.leave_notes(current, &gone, window, cx);
         let message = trashed_message(side(&before), after.as_deref().map(side), &title, bin);
         let undo = after.is_some().then(|| {
             let this = cx.entity().downgrade();
@@ -231,11 +238,107 @@ impl NotesWindow {
         self.show_toast(message, undo, cx);
     }
 
+    fn leave_notes(&mut self, current: bool, gone: &HashSet<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if current {
+            self.tabs.blank_current();
+            self.note_view.update(cx, |view, cx| view.show(None, window, cx));
+        }
+        for id in gone {
+            self.tabs.forget(id);
+        }
+        self.notes_changed(cx);
+        if current {
+            if let Some(first) = self.note_list.read(cx).first_id() {
+                self.tabs.place(&first, false);
+            }
+            if !self.dashboard.read(cx).is_open() {
+                self.focus.focus(window, cx);
+            }
+        }
+        self.tabs_changed(window, cx);
+    }
+
+    pub fn restore_note(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.trashed_note(id).is_none() {
+            return;
+        }
+        let restored = self.library.borrow_mut().store.restore(id);
+        let left = self.trashed_note(id).is_none();
+        self.leave_notes(left && self.tabs.current() == Some(id), &HashSet::new(), window, cx);
+        match restored {
+            Ok(_) => self.show_toast(RESTORED, None, cx),
+            Err(err) => self.show_toast(format!("Could not restore: {}", err.message), None, cx),
+        }
+    }
+
+    pub fn confirm(&self) -> &Entity<ConfirmDialog> {
+        &self.confirm
+    }
+
+    fn ask(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static) {
+        if self.palette.read(cx).has_focus(window, cx) || window.focused(cx).is_none() {
+            self.focus.focus(window, cx);
+        }
+        let this = cx.entity().downgrade();
+        let run = move |window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| then(this, window, cx));
+        };
+        self.confirm.update(cx, |dialog, cx| dialog.ask(question, run, window, cx));
+        cx.notify();
+    }
+
+    pub fn ask_destroy(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(note) = self.trashed_note(id) else { return };
+        let ids = HashSet::from([note.id.clone()]);
+        self.ask(destroy_question(&derive_title(&note.title, &note.body)), window, cx, move |this, window, cx| {
+            if this.destroy_notes(&ids, window, cx).is_some() {
+                this.show_toast(DELETED, None, cx);
+            }
+        });
+    }
+
+    pub fn ask_empty_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.note_list.read(cx).empties_trash() {
+            return;
+        }
+        let (ids, filtered) = self.note_list.update(cx, |list, cx| (list.listed(cx), list.query().is_some()));
+        if ids.is_empty() {
+            return;
+        }
+        let question = empty_question(ids.len(), filtered);
+        let ids: HashSet<String> = ids.into_iter().collect();
+        self.ask(question, window, cx, move |this, window, cx| {
+            if let Some(deleted) = this.destroy_notes(&ids, window, cx) {
+                let left = this.library.borrow().store.counts().trash;
+                this.show_toast(emptied_message(deleted, filtered, left), None, cx);
+            }
+        });
+    }
+
+    fn destroy_notes(&mut self, ids: &HashSet<String>, window: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
+        let destroyed = self.library.borrow_mut().store.destroy_trashed(ids);
+        let gone: HashSet<String> = ids.iter().filter(|id| self.library.borrow().store.get(id).is_none()).cloned().collect();
+        self.note_view.update(cx, |view, cx| view.forget(&gone, cx));
+        self.leave_notes(self.tabs.current().is_some_and(|id| gone.contains(id)), &gone, window, cx);
+        match destroyed {
+            Ok(deleted) => (deleted > 0).then_some(deleted),
+            Err(err) => {
+                self.show_toast(format!("Could not delete: {}", err.message), None, cx);
+                None
+            }
+        }
+    }
+
     fn undo_trash(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let restored = self.library.borrow_mut().store.restore(id);
         match restored {
             Ok(Some(_)) => {
                 self.notes_changed(cx);
+                self.note_view.update(cx, |view, cx| {
+                    if view.note().is_some_and(|note| note.id == id) {
+                        view.show(None, window, cx);
+                    }
+                });
                 self.open_note(id, false, window, cx);
             }
             Ok(None) => {}
