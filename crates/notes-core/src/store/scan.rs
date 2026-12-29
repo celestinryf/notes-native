@@ -7,7 +7,8 @@ use serde_json::{Map, Value, json};
 use super::file_steps::{mtime_of, read_text};
 use super::vaults::sync_file_tags;
 use super::{Library, Store, StoreResult};
-use crate::disk::{Disk, EntryKind};
+use crate::capitals::other_spelling;
+use crate::disk::{Disk, Entry, EntryKind};
 use crate::files::is_markdown_path;
 use crate::front_matter::note_tags;
 use crate::model::{Folder, Note, Vault, new_id, note_from};
@@ -66,6 +67,7 @@ struct DiskFile {
 struct DiskView {
     dirs: Vec<DiskDir>,
     files: Vec<DiskFile>,
+    spellings: HashSet<String>,
     changed: Option<HashSet<String>>,
 }
 
@@ -111,13 +113,41 @@ fn read_vault_tree(disk: &dyn Disk, root: &str, known: &HashMap<String, Option<f
     let mut dirs = Vec::new();
     let mut found = Vec::new();
     walk(disk, root, &path_key(root), &mut dirs, &mut found);
-    Some(DiskView { dirs, files: read_found_files(disk, found, known), changed: None })
+    let spellings = dirs.iter().map(|d| &d.full).chain(found.iter().map(|f| &f.full)).cloned().collect();
+    Some(DiskView { dirs, files: read_found_files(disk, found, known), spellings, changed: None })
 }
 
-fn read_vault_paths(disk: &dyn Disk, root: &str, paths: &[String], known: &HashMap<String, Option<f64>>, folder_keys: &HashSet<String>) -> Option<DiskView> {
+struct Listings<'a> {
+    disk: &'a dyn Disk,
+    entries: HashMap<String, Vec<Entry>>,
+    spellings: HashSet<String>,
+}
+
+impl Listings<'_> {
+    fn of(&mut self, dir: &str) -> Option<&[Entry]> {
+        if !self.entries.contains_key(dir) {
+            let entries = self.disk.entries(Path::new(dir)).ok()?;
+            self.spellings.extend(entries.iter().map(|e| joined(dir, &e.name)));
+            self.entries.insert(dir.to_owned(), entries);
+        }
+        self.entries.get(dir).map(Vec::as_slice)
+    }
+
+    fn name_on_disk(&mut self, dir: &str, full: &str) -> Option<String> {
+        self.of(dir)?;
+        if self.spellings.contains(full) {
+            return Some(base_name(full).to_owned());
+        }
+        let disk = self.disk;
+        other_spelling(disk, Path::new(dir), self.of(dir)?, Path::new(full)).map(str::to_owned)
+    }
+}
+
+fn read_vault_paths(disk: &dyn Disk, root: &str, paths: &[String], known: &HashMap<String, Option<f64>>, folder_dirs: &HashMap<String, String>) -> Option<DiskView> {
     let root_path = resolve(None, root);
     let root_key = path_key(root);
     let mut found = Vec::new();
+    let mut listings = Listings { disk, entries: HashMap::new(), spellings: HashSet::new() };
     let mut changed = HashSet::new();
     let mut seen = HashSet::new();
     for p in paths.iter().filter(|p| seen.insert(p.as_str())) {
@@ -136,29 +166,33 @@ fn read_vault_paths(disk: &dyn Disk, root: &str, paths: &[String], known: &HashM
         }
         match disk.kind(&full_path) {
             None => {
-                if folder_keys.contains(&key) {
+                if folder_dirs.contains_key(&key) {
                     return None;
                 }
                 changed.insert(key);
             }
             Some(EntryKind::Dir) => {
-                if parts.last().is_some_and(|d| is_skipped_dir(d)) || folder_keys.contains(&key) {
+                if parts.last().is_some_and(|d| is_skipped_dir(d)) {
                     continue;
                 }
-                return None;
+                let known_dir = folder_dirs.get(&key)?;
+                listings.of(&dir_of(known_dir))?;
+                if !listings.spellings.contains(known_dir) {
+                    return None;
+                }
             }
             Some(EntryKind::File) if is_scanned_file(&full) => {
                 let dir_key = path_key(&dir_of(&full));
-                if !folder_keys.contains(&dir_key) {
-                    return None;
-                }
-                changed.insert(key.clone());
-                found.push(FoundFile { name: base_name(&full).to_owned(), full, key, dir_key });
+                let dir = folder_dirs.get(&dir_key).filter(|dir| **dir == dir_of(&full))?;
+                let name = listings.name_on_disk(dir, &full)?;
+                changed.insert(key);
+                let full = joined(dir, &name);
+                found.push(FoundFile { key: path_key(&full), full, name, dir_key });
             }
             Some(_) => {}
         }
     }
-    Some(DiskView { dirs: Vec::new(), files: read_found_files(disk, found, known), changed: Some(changed) })
+    Some(DiskView { dirs: Vec::new(), files: read_found_files(disk, found, known), spellings: listings.spellings, changed: Some(changed) })
 }
 
 struct Read {
@@ -170,6 +204,18 @@ fn read_vault_text(disk: &dyn Disk, full: &str, mtime: Option<f64>) -> Read {
     match read_text(disk, Path::new(full)) {
         Ok(r) => Read { text: Some(r.body), mtime: Some(r.mtime) },
         Err(_) => Read { text: None, mtime },
+    }
+}
+
+fn respell_trashed(lib: &mut Library, dir_key: &str, dir: &str) {
+    for n in &mut lib.notes {
+        let Some(from) = n.trashed_from.as_deref().map(Path::new) else { continue };
+        let Some(old_dir) = from.ancestors().skip(1).find(|a| path_key(&a.to_string_lossy()) == dir_key) else { continue };
+        let Ok(rest) = from.strip_prefix(old_dir) else { continue };
+        let now = Path::new(dir).join(rest).to_string_lossy().into_owned();
+        if n.trashed_from.as_deref() != Some(now.as_str()) {
+            Arc::make_mut(n).trashed_from = Some(now);
+        }
     }
 }
 
@@ -212,10 +258,11 @@ impl Store {
         known
     }
 
-    fn vault_dir_keys(&self, id: &str, root: &str) -> HashSet<String> {
-        let mut keys: HashSet<String> = self.library.folders.iter().filter(|f| f.vault_id.as_deref() == Some(id)).filter_map(|f| f.dir_path.as_deref()).map(path_key).collect();
-        keys.insert(path_key(root));
-        keys
+    fn vault_dirs(&self, id: &str, root: &str) -> HashMap<String, String> {
+        let mut dirs: HashMap<String, String> =
+            self.library.folders.iter().filter(|f| f.vault_id.as_deref() == Some(id)).filter_map(|f| f.dir_path.as_deref()).map(|d| (path_key(d), d.to_owned())).collect();
+        dirs.insert(path_key(root), root.to_owned());
+        dirs
     }
 
     pub fn scan_vault(&mut self, id: &str, opts: &ScanOpts) -> StoreResult<Option<VaultScan>> {
@@ -235,7 +282,7 @@ impl Store {
             if !disk.is_dir(Path::new(&vault.path)) {
                 return Ok(Some(VaultScan::unavailable()));
             }
-            view = read_vault_paths(disk, &vault.path, paths, &known, &self.vault_dir_keys(id, &vault.path));
+            view = read_vault_paths(disk, &vault.path, paths, &known, &self.vault_dirs(id, &vault.path));
         }
         let Some(view) = view.or_else(|| read_vault_tree(disk, &vault.path, &known)) else { return Ok(Some(VaultScan::unavailable())) };
         let mut next = self.library.clone();
@@ -297,6 +344,10 @@ impl Store {
             });
             root = Some(lib.folders.len() - 1);
         }
+        let held: HashSet<&str> =
+            self.library.notes.iter().filter_map(|n| n.file_path.as_deref()).chain(self.library.folders.iter().filter_map(|f| f.dir_path.as_deref())).collect();
+        let respelled =
+            |known: &str, full: &str| known != full && !held.contains(full) && !disk.spellings.contains(known) && (disk.changed.is_none() || dir_of(known) == dir_of(full));
         let root_key = path_key(&vault.path);
         if let Some(r) = root {
             folder_by_key.insert(root_key.clone(), r);
@@ -326,11 +377,16 @@ impl Store {
                 }
                 Some(&at) => {
                     let f = &mut lib.folders[at];
-                    if f.parent_id != parent_id || f.name != d.name {
-                        if f.parent_id != parent_id {
-                            f.order = None;
-                        }
+                    if f.parent_id != parent_id {
+                        f.order = None;
                         f.parent_id = parent_id;
+                    }
+                    let known = f.dir_path.clone().unwrap_or_default();
+                    if respelled(&known, &d.full) {
+                        f.name.clone_from(&d.name);
+                        f.dir_path = Some(d.full.clone());
+                        respell_trashed(lib, &d.key, &d.full);
+                    } else if known == d.full {
                         f.name.clone_from(&d.name);
                     }
                     at
@@ -352,17 +408,24 @@ impl Store {
             if locked && !home {
                 continue;
             }
+            let mut old_path = None;
             if !by_key.contains_key(&file.found.key) {
                 let bin = binned.get_or_insert_with(|| scan.binned(id));
                 let back = bin.get(&file.found.key).and_then(|list| list.iter().copied().find(|&i| file.mtime.is_some() && scan.lib.notes[i].file_mtime == file.mtime));
                 if let Some(i) = back {
                     let n = scan.note(Slot::Old(i));
                     n.file_path = Some(file.found.full.clone());
-                    n.trashed_from = None;
+                    old_path = n.trashed_from.take().filter(|from| *from != file.found.full);
                     by_key.insert(file.found.key.clone(), Slot::Old(i));
                 }
             }
             if let Some(&slot) = by_key.get(&file.found.key) {
+                if let Some(known) = scan.peek(slot).file_path.as_deref().filter(|known| respelled(known, &file.found.full)).map(str::to_owned) {
+                    scan.note(slot).file_path = Some(file.found.full.clone());
+                    old_path = Some(known);
+                }
+                let mut changed = old_path.is_some();
+                let renamed = old_path.is_some_and(|old| stem(base_name(&old)) != stem(&file.found.name)) && scan.peek(slot).vault_id.as_deref() == Some(id);
                 let (file_mtime, kind_text) = {
                     let n = scan.peek(slot);
                     (n.file_mtime, n.file_kind.as_deref() == Some("text"))
@@ -376,27 +439,32 @@ impl Store {
                     };
                     let sealed = if locked { read.text.as_deref().and_then(read_lock_file) } else { None };
                     let Some(text) = read.text.filter(|_| !locked || sealed.is_some()) else {
-                        seen_notes.insert(scan.peek(slot).id.clone());
+                        let n = scan.note(slot);
+                        if renamed {
+                            n.title = title_of(&file.found.name, &n.body, locked);
+                        }
+                        updated += usize::from(changed);
+                        seen_notes.insert(n.id.clone());
                         continue;
                     };
                     let n = scan.note(slot);
                     if let Some((lock, tags)) = sealed {
-                        if n.lock.as_ref() != Some(&lock) {
-                            updated += 1;
-                        }
+                        changed |= n.lock.as_ref() != Some(&lock);
                         n.lock = Some(lock);
                         n.tags = tags;
                         n.body = String::new();
                     } else {
-                        if text != n.body || !kind_text {
-                            updated += 1;
-                        }
+                        changed |= text != n.body || !kind_text;
                         n.body = text;
                     }
                     n.file_mtime = read.mtime;
                     sync_file_tags(n);
                 }
                 let n = scan.note(slot);
+                if renamed {
+                    n.title = title_of(&file.found.name, &n.body, locked);
+                }
+                updated += usize::from(changed);
                 if n.folder_id != folder_id || n.vault_id.as_deref() != Some(id) || n.is_trashed() {
                     n.folder_id.clone_from(&folder_id);
                     n.vault_id = Some(id.to_owned());
