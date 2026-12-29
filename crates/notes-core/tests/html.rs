@@ -64,7 +64,7 @@ fn note(title: &str, body: &str, file: Option<&Path>) -> Note {
 }
 
 fn exported(note: &Note, vault_root: Option<&Path>) -> NoteHtml {
-    note_html(note, vault_root, &RealDisk, MathEngine::shared())
+    note_html(note, vault_root, Path::new(""), &RealDisk, MathEngine::shared())
 }
 
 fn sources(html: &str) -> Vec<&str> {
@@ -178,11 +178,22 @@ fn web_pictures_stay_links_and_are_not_reported() {
 }
 
 #[test]
+fn an_attached_picture_goes_into_the_file_and_a_missing_one_is_named() {
+    let dir = tempfile::tempdir().expect("a folder");
+    fs::write(dir.path().join("two words.jpg"), JPG).expect("a picture");
+    fs::write(dir.path().join("secret.txt"), "text").expect("a file");
+    let body = "![](attachment://two%20words.jpg) ![](attachment://gone.png) ![](attachment://secret.txt) ![](attachment://..%2Fout.png)";
+    let html = note_html(&note("Trip", body, None), None, dir.path(), &RealDisk, MathEngine::shared());
+    assert!(html.text.contains(JPG_URL), "{}", html.text);
+    assert_eq!(html.left_out, ["gone.png", "secret.txt", "attachment://..%2Fout.png"]);
+}
+
+#[test]
 fn a_picture_that_cannot_be_read_stays_a_link() {
     let trip = Trip::new();
     let faults = Arc::new(Faults::default());
     faults.byte_reads.store(true, std::sync::atomic::Ordering::SeqCst);
-    let html = note_html(&trip.note("![one](one.png)"), None, &FaultyDisk(faults), MathEngine::shared());
+    let html = note_html(&trip.note("![one](one.png)"), None, Path::new(""), &FaultyDisk(faults), MathEngine::shared());
     assert_eq!(sources(&html.text), ["one.png"]);
     assert_eq!(html.left_out, ["one.png"]);
 }

@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,12 +17,15 @@ use gpui_kit::{
 use icu_decimal::DecimalFormatter;
 use icu_decimal::input::Decimal;
 use icu_locale_core::Locale;
-use notes_core::attachments::{NOT_A_PICTURE, NOT_BACKED_UP, NOT_SHOWN_IN_NOTE, PictureSource, TOO_LARGE_FOR_NOTE, is_picture_file};
+use notes_core::attachments::{
+    Attached, NOT_A_PICTURE, NOT_BACKED_UP, NOT_SHOWN_IN_NOTE, PictureSource, TOO_LARGE_FOR_NOTE, append_links, insert_links, is_picture_file, place_links,
+};
 use notes_core::dates::Dates;
 use notes_core::files::{FileKind, FileRef, ext_of, is_plain_text_file, is_table_file, is_viewer_only_file};
 use notes_core::front_matter::{file_keeps_tags, note_tags, set_note_tags};
 use notes_core::js;
 use notes_core::link_dialog::NOTE_SCHEME;
+use notes_core::live_edit::shift_range;
 use notes_core::locale::system_locale;
 use notes_core::model::Note;
 use notes_core::source_edit::{self, Edit, front_matter_lines, position};
@@ -31,7 +35,7 @@ use notes_core::text::{count_lines, count_words, derive_title, parse_tags, trunc
 use crate::code_blocks::CodeBlocks;
 use crate::highlight::{Syntax, grammar_for, highlighter_factory};
 use crate::library::{OpenLibrary, SharedLibrary};
-use crate::live::{LiveEdited, LiveNote, LiveRequest};
+use crate::live::{LiveEdited, LiveNote, LiveRequest, map_through};
 use crate::math_view::{Formulas, formulas_for};
 use crate::note_list::SCROLL_GUTTER;
 use crate::note_rows::away_mark;
@@ -360,8 +364,18 @@ pub fn picture_error_text(err: &StoreError) -> String {
     if [TOO_LARGE_FOR_NOTE, NOT_SHOWN_IN_NOTE, NOT_A_PICTURE].contains(&err.message.as_str()) { err.message.clone() } else { format!("{PICTURE_FAILED}{}", err.message) }
 }
 
-fn has_picture(paths: &ExternalPaths) -> bool {
-    paths.paths().iter().any(|p| is_picture_file(p))
+pub const CANNOT_ATTACH_HERE: &str = "Open an editable, unlocked note first.";
+pub const KEPT_WITHOUT_LINK: &str = "Attached files are kept in the attachments folder; that note can no longer take them.";
+
+pub fn attached_message(attached: &[Attached]) -> String {
+    match attached {
+        [one] => format!("Attached {}", one.name),
+        many => format!("Attached {} files", many.len()),
+    }
+}
+
+pub fn attached_later_message(title: &str) -> String {
+    format!("Attached to \"{}\", the note that was open when you chose the files.", truncate(title, CONFLICT_TITLE_MAX))
 }
 
 pub fn save_error_text(message: &str) -> String {
@@ -924,11 +938,12 @@ impl NoteView {
             let code = self.code.clone();
             let entity = cx.new(|cx| LiveNote::new(library, id, text.clone(), theme, cx).with_pictures(pictures).with_formulas(formulas).with_code(code));
             self._live_note = Some(cx.subscribe(&entity, |this: &mut Self, _, _: &LiveEdited, cx| this.edited(cx)));
-            self._live_requests = Some(cx.subscribe(&entity, |this: &mut Self, _, request: &LiveRequest, cx| match request {
+            self._live_requests = Some(cx.subscribe_in(&entity, window, |this: &mut Self, _, request: &LiveRequest, window, cx| match request {
                 LiveRequest::Picture(picture) => {
                     this.insert_live_picture(picture.clone(), None, cx);
                 }
                 LiveRequest::PickPicture => this.pick_picture(cx),
+                LiveRequest::AttachFiles => this.attach_files(window, cx),
                 other => cx.emit(other.clone()),
             }));
             self._live_caret = Some(cx.observe(&entity, |_: &mut Self, _, cx| cx.notify()));
@@ -1630,11 +1645,137 @@ impl NoteView {
         cx.stop_propagation();
     }
 
-    fn drop_pictures(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
-        let mut at = self.live_note.as_ref().and_then(|live| live.read(cx).index_at(window.mouse_position()));
-        for path in paths.paths().iter().filter(|p| is_picture_file(p)) {
-            if !self.insert_picture(PictureSource::File(path.clone()), at.take(), window, cx) {
+    fn takes_dropped_files(&self) -> bool {
+        self.editable && (self.live_note.is_some() || self.shows_markdown_source())
+    }
+
+    fn drop_files(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.takes_dropped_files() {
+            return;
+        }
+        if let Some(live) = &self.live_note
+            && let Some(at) = live.read(cx).index_at(window.mouse_position())
+        {
+            live.update(cx, |live, cx| live.set_selection(at..at, cx));
+        }
+        let (pictures, files): (Vec<PathBuf>, Vec<PathBuf>) = paths.paths().iter().cloned().partition(|p| is_picture_file(p));
+        let mut refused = false;
+        for path in pictures {
+            if !self.insert_picture(PictureSource::File(path), None, window, cx) {
+                refused = true;
                 break;
+            }
+        }
+        if let Some(id) = self.note.as_ref().map(|n| n.id.clone()).filter(|_| !files.is_empty()) {
+            self.attach(id, files, refused, window, cx);
+        }
+    }
+
+    pub fn attach_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(asked_for) = self.note.as_ref().filter(|_| self.editable).map(|n| n.id.clone()) else {
+            cx.emit(LiveRequest::Toast(CANNOT_ATTACH_HERE.to_owned()));
+            return;
+        };
+        self.flush(cx);
+        let chosen = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else { return };
+            let _ = this.update_in(cx, |this, window, cx| this.attach(asked_for, paths, false, window, cx));
+        })
+        .detach();
+    }
+
+    fn attach(&mut self, id: String, files: Vec<PathBuf>, quiet: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.library.borrow().is_writable() {
+            return;
+        }
+        let spot = self.note.as_ref().is_some_and(|n| n.id == id).then(|| (self.text_now(cx), self.selection(cx).end));
+        let attachments = self.library.borrow().store.attachments();
+        let copied = cx.background_spawn(async move {
+            let mut attached = Vec::new();
+            let mut failed = Vec::new();
+            for file in files {
+                match attachments.attach(&file) {
+                    Ok(done) => attached.push(done),
+                    Err(err) => failed.push(format!("Could not attach {}: {err}", file.file_name().unwrap_or(file.as_os_str()).to_string_lossy())),
+                }
+            }
+            (attached, failed)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (attached, failed) = copied.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let done = this.link_attached(&id, &attached, spot, quiet, window, cx);
+                if let Some(message) = done.into_iter().chain(failed).reduce(|said, next| format!("{}. {next}", said.trim_end_matches('.'))) {
+                    cx.emit(LiveRequest::Toast(message));
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn link_attached(&mut self, id: &str, attached: &[Attached], spot: Option<(String, usize)>, quiet: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+        if attached.is_empty() {
+            return None;
+        }
+        if self.note.as_ref().is_some_and(|n| n.id == id) {
+            let linked = self.insert_attached(attached, spot, window, cx);
+            return if linked { (!quiet).then(|| attached_message(attached)) } else { Some(KEPT_WITHOUT_LINK.to_owned()) };
+        }
+        Some(match self.append_attached(id, attached, cx) {
+            Ok(Some(title)) => attached_later_message(&title),
+            Ok(None) => KEPT_WITHOUT_LINK.to_owned(),
+            Err(err) => save_error_text(&err.message),
+        })
+    }
+
+    fn insert_attached(&mut self, attached: &[Attached], spot: Option<(String, usize)>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.editable {
+            return false;
+        }
+        let markdown = self.note.as_deref().is_some_and(is_markdown_note);
+        let edit = |text: &str, selection: &Range<usize>| {
+            let selection = selection.start.min(selection.end)..selection.start.max(selection.end);
+            let at = spot.as_ref().and_then(|(before, at)| map_through(before, text, *at)).unwrap_or(selection.end);
+            let edit = if markdown { place_links(text, at, attached) } else { insert_links(text, at, attached) };
+            let moved_on = selection.end != at;
+            let selection = if moved_on { shift_range(&selection, &edit.range, edit.text.len()) } else { edit.selection.clone() };
+            Edit { selection, ..edit }
+        };
+        let Some(live) = self.live_note.clone() else {
+            return self.edit_source(window, cx, |text, selection| Some(edit(text, selection)));
+        };
+        live.update(cx, |live, cx| {
+            live.commit_open_edit(cx);
+            let edit = edit(live.text(), &live.selection());
+            live.apply_apart(edit, cx);
+        });
+        true
+    }
+
+    fn append_attached(&mut self, id: &str, attached: &[Attached], cx: &mut Context<Self>) -> Result<Option<String>, StoreError> {
+        let Some(note) = self.library.borrow().store.get(id).filter(|n| self.can_edit(n)).cloned() else { return Ok(None) };
+        let mut draft = self.pending.get(id).cloned().unwrap_or_default();
+        let title = derive_title(draft.title.as_deref().unwrap_or(&note.title), draft.body.as_deref().unwrap_or(&note.body));
+        let body = draft.body.take().unwrap_or_else(|| {
+            let mut library = self.library.borrow_mut();
+            let reread = library.store.refresh_file_note(id).is_ok();
+            library.store.get(id).filter(|_| reread).map_or_else(|| note.body.clone(), |n| n.body.clone())
+        });
+        draft.body = Some(append_links(&body, attached));
+        let saved = self.library.borrow_mut().store.update(id, draft.patch());
+        match saved {
+            Ok(_) => {
+                self.pending.remove(id);
+                cx.emit(NoteSaved { id: id.to_owned() });
+                Ok(Some(title))
+            }
+            Err(err) => {
+                self.pending.insert(id.to_owned(), draft);
+                if self.retry_timer.is_none() {
+                    self.schedule_retry(cx);
+                }
+                Err(err)
             }
         }
     }
@@ -1884,6 +2025,7 @@ impl NoteView {
         let container = (width - SCROLL_GUTTER).max(Pixels::ZERO);
         let pad = if narrow { S4 } else { column_padding(container) };
         let max_width = if editor_width > 0 { px(editor_width as f32) } else { container };
+        let takes_files = self.takes_dropped_files();
         div()
             .debug_selector(|| "note-view".into())
             .flex_1()
@@ -1918,8 +2060,8 @@ impl NoteView {
                                     .flex_1()
                                     .min_h_0()
                                     .w_full()
-                                    .can_drop(|value, _, _| value.downcast_ref::<ExternalPaths>().is_some_and(has_picture))
-                                    .on_drop(cx.listener(Self::drop_pictures))
+                                    .can_drop(move |value, _, _| takes_files && value.is::<ExternalPaths>())
+                                    .on_drop(cx.listener(Self::drop_files))
                                     .child(self.body_element(cx)),
                             )
                             .child(self.related.clone()),

@@ -6,6 +6,7 @@ use notes_app::commands::commands;
 use notes_app::library::{OpenLibrary, open, open_read_only};
 use notes_app::read_only::ReadOnlyDisk;
 use notes_app::window::{NotesWindow, has_text_to_share, html_failed_message, saved_html_message, with_html_ending};
+use notes_core::attachments::ATTACHMENTS_DIR;
 use notes_core::disk::RealDisk;
 use notes_core::store::{LinkOpts, NoteInput, Store};
 use serde_json::json;
@@ -114,6 +115,20 @@ fn the_menu_row_asks_where_and_saves_the_note_with_its_pictures(cx: &mut TestApp
     let page = std::fs::read_to_string(&to).expect("the page");
     assert!(page.starts_with("<!doctype html>") && page.contains("<p>The bay</p>") && page.contains(PNG_URL), "{page}");
     assert_eq!(f.saved(), ["Trip.html"]);
+    assert_eq!(toast(cx, &window), Some(format!("Saved HTML to {}", to.display())));
+}
+
+#[gpui_kit::test]
+fn a_picture_attached_to_the_note_is_in_the_page(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let id = f.note("Plan", "![](attachment://one.png)");
+    std::fs::create_dir_all(f.data().join(ATTACHMENTS_DIR)).expect("the attachment folder");
+    std::fs::write(f.data().join(ATTACHMENTS_DIR).join("one.png"), PNG).expect("a picture");
+    let (cx, window) = window_on(cx, open(f.data(), false), &id);
+    run(cx, &window);
+    let to = f.out("Plan.html");
+    choose(cx, Some(to.clone()));
+    assert!(std::fs::read_to_string(&to).expect("the page").contains(PNG_URL));
     assert_eq!(toast(cx, &window), Some(format!("Saved HTML to {}", to.display())));
 }
 

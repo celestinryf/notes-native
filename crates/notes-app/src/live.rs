@@ -51,6 +51,7 @@ pub enum LiveRequest {
     Created(String),
     Picture(PictureSource),
     PickPicture,
+    AttachFiles,
 }
 
 pub const NO_LINK_AT_CARET: &str = "Put the caret on a link to open it.";
@@ -645,6 +646,10 @@ impl LiveNote {
                 self.apply(apply_item(&self.text, &range, BlockItem::Picture, ""), true, cx);
                 cx.emit(LiveRequest::PickPicture);
             }
+            Choice::Block(BlockItem::Attach) => {
+                self.apply(apply_item(&self.text, &range, BlockItem::Attach, ""), true, cx);
+                cx.emit(LiveRequest::AttachFiles);
+            }
             Choice::Block(block) => {
                 let today = {
                     let dates = self.dates();
@@ -887,6 +892,12 @@ impl LiveNote {
         if let Some(ix) = self.caret_row() {
             self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: Pixels::ZERO });
         }
+    }
+
+    pub fn apply_apart(&mut self, edit: Edit, cx: &mut Context<Self>) {
+        self.history.end_typing();
+        self.apply(edit, true, cx);
+        self.history.end_typing();
     }
 
     pub fn apply(&mut self, edit: Edit, record: bool, cx: &mut Context<Self>) {

@@ -36,6 +36,7 @@ pub enum Act {
     CopyCode,
     DashboardLayout(Layout),
     DashboardSort(DashboardSort),
+    AttachFiles,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +75,7 @@ pub struct Facts {
     pub palette_open: bool,
     pub switches_view: bool,
     pub shows_source: bool,
+    pub attaches: bool,
     pub code_at_caret: bool,
     pub folders: Vec<FolderFact>,
     pub tags: Vec<String>,
@@ -134,7 +136,7 @@ fn other_sort(facts: &Facts, sort: DashboardSort) -> bool {
     facts.dashboard.is_some_and(|view| view.sort != sort)
 }
 
-pub const REGISTRY: [Entry; 41] = [
+pub const REGISTRY: [Entry; 42] = [
     Entry::One(Spec {
         id: "filter-list",
         group: "Go to",
@@ -304,6 +306,16 @@ pub const REGISTRY: [Entry; 41] = [
         title: |_| "Open in default app".to_owned(),
         ok: |f| f.note_file,
         act: || Act::OpenFile,
+    }),
+    Entry::One(Spec {
+        id: "attachBtn",
+        group: "This note",
+        icon: "icons/paperclip.svg",
+        keys: "Ctrl+Shift+O",
+        keywords: "a file attachment document pdf",
+        title: |_| "Attach files…".to_owned(),
+        ok: |f| f.attaches,
+        act: || Act::AttachFiles,
     }),
     Entry::One(Spec {
         id: "deleteBtn",
