@@ -893,7 +893,10 @@ mod scenes {
     }
 
     fn is_writable(shot: &Shot) -> bool {
-        matches!(shot.library, Library::Spelling | Library::Source | Library::CodeBlocks | Library::Vault | Library::RemoteVault | Library::Writable | Library::History | Library::Documents)
+        matches!(
+            shot.library,
+            Library::Spelling | Library::Source | Library::CodeBlocks | Library::Vault | Library::RemoteVault | Library::Writable | Library::History | Library::Documents
+        )
     }
 
     fn measure_at(shot: &Shot, theme: &str, appearance: WindowAppearance, library: &Path, file: &Path, (width, height): (f32, f32), candidates: &[&'static str]) {
