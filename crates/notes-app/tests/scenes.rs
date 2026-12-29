@@ -55,8 +55,10 @@ mod scenes {
     use super::libraries::{open_at, write};
     use super::long_folder::with_long_folder;
     use super::measure::{MEASURE_VAR, Output, candidates, library_words, measure, measuring, names, outputs, scan, write_measures};
-    use super::sample_png::write_sample_png;
+    use super::sample_png::{sample_png, write_sample_png};
+    use notes_core::attachments::data_uri;
     use notes_core::bot::BotEvent;
+    use notes_core::dashboard::{CardSize, Layout};
     use notes_core::git::Git;
     use notes_core::github::{DryMode, GitHubSession};
     use notes_core::store::Store;
@@ -91,6 +93,7 @@ mod scenes {
         History,
         SchemeCustom,
         Documents,
+        Dashboard,
     }
 
     struct Shot {
@@ -106,6 +109,10 @@ mod scenes {
     const SCENES: &[Shot] = &[
         Shot { name: "main", library: Library::Sample, size: FULL, scene: main, pointer: None, switch_view: false, hover: false },
         Shot { name: "sidebar-folder", library: Library::Sample, size: FULL, scene: sidebar_folder, pointer: None, switch_view: false, hover: false },
+        Shot { name: "dashboard-grid", library: Library::Dashboard, size: FULL, scene: dashboard_grid, pointer: None, switch_view: false, hover: false },
+        Shot { name: "dashboard-list", library: Library::Dashboard, size: FULL, scene: dashboard_list, pointer: None, switch_view: false, hover: false },
+        Shot { name: "dashboard-large", library: Library::Dashboard, size: FULL, scene: dashboard_large, pointer: None, switch_view: false, hover: false },
+        Shot { name: "dashboard-sub", library: Library::Dashboard, size: FULL, scene: dashboard_sub, pointer: None, switch_view: false, hover: false },
         Shot { name: "sidebar-empty", library: Library::Empty, size: FULL, scene: main, pointer: None, switch_view: false, hover: false },
         Shot { name: "list-view", library: Library::Sample, size: FULL, scene: list_view, pointer: None, switch_view: false, hover: false },
         Shot { name: "tree-see-more", library: Library::LongFolder, size: FULL, scene: tree_see_more, pointer: None, switch_view: false, hover: false },
@@ -287,6 +294,42 @@ mod scenes {
         let all: Vec<&str> = ["-c", "user.name=Notes", "-c", "user.email=notes@localhost", "-c", "commit.gpgsign=false"].iter().copied().chain(args.iter().copied()).collect();
         let out = std::process::Command::new("git").args(&all).current_dir(dir).output().expect("git runs");
         assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    fn with_field_season(dir: &Path, now: i64) -> Value {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        let mut library = with_garden_vault(dir, now);
+        let folder = |id: &str, name: &str, parent: Option<&str>| json!({ "id": id, "name": name, "parentId": parent, "createdAt": now - 30 * DAY });
+        if let Some(folders) = library["folders"].as_array_mut() {
+            folders.push(folder("f-season", "Field season", None));
+            folders.push(folder("f-routes", "Routes", Some("f-season")));
+            folders.push(folder("f-gear", "Gear and food", Some("f-season")));
+            folders.push(folder("f-winter", "Winter routes", Some("f-routes")));
+        }
+        let picture = format!("The view from the second cairn.\n\n![ridge]({})\n", data_uri(&sample_png(480, 300), "png").expect("a picture type"));
+        let notes: [(&str, &str, &str, &str, bool); 9] = [
+            (
+                "s-plan",
+                "Season plan",
+                "f-season",
+                "## Before June\n\nBook the hut, check the permits and share the dates with the others.\n\n- [ ] Book the hut\n- [ ] Permits for the north side",
+                true,
+            ),
+            ("s-ridge", "Ridge in October", "f-season", &picture, false),
+            ("s-weather", "Weather log", "f-season", "Wind from the west most mornings, calm by four. Two days of rain in the second week, then clear.", false),
+            ("s-people", "Who is coming", "f-season", "Dana for the first week, Sam from the tenth, and Priya if her exam moves.", false),
+            ("s-costs", "Costs", "f-season", "Hut 240, fuel 90, food about 35 a day.", false),
+            ("s-missing", "Photos to sort", "f-season", "Forty photos from the first loop.\n\n![lost](missing.png)", false),
+            ("s-north", "North loop", "f-routes", "Eleven kilometres with 640 metres of climbing. Start before eight to have the shade.", false),
+            ("s-south", "South traverse", "f-routes", &picture, false),
+            ("s-tent", "Tent repairs", "f-gear", "Seam tape along the ridge, one new pole section.", false),
+        ];
+        if let Some(list) = library["notes"].as_array_mut() {
+            for ((id, title, folder_id, body, pinned), age) in notes.into_iter().zip(1_i64..) {
+                list.push(json!({ "id": id, "title": title, "body": body, "tags": [], "folderId": folder_id, "pinned": pinned, "createdAt": now - 20 * DAY, "updatedAt": now - age * DAY / 2 }));
+            }
+        }
+        library
     }
 
     fn with_remote_vault(dir: &Path, now: i64) -> Value {
@@ -877,6 +920,24 @@ mod scenes {
         view.sidebar().update(cx, |sidebar, cx| sidebar.choose_folder("f-work", cx));
     }
 
+    fn dashboard_grid(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_dashboard("f-season", window, cx);
+    }
+
+    fn dashboard_list(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        dashboard_grid(view, window, cx);
+        view.dashboard().update(cx, |page, cx| page.set_layout(Layout::List, cx));
+    }
+
+    fn dashboard_large(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        dashboard_grid(view, window, cx);
+        view.dashboard().update(cx, |page, cx| page.set_size(CardSize::Large, cx));
+    }
+
+    fn dashboard_sub(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_dashboard("f-routes", window, cx);
+    }
+
     const THEMES: [(&str, WindowAppearance); 2] = [("light", WindowAppearance::Light), ("dark", WindowAppearance::Dark)];
 
     fn copy_dir(from: &Path, to: &Path) {
@@ -1030,6 +1091,8 @@ mod scenes {
         write_sample_library(writable.path(), SCENE_NOW).expect("the sample library is written");
         let garden = tempfile::tempdir().expect("a scratch folder");
         write(garden.path(), &with_garden_vault(garden.path(), SCENE_NOW));
+        let season = tempfile::tempdir().expect("a scratch folder");
+        write(season.path(), &with_field_season(season.path(), SCENE_NOW));
         let remote_vault = tempfile::tempdir().expect("a scratch folder");
         write(remote_vault.path(), &with_remote_vault(remote_vault.path(), SCENE_NOW));
         let history_root = tempfile::tempdir().expect("a scratch folder");
@@ -1057,6 +1120,7 @@ mod scenes {
                 Library::ManyFormulas => many.path(),
                 Library::Vault => garden.path(),
                 Library::RemoteVault => remote_vault.path(),
+                Library::Dashboard => season.path(),
                 Library::Writable => writable.path(),
                 Library::History => history.as_path(),
                 Library::SchemeCustom => scheme.path(),

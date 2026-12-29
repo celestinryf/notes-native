@@ -651,12 +651,6 @@ impl NoteView {
         self.live_note.as_ref()
     }
 
-    fn picture_context(&self, note: &Note) -> PictureContext {
-        let library = self.library.borrow();
-        let vault_root = note.vault_id.as_deref().and_then(|id| library.store.get_vault(id)).map(|v| std::path::PathBuf::from(&v.path));
-        PictureContext { note_path: note.file_path.clone(), vault_root }
-    }
-
     pub fn refresh_links(&mut self, cx: &mut Context<Self>) {
         if let Some(live) = &self.live_note {
             live.update(cx, |live, cx| live.refresh_links(cx));
@@ -799,7 +793,7 @@ impl NoteView {
         self._live_note = None;
         self._live_requests = None;
         self._live_caret = None;
-        let context = note.as_deref().map(|n| self.picture_context(n)).unwrap_or_default();
+        let context = note.as_deref().map(|n| PictureContext::of(&self.library.borrow(), n)).unwrap_or_default();
         self.pictures.reset(context, Some(window), cx);
         self.code.update(cx, |code, _| code.leave_note());
         let pending = note.as_ref().and_then(|n| self.pending.get(&n.id).cloned());

@@ -54,6 +54,9 @@ pub struct OpenLibrary;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenSettings;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Chosen;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum View {
     All,
@@ -138,6 +141,7 @@ pub struct Sidebar {
 impl EventEmitter<OpenPalette> for Sidebar {}
 impl EventEmitter<OpenLibrary> for Sidebar {}
 impl EventEmitter<OpenSettings> for Sidebar {}
+impl EventEmitter<Chosen> for Sidebar {}
 
 impl Sidebar {
     pub fn new(store: &Store, theme: &'static Theme, cx: &mut Context<Self>) -> Self {
@@ -349,6 +353,7 @@ impl Sidebar {
         if key == "enter" || key == "space" {
             self.cursor = Some(at.clone());
             self.choose_folder(&at, cx);
+            cx.emit(Chosen);
         } else if let Some(key) = TreeKey::named(key) {
             if let Some(next) = self.tree.key(&at, key) {
                 self.cursor = Some(next);
@@ -418,6 +423,7 @@ impl Sidebar {
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 window.blur(cx);
                 this.set_view(view.clone(), cx);
+                cx.emit(Chosen);
             }))
             .test_support()
     }
@@ -519,6 +525,7 @@ impl Sidebar {
                 this.focus.focus(window, cx);
                 this.cursor = Some(id.clone());
                 this.choose_folder(&id, cx);
+                cx.emit(Chosen);
             }))
             .test_support()
             .into_any_element()
@@ -622,6 +629,7 @@ impl Sidebar {
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 window.blur(cx);
                 this.set_view(view.clone(), cx);
+                cx.emit(Chosen);
             }))
             .test_support()
     }

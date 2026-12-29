@@ -9,8 +9,11 @@ use gpui_kit::{App, AppContext as _, ClipboardEntry, ClipboardItem, ImageFormat,
 use image::{Frame, RgbaImage};
 use notes_core::attachments::PictureSource;
 use notes_core::files::image_mime;
-use notes_core::markdown::{Block, Inline, InlineKind};
+use notes_core::markdown::{Block, Inline, InlineKind, parse};
+use notes_core::model::Note;
 use notes_core::pictures::{ImageSrc, VaultPictures, broken_picture_title, data_uri_bytes, embed_of, missing_picture_title, resolve_image_src};
+
+use crate::library::OpenLibrary;
 
 pub fn clipboard_picture(item: &ClipboardItem) -> Option<PictureSource> {
     if item.text().is_some_and(|text| !text.is_empty()) {
@@ -41,6 +44,13 @@ pub const PIXEL_DENSITY: u32 = 2;
 pub struct PictureContext {
     pub note_path: Option<String>,
     pub vault_root: Option<PathBuf>,
+}
+
+impl PictureContext {
+    pub fn of(library: &OpenLibrary, note: &Note) -> Self {
+        let vault_root = note.vault_id.as_deref().and_then(|id| library.store.get_vault(id)).map(|v| PathBuf::from(&v.path));
+        Self { note_path: note.file_path.clone(), vault_root }
+    }
 }
 
 #[derive(Clone)]
@@ -100,21 +110,61 @@ pub fn decode(bytes: &[u8], max_width: u32) -> Option<Decoded> {
     Some(Decoded { image: picture.to_rgba8(), width, height })
 }
 
-fn render_image(mut rgba: RgbaImage) -> Arc<RenderImage> {
+pub fn decode_cover(bytes: &[u8], width: u32, height: u32) -> Option<RgbaImage> {
+    let picture = image::load_from_memory(bytes).ok()?;
+    let (w, h) = (picture.width(), picture.height());
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let share = |of: u32, over: u32, under: u32| u32::try_from((u64::from(of) * u64::from(over) / u64::from(under)).max(1)).unwrap_or(u32::MAX);
+    let kept_w = w.min(share(h, width, height));
+    let kept_h = h.min(share(w, height, width));
+    let picture = picture.crop_imm((w - kept_w) / 2, (h - kept_h) / 2, kept_w, kept_h);
+    let picture = if kept_w > width || kept_h > height { picture.resize_exact(width, height, image::imageops::FilterType::Triangle) } else { picture };
+    Some(picture.to_rgba8())
+}
+
+pub fn render_image(mut rgba: RgbaImage) -> Arc<RenderImage> {
     for pixel in rgba.pixels_mut() {
         pixel.0.swap(0, 2);
     }
     Arc::new(RenderImage::new(vec![Frame::new(rgba)]))
 }
 
+fn embedded_file(name: &str, context: &PictureContext, vault: &Mutex<VaultPictures>) -> Option<PathBuf> {
+    let note = Path::new(context.note_path.as_deref()?);
+    let found = vault.lock().map(|mut v| v.resolve(context.vault_root.as_deref(), note, &[name.to_owned()])).unwrap_or_default();
+    let rel = found.into_iter().next()??;
+    Some(note.parent().unwrap_or(Path::new("")).join(rel))
+}
+
+fn src_bytes(src: &str, context: &PictureContext) -> Option<Vec<u8>> {
+    match resolve_image_src(src, context.note_path.as_deref())? {
+        ImageSrc::File(path) => std::fs::read(path).ok(),
+        ImageSrc::Data(uri) => data_uri_bytes(&uri),
+        ImageSrc::Web(_) | ImageSrc::Other(_) => None,
+    }
+}
+
+pub fn first_picture_bytes(markdown: &str, context: &PictureContext, vault: &Mutex<VaultPictures>) -> Option<Vec<u8>> {
+    let blocks = parse(markdown);
+    let mut found = Vec::new();
+    for block in &blocks {
+        block.walk(&mut |b| collect(&b.inlines, &mut found));
+        if !found.is_empty() {
+            break;
+        }
+    }
+    match found.first().copied().and_then(request_of)? {
+        Request::Embed { name, .. } => std::fs::read(embedded_file(&name, context, vault)?).ok(),
+        Request::Src(src) => src_bytes(&src, context),
+    }
+}
+
 fn load(request: &Request, context: &PictureContext, vault: &Mutex<VaultPictures>) -> Slot {
     match request {
         Request::Embed { name, width } => {
-            let Some(note) = context.note_path.as_deref() else { return Slot::Missing(missing_picture_title(name)) };
-            let note = Path::new(note);
-            let found = vault.lock().map(|mut v| v.resolve(context.vault_root.as_deref(), note, std::slice::from_ref(name))).unwrap_or_default();
-            let Some(Some(rel)) = found.into_iter().next() else { return Slot::Missing(missing_picture_title(name)) };
-            let path = note.parent().unwrap_or(Path::new("")).join(rel);
+            let Some(path) = embedded_file(name, context, vault) else { return Slot::Missing(missing_picture_title(name)) };
             let max = width.map_or(PICTURE_MAX_PX, |w| (w * PIXEL_DENSITY).min(PICTURE_MAX_PX));
             match std::fs::read(&path).ok().and_then(|bytes| decode(&bytes, max)) {
                 Some(decoded) => {
@@ -126,20 +176,13 @@ fn load(request: &Request, context: &PictureContext, vault: &Mutex<VaultPictures
                 None => Slot::Missing(broken_picture_title(name)),
             }
         }
-        Request::Src(src) => {
-            let bytes = match resolve_image_src(src, context.note_path.as_deref()) {
-                Some(ImageSrc::File(path)) => std::fs::read(path).ok(),
-                Some(ImageSrc::Data(uri)) => data_uri_bytes(&uri),
-                Some(ImageSrc::Web(_) | ImageSrc::Other(_)) | None => None,
-            };
-            match bytes.and_then(|b| decode(&b, PICTURE_MAX_PX)) {
-                Some(decoded) => {
-                    let (width, height) = (decoded.width as f32, decoded.height as f32);
-                    Slot::Ready { image: render_image(decoded.image), width, height }
-                }
-                None => Slot::Alt,
+        Request::Src(src) => match src_bytes(src, context).and_then(|b| decode(&b, PICTURE_MAX_PX)) {
+            Some(decoded) => {
+                let (width, height) = (decoded.width as f32, decoded.height as f32);
+                Slot::Ready { image: render_image(decoded.image), width, height }
             }
-        }
+            None => Slot::Alt,
+        },
     }
 }
 

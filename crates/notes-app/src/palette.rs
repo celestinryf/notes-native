@@ -5,8 +5,8 @@ use gpui_kit::base::input::{Input, InputEditorStyle, InputEvent, InputState};
 use gpui_kit::base::{Dialog, DialogPopup};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, HighlightStyle, KeyDownEvent, MouseButton, MouseMoveEvent, Pixels, Render, Role,
-    ScrollHandle, SharedString, StyledText, Subscription, Task, TestSupportExt as _, UnderlineStyle, Window, div, relative, svg,
+    AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable as _, FontWeight, HighlightStyle, KeyDownEvent, MouseButton, MouseMoveEvent, Pixels,
+    Render, Role, ScrollHandle, SharedString, StyledText, Subscription, Task, TestSupportExt as _, UnderlineStyle, Window, div, relative, svg,
 };
 use notes_core::palette::{PaletteNote, Ranked, commands_only, grouped, mark_query, marks, query_of, rank};
 
@@ -341,6 +341,10 @@ impl Palette {
             child += 1;
         }
         child
+    }
+
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.input.focus_handle(cx).is_focused(window)
     }
 
     pub fn choose(&mut self, i: usize, new_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
