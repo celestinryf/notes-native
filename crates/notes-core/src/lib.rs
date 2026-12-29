@@ -5,6 +5,7 @@ pub mod bot;
 pub mod claude_bin;
 pub mod control;
 pub mod control_client;
+pub mod dashboard;
 pub mod dates;
 pub mod disk;
 pub mod files;
