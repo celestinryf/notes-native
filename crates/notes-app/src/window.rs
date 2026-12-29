@@ -54,7 +54,7 @@ use crate::system_settings::System;
 use crate::tabs::{Show, Tabs};
 use crate::theme::{
     self, BAND_BUTTON_W, BAND_CONTROL_H, BAND_H, CONTROL_SM_H, Color, FONT_SANS, HAIRLINE, HAIRLINE_GAP, ICON, ICON_SM, R_MD, R_SM, S1, S2, S3, S6, T_MD, T_SM, T_XS, TAB_MIN,
-    Theme,
+    TIP_MAX_W, Theme,
 };
 use crate::toast::{Action, Toast};
 
@@ -125,8 +125,6 @@ struct Tip {
     text: SharedString,
     theme: &'static Theme,
 }
-
-const TIP_MAX_W: Pixels = px(320.0);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {

@@ -439,6 +439,7 @@ pub const MENU_MAX_W: Pixels = px(340.0);
 pub const MENU_MAX_H: Pixels = px(240.0);
 pub const POPOVER_W: Pixels = px(340.0);
 pub const TOAST_MAX_W: Pixels = px(560.0);
+pub const TIP_MAX_W: Pixels = px(320.0);
 pub const KEYCAP_H: Pixels = px(18.0);
 pub const KEYCAP_MIN_W: Pixels = px(20.0);
 pub const SELECT_MIN_W: Pixels = px(160.0);
