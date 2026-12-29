@@ -13,7 +13,8 @@ use notes_app::library_dialog::{
     changed_summary, day_label, history_look, kept_typing_notice, pulled_notice, remote_env, remote_name, status_sentence,
 };
 use notes_app::note_list::ListMode;
-use notes_app::window::NotesWindow;
+use notes_app::window::{CLOSED_UNEXPECTEDLY, NotesWindow};
+use notes_core::crash::CrashFolder;
 use notes_core::dates::Dates;
 use notes_core::git::Git;
 use notes_core::github::{DryMode, GitHubSession};
@@ -585,6 +586,34 @@ fn a_sign_in_refused_in_the_background_waits_for_the_window_to_show_its_toast(cx
     cx.simulate_click(sign_in, Modifiers::none());
     cx.run_until_parked();
     assert!(window.read_with(cx, |w, cx| w.github_dialog().read(cx).is_open()), "Sign in opens the Sync with GitHub dialog");
+}
+
+#[gpui_kit::test]
+fn after_a_crash_its_notice_comes_first_and_the_refused_sign_in_waits_for_the_next_time(cx: &mut TestAppContext) {
+    let f = Fixture::new(true);
+    f.sync_with("https://github.com/you/notes.git");
+    f.put("Plan.md", "plan\n");
+    f.rescan();
+    let crashes = CrashFolder::new(&f.data);
+    crashes.save(0, true, "crash").expect("the crash file is written");
+    let session = github::session(Some("you"), Arc::new(github::RefusingApi::default()), DryMode::Off);
+    let (cx, window) = window_with(cx, f.writable(), session);
+    github::point_github_at(&f.data.join("history"), github::refusing_github());
+    cx.deactivate_window();
+    window.update_in(cx, |w, window, cx| {
+        w.tell_of_crash(crashes.unseen(), window, cx);
+        w.sync_in_background(0, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(toast(cx, &window), None, "a window behind others keeps both");
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert_eq!(toast(cx, &window).as_deref(), Some(CLOSED_UNEXPECTEDLY));
+    cx.deactivate_window();
+    cx.run_until_parked();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert_eq!(toast(cx, &window).as_deref(), Some(SIGN_IN_STOPPED));
 }
 
 #[gpui_kit::test]
