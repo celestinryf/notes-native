@@ -176,6 +176,14 @@ impl Note {
     pub fn reminds_at(&self) -> Option<i64> {
         self.remind_at.filter(|at| *at != 0)
     }
+
+    pub fn rings_at(&self) -> Option<i64> {
+        self.reminds_at().filter(|at| !self.is_trashed() && self.reminded_at.is_none_or(|done| done < *at))
+    }
+
+    pub fn is_due(&self, now: i64) -> bool {
+        self.rings_at().is_some_and(|at| at <= now)
+    }
 }
 
 pub fn note_from(raw: &Map<String, Value>, now: i64) -> Note {
