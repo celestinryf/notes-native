@@ -1,14 +1,14 @@
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ListOffset,
-    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Role, Subscription, Task, UTF16Selection, Window, anchored, canvas, deferred, div,
-    list, point, relative, svg,
+    Anchor, AnyElement, App, AvailableSpace, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
+    ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Role, Subscription, Task, UTF16Selection, Window, anchored, canvas,
+    deferred, div, list, point, relative, svg,
 };
 use notes_core::attachments::PictureSource;
 use notes_core::dates::{DateStyle, Dates};
@@ -25,10 +25,10 @@ use notes_core::text::truncate;
 use crate::code_blocks::{CodeBlocks, CopyCodeFn, code_at, code_of};
 use crate::copy_button::COPY_FAILED;
 use crate::editor::{BODY_LINE_HEIGHT, EDITOR_FONT};
-use crate::inline_menu::{Choice, INLINE_MENU_GAP, INLINE_MENU_MAX_W, INLINE_MENU_MIN_W, INLINE_ROW_H, InlineMenu, picker_menu, picker_rows, slash_menu};
+use crate::inline_menu::{Choice, INLINE_MENU_GAP, INLINE_MENU_MAX_W, INLINE_MENU_MIN_W, INLINE_ROW_H, InlineMenu, LastPlace, picker_menu, picker_rows, slash_menu};
 use crate::library::SharedLibrary;
 use crate::link_dialog::{LinkDialog, LinkDialogEvent, ONE_BLOCK, SELECT_FIRST};
-use crate::math_popover::{MathPopover, MathPopoverEvent};
+use crate::math_popover::{GAP, MathPopover, MathPopoverEvent};
 use crate::math_view::Formulas;
 use crate::note_list::{MENU_LINE, MENU_MAX_H, key_text};
 use crate::palette::ICON;
@@ -36,7 +36,7 @@ use crate::pictures::{Pictures, clipboard_picture};
 use crate::rendered::{
     CODE_COPIED, CodeLook, FormulaBoxes, FormulaFn, Hit, LinkTarget, LiveLook, Look, TaskFn, block_row, gap_row, link_at, rendered_list, row_gaps, unresolved_names,
 };
-use crate::theme::{CARET_W, EDGE_TOLERANCE, FONT_MONO, FONT_SANS, HAIRLINE, OFF_LINE_REACH, R_MD, R_SM, S1, S2, S4, T_SM, T_XS, Theme};
+use crate::theme::{CARET_W, EDGE_TOLERANCE, FONT_MONO, FONT_SANS, OFF_LINE_REACH, R_MD, R_SM, S1, S2, S4, T_SM, T_XS, Theme};
 
 pub const MOVE_LIMIT: usize = 256;
 
@@ -55,7 +55,6 @@ pub enum LiveRequest {
 
 pub const NO_LINK_AT_CARET: &str = "Put the caret on a link to open it.";
 pub const CREATE_FAILED: &str = "Could not create the note: ";
-pub const MENU_RETRIES: u8 = 3;
 
 pub fn created_message(title: &str) -> String {
     format!("Created \"{}{}", truncate(title, notes_core::inline_menu::NEW_NOTE_TITLE_MAX), key_text("\". Ctrl+click the link to open it.", crate::band::Os::CURRENT))
@@ -99,7 +98,61 @@ pub struct Editing {
     pub fresh: bool,
     inserted: Option<Edit>,
     version: u64,
-    retries: u8,
+    place: LastPlace,
+}
+
+fn caret_box(hit: &Hit, at: usize) -> Option<Bounds<Pixels>> {
+    let origin = hit.layout.position_for_index(hit.map.to_display(at))?;
+    Some(Bounds { origin, size: gpui_kit::size(CARET_W, hit.layout.line_height()) })
+}
+
+fn letter_box(hits: &[Hit], at: usize) -> Option<Bounds<Pixels>> {
+    let hit = hits.iter().find(|h| h.map.range.contains(&at)).or_else(|| hits.iter().find(|h| h.map.claims(at)))?;
+    let caret = caret_box(hit, at)?;
+    let next = hit.layout.position_for_index(hit.map.to_display(at) + 1);
+    let wrapped = next.filter(|next| next.y > caret.top()).map(|next| Bounds { origin: point(hit.layout.bounds().left(), next.y), size: caret.size });
+    Some(wrapped.unwrap_or(caret))
+}
+
+fn formula_place(boxes: &[(usize, Bounds<Pixels>)], hits: &[Hit], at: usize) -> Option<Bounds<Pixels>> {
+    boxes.iter().rev().find(|(start, _)| *start == at).map(|(_, b)| *b).or_else(|| letter_box(hits, at))
+}
+
+fn kept_beside(target: Bounds<Pixels>, view: Bounds<Pixels>) -> Bounds<Pixels> {
+    let top = target.top().clamp(view.top() - target.size.height, view.bottom().max(view.top()));
+    Bounds { origin: point(target.left(), top), size: target.size }
+}
+
+fn below(find: impl FnOnce() -> Option<Bounds<Pixels>> + 'static, last: &LastPlace, gap: Pixels, float: AnyElement) -> AnyElement {
+    let last = Rc::clone(last);
+    deferred(
+        canvas(
+            move |view, window, cx| {
+                let target = find().map(|found| kept_beside(found, view)).or(last.get())?;
+                last.set(Some(target));
+                let mut placed = anchored()
+                    .anchor(Anchor::TopLeft)
+                    .attach(target, Anchor::BottomLeft)
+                    .offset(point(Pixels::ZERO, gap))
+                    .snap_to_window_with_margin(S2)
+                    .child(float)
+                    .into_any_element();
+                placed.prepaint_as_root(Point::default(), window.viewport_size().map(AvailableSpace::Definite), window, cx);
+                Some(placed)
+            },
+            |_, placed, window, cx| {
+                if let Some(mut placed) = placed {
+                    placed.paint(window, cx);
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full(),
+    )
+    .with_priority(gpui_kit::base::POPUP_PRIORITY)
+    .into_any_element()
 }
 
 pub fn map_through(old: &str, new: &str, at: usize) -> Option<usize> {
@@ -397,29 +450,24 @@ impl LiveNote {
         if self.marked.is_some() {
             return false;
         }
+        let place = formula_place(&self.formula_boxes.borrow(), &self.hits.borrow(), at);
         let Some(at) = self.settled(at, cx) else { return false };
         let spot = formula_at(&self.text, &self.current_blocks(), at);
         match spot {
             Some(spot) => {
-                self.start_edit(spot, None, window, cx);
+                self.start_edit(spot, None, place, window, cx);
                 true
             }
             None => false,
         }
     }
 
-    fn formula_anchor(&self, at: usize) -> Option<Bounds<Pixels>> {
-        let boxed = self.formula_boxes.borrow().iter().rev().find(|(start, _)| *start == at).map(|(_, b)| *b);
-        boxed.or_else(|| self.position_of(at).map(|(p, line, _)| Bounds { origin: p, size: gpui_kit::size(HAIRLINE, line) }))
-    }
-
-    fn start_edit(&mut self, spot: FormulaSpot, inserted: Option<Edit>, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_edit(&mut self, spot: FormulaSpot, inserted: Option<Edit>, place: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         let original = self.text[spot.range.clone()].to_owned();
-        let anchor = self.formula_anchor(spot.range.start);
         let field = spot.field_text();
         let kind = spot.kind;
-        self.editing = Some(Editing { current: spot.range.clone(), spot, original, fresh: inserted.is_some(), inserted, version: self.version, retries: 0 });
+        self.editing = Some(Editing { current: spot.range.clone(), spot, original, fresh: inserted.is_some(), inserted, version: self.version, place: Rc::new(Cell::new(place)) });
         let popover = match &self.math_popover {
             Some(popover) => popover.clone(),
             None => {
@@ -430,7 +478,7 @@ impl LiveNote {
                 popover
             }
         };
-        popover.update(cx, |popover, cx| popover.open(&field, kind, anchor, window, cx));
+        popover.update(cx, |popover, cx| popover.open(&field, kind, window, cx));
         cx.notify();
     }
 
@@ -552,26 +600,16 @@ impl LiveNote {
                 picker_menu(&trigger.query, &notes, &self.id, now, &dates)
             }
         };
-        let anchor = self.menu.as_ref().filter(|m| m.trigger.range.start == trigger.range.start).and_then(|m| m.anchor);
-        self.menu = (!items.is_empty()).then(|| {
-            let mut menu = InlineMenu::new(trigger, items);
-            menu.anchor = anchor;
-            menu
-        });
+        let place = self.menu.as_ref().filter(|m| m.trigger.range.start == trigger.range.start).map(|m| Rc::clone(&m.place));
+        let place = place.unwrap_or_else(|| Rc::new(Cell::new(letter_box(&self.hits.borrow(), trigger.range.start))));
+        self.menu = (!items.is_empty()).then(|| InlineMenu { place, ..InlineMenu::new(trigger, items) });
     }
 
     fn menu_key_down(&mut self, key: &str, plain: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.marked.is_some() || !plain {
             return false;
         }
-        if let Some(start) = self.menu.as_ref().filter(|m| m.anchor.is_none()).map(|m| m.trigger.range.start) {
-            let anchor = self.position_of(start).map(|(p, line, _)| (p, line));
-            if let Some(menu) = self.menu.as_mut() {
-                menu.anchor = anchor;
-            }
-            cx.notify();
-        }
-        let Some(menu) = self.menu.as_mut().filter(|m| m.anchor.is_some()) else { return false };
+        let Some(menu) = self.menu.as_mut().filter(|m| m.place.get().is_some()) else { return false };
         match key {
             "up" | "down" => {
                 menu.step(key == "down");
@@ -596,12 +634,13 @@ impl LiveNote {
         let Some(menu) = self.menu.take() else { return };
         let Some(item) = menu.items.get(at) else { return };
         let range = menu.trigger.range.clone();
+        let place = menu.place.get();
         if self.text.get(range.clone()) != Some(menu.trigger.typed().as_str()) {
             cx.notify();
             return;
         }
         match item.choice.clone() {
-            Choice::Block(BlockItem::Formula) => self.insert_formula(range, window, cx),
+            Choice::Block(BlockItem::Formula) => self.insert_formula(range, place, window, cx),
             Choice::Block(BlockItem::Picture) => {
                 self.apply(apply_item(&self.text, &range, BlockItem::Picture, ""), true, cx);
                 cx.emit(LiveRequest::PickPicture);
@@ -636,14 +675,14 @@ impl LiveNote {
         }
     }
 
-    fn insert_formula(&mut self, trigger: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    fn insert_formula(&mut self, trigger: Range<usize>, place: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
         let at = trigger.start;
         self.apply(Edit { range: trigger, text: String::new(), selection: at..at }, true, cx);
         let edit = formula_block(&self.text, at);
         let start = edit.selection.start;
         self.apply(edit.clone(), true, cx);
         if let Some(spot) = formula_at(&self.text, &self.current_blocks(), start) {
-            self.start_edit(spot, Some(edit), window, cx);
+            self.start_edit(spot, Some(edit), place, window, cx);
         }
     }
 
@@ -657,7 +696,6 @@ impl LiveNote {
 
     fn menu_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
-        let (at, line) = menu.anchor?;
         let t = self.theme;
         let mono = menu.monospace_keys();
         let rows = menu.items.iter().enumerate().map(|(ix, item)| {
@@ -697,42 +735,40 @@ impl LiveNote {
                     }
                 }))
         });
-        Some(
-            deferred(
-                anchored()
-                    .anchor(Anchor::TopLeft)
-                    .attach(Bounds { origin: at, size: gpui_kit::size(HAIRLINE, line) }, Anchor::BottomLeft)
-                    .offset(point(Pixels::ZERO, INLINE_MENU_GAP))
-                    .snap_to_window_with_margin(S2)
-                    .child(
-                        div()
-                            .id("inline-menu")
-                            .debug_selector(|| "inline-menu".into())
-                            .role(Role::ListBox)
-                            .aria_label(if mono { "Insert" } else { "Link to a note" })
-                            .occlude()
-                            .p(S1)
-                            .flex()
-                            .flex_col()
-                            .min_w(INLINE_MENU_MIN_W)
-                            .max_w(INLINE_MENU_MAX_W)
-                            .max_h(MENU_MAX_H)
-                            .overflow_y_scroll()
-                            .track_scroll(&menu.scroll)
-                            .bg(t.raised)
-                            .border(MENU_LINE)
-                            .border_color(t.float_line)
-                            .rounded(R_MD)
-                            .shadow(t.float_shadows())
-                            .font_family(FONT_SANS)
-                            .text_size(T_SM)
-                            .line_height(relative(BODY_LINE_HEIGHT))
-                            .children(rows),
-                    ),
-            )
-            .with_priority(gpui_kit::base::POPUP_PRIORITY)
-            .into_any_element(),
-        )
+        let float = div()
+            .id("inline-menu")
+            .debug_selector(|| "inline-menu".into())
+            .role(Role::ListBox)
+            .aria_label(if mono { "Insert" } else { "Link to a note" })
+            .occlude()
+            .p(S1)
+            .flex()
+            .flex_col()
+            .min_w(INLINE_MENU_MIN_W)
+            .max_w(INLINE_MENU_MAX_W)
+            .max_h(MENU_MAX_H)
+            .overflow_y_scroll()
+            .track_scroll(&menu.scroll)
+            .bg(t.raised)
+            .border(MENU_LINE)
+            .border_color(t.float_line)
+            .rounded(R_MD)
+            .shadow(t.float_shadows())
+            .font_family(FONT_SANS)
+            .text_size(T_SM)
+            .line_height(relative(BODY_LINE_HEIGHT))
+            .children(rows);
+        let hits = Rc::clone(&self.hits);
+        let start = menu.trigger.range.start;
+        Some(below(move || letter_box(&hits.borrow(), start), &menu.place, INLINE_MENU_GAP, float.into_any_element()))
+    }
+
+    fn popover_element(&self, cx: &App) -> Option<AnyElement> {
+        let editing = self.editing.as_ref()?;
+        let popover = self.math_popover.clone().filter(|p| p.read(cx).is_open())?;
+        let (boxes, hits) = (Rc::clone(&self.formula_boxes), Rc::clone(&self.hits));
+        let start = editing.current.start;
+        Some(below(move || formula_place(&boxes.borrow(), &hits.borrow(), start), &editing.place, GAP, popover.into_any_element()))
     }
 
     pub fn text(&self) -> &str {
@@ -975,8 +1011,8 @@ impl LiveNote {
 
     fn position_of(&self, at: usize) -> Option<(Point<Pixels>, Pixels, Bounds<Pixels>)> {
         let hit = self.hit_for(at)?;
-        let p = hit.layout.position_for_index(hit.map.to_display(at))?;
-        Some((p, hit.layout.line_height(), hit.layout.bounds()))
+        let caret = caret_box(&hit, at)?;
+        Some((caret.origin, caret.size.height, hit.layout.bounds()))
     }
 
     pub fn point_for(&self, at: usize) -> Option<Point<Pixels>> {
@@ -1407,8 +1443,10 @@ impl EntityInputHandler for LiveNote {
     fn bounds_for_range(&mut self, range: Range<usize>, _: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
         let frame = self.frame_window();
         let at = self.byte_at_utf16(&frame, range.start);
-        let (p, line, _) = self.position_of(at)?;
-        Some(Bounds { origin: p, size: gpui_kit::size(CARET_W, line) })
+        if range.is_empty() || self.text[at..].starts_with('\n') {
+            return caret_box(&self.hit_for(at)?, at);
+        }
+        letter_box(&self.hits.borrow(), at)
     }
 
     fn character_index_for_point(&mut self, p: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
@@ -1422,28 +1460,8 @@ impl Render for LiveNote {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus.is_focused(window);
         self.update_menu(focused);
-        let start = self.menu.as_ref().map(|m| m.trigger.range.start);
-        let anchor = start.and_then(|at| self.position_of(at)).map(|(p, line, _)| (p, line));
-        if let (Some(anchor), Some(menu)) = (anchor, self.menu.as_mut()) {
-            menu.anchor = Some(anchor);
-        }
-        if let Some(menu) = self.menu.as_mut().filter(|m| m.anchor.is_none() && m.retries < MENU_RETRIES) {
-            menu.retries += 1;
-            cx.on_next_frame(window, |_, _, cx| cx.notify());
-        }
         let menu = self.menu_element(cx);
-        if let (Some(at), Some(popover)) = (self.editing.as_ref().map(|e| e.current.start), self.math_popover.clone()) {
-            let found = self.formula_boxes.borrow().iter().rev().find(|(start, _)| *start == at).map(|(_, b)| *b);
-            match found {
-                Some(anchor) => popover.update(cx, |popover, cx| popover.set_anchor(anchor, cx)),
-                None => {
-                    if let Some(editing) = self.editing.as_mut().filter(|e| e.retries < MENU_RETRIES) {
-                        editing.retries += 1;
-                        cx.on_next_frame(window, |_, _, cx| cx.notify());
-                    }
-                }
-            }
-        }
+        let popover = self.popover_element(cx);
         self.formula_boxes.borrow_mut().clear();
         self.hits.borrow_mut().clear();
         if let Some(code) = &self.code {
@@ -1483,6 +1501,6 @@ impl Render for LiveNote {
             )
             .children(menu)
             .children(self.link_dialog.clone())
-            .children(self.math_popover.clone())
+            .children(popover)
     }
 }

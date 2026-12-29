@@ -1,4 +1,7 @@
-use gpui_kit::{Pixels, Point, ScrollHandle, SharedString};
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui_kit::{Bounds, Pixels, ScrollHandle, SharedString};
 use notes_core::dates::Dates;
 use notes_core::inline_menu::{BlockItem, NEW_NOTE_TITLE_MAX, PickerNote, Trigger, TriggerKind, items_for, new_note_query, picker_notes};
 use notes_core::sorting::SortKey;
@@ -26,18 +29,19 @@ pub struct MenuItem {
     pub choice: Choice,
 }
 
+pub type LastPlace = Rc<Cell<Option<Bounds<Pixels>>>>;
+
 pub struct InlineMenu {
     pub trigger: Trigger,
     pub items: Vec<MenuItem>,
     pub active: usize,
-    pub anchor: Option<(Point<Pixels>, Pixels)>,
+    pub place: LastPlace,
     pub scroll: ScrollHandle,
-    pub retries: u8,
 }
 
 impl InlineMenu {
     pub fn new(trigger: Trigger, items: Vec<MenuItem>) -> Self {
-        Self { trigger, items, active: 0, anchor: None, scroll: ScrollHandle::new(), retries: 0 }
+        Self { trigger, items, active: 0, place: LastPlace::default(), scroll: ScrollHandle::new() }
     }
 
     pub fn step(&mut self, forward: bool) {
