@@ -669,6 +669,9 @@ impl Disk for NoMoves {
     fn file_names(&self, dir: &Path) -> std::io::Result<Vec<String>> {
         RealDisk.file_names(dir)
     }
+    fn exists(&self, path: &Path) -> std::io::Result<bool> {
+        RealDisk.exists(path)
+    }
     fn may_exist(&self, path: &Path) -> bool {
         RealDisk.may_exist(path)
     }

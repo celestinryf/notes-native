@@ -271,6 +271,24 @@ fn a_journal_grown_outside_that_cannot_be_kept_aside_is_not_replaced() {
 }
 
 #[test]
+fn a_journal_grown_outside_whose_copy_name_cannot_be_checked_fails_the_save_and_is_kept_by_the_next_one() {
+    let bench = Bench::new();
+    let mut store = compacted(&bench);
+    fs::OpenOptions::new().append(true).open(&store.journal_file).and_then(|mut f| std::io::Write::write_all(&mut f, b"\n{\"change\":[]}")).expect("outside append");
+    let grown = read(&store.journal_file);
+    bench.clock.tick(TEN_MINUTES);
+    *bench.faults.refused_checks.lock().expect("faults") = Some(".stale-");
+    assert_eq!(store.create(note("second")).expect_err("not saved").code, "EPERM");
+    assert_eq!(read(&store.journal_file), grown);
+    assert_eq!(titles(&store), ["first"]);
+    *bench.faults.refused_checks.lock().expect("faults") = None;
+    store.create(note("second")).expect("saved once the folder reads again");
+    let kept = names_starting(&bench, "notes.journal.stale-");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(read(&bench.dir.path().join(&kept[0])), grown);
+}
+
+#[test]
 fn a_notes_json_changed_by_another_program_is_kept_aside_before_notes_writes_over_it() {
     let bench = Bench::new();
     let mut store = compacted(&bench);
@@ -366,6 +384,22 @@ fn a_damaged_notes_json_whose_journal_cannot_be_copied_aside_pauses_saving() {
     let mut reopened = bench.open();
     assert_eq!(reopened.create(note("x")).expect_err("paused").code, "ESAVEBLOCKED");
     assert_eq!(read(&reopened.file), "{damaged");
+}
+
+#[test]
+fn a_damaged_notes_json_whose_journal_copy_name_cannot_be_checked_opens_and_pauses_saving() {
+    let bench = Bench::new();
+    let mut store = compacted(&bench);
+    bench.clock.tick(TEN_MINUTES + 1);
+    store.create(note("second")).expect("backs up");
+    let foreign = "{\"journalId\":\"other\",\"baseMtime\":0}\n{\"change\":[]}";
+    fs::write(&store.journal_file, foreign).expect("journal");
+    fs::write(&store.file, "{damaged").expect("damaged");
+    *bench.faults.refused_checks.lock().expect("faults") = Some(".stale-");
+    let mut reopened = bench.open();
+    assert_eq!(reopened.create(note("x")).expect_err("paused").code, "ESAVEBLOCKED");
+    assert_eq!(read(&reopened.file), "{damaged");
+    assert_eq!(read(&reopened.journal_file), foreign);
 }
 
 #[test]

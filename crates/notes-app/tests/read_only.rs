@@ -124,6 +124,7 @@ fn path_questions_pass_through_to_the_real_disk() {
     assert_eq!(disk.kind(&missing), None);
     assert!(disk.is_dir(&sub) && !disk.is_dir(&a));
     assert!(disk.may_exist(&a) && !disk.may_exist(&missing));
+    assert!(disk.exists(&a).expect("a file") && !disk.exists(&missing).expect("nothing there"));
     assert!(disk.same_entry(&a, &sub.join("..").join("a.txt")));
     assert!(!disk.same_entry(&a, &sub));
     assert!(disk.refused().is_empty());

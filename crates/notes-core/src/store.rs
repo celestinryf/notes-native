@@ -583,9 +583,9 @@ impl Store {
             raw = self.replay_journal(raw);
         }
         if self.journal.stale && self.save_blocked.is_none() {
-            let kept = self.unique_aside(&self.journal_file, STALE_JOURNAL_INFIX);
-            match self.disk.copy(&self.journal_file, &kept) {
-                Ok(()) => self.journal.kept_as = Some(kept),
+            let kept = self.unique_aside(&self.journal_file, STALE_JOURNAL_INFIX).and_then(|kept| self.disk.copy(&self.journal_file, &kept).map(|()| kept));
+            match kept {
+                Ok(kept) => self.journal.kept_as = Some(kept),
                 Err(_) => self.save_blocked = Some(JOURNAL_NOT_KEPT),
             }
         }
@@ -681,19 +681,19 @@ impl Store {
         self.disk.stamp(&self.file).is_some_and(|s| Some(s.size as f64) == found.header_number("baseSize") && Some(s.mtime_ms) == found.header_number("baseMtime"))
     }
 
-    fn unique_aside(&self, file: &Path, infix: &str) -> PathBuf {
+    fn unique_aside(&self, file: &Path, infix: &str) -> io::Result<PathBuf> {
         let mut at = self.now();
         loop {
             let path = PathBuf::from(format!("{}{infix}{at}", file.display()));
-            if !self.disk.may_exist(&path) {
-                return path;
+            if !self.disk.exists(&path)? {
+                return Ok(path);
             }
             at = at.saturating_add(1);
         }
     }
 
     fn move_aside(&self, file: &Path, infix: &str) -> bool {
-        let to = self.unique_aside(file, infix);
+        let Ok(to) = self.unique_aside(file, infix) else { return false };
         self.disk.rename(file, &to).is_ok() || self.disk.copy(file, &to).is_ok_and(|()| self.disk.remove(file).is_ok())
     }
 
@@ -818,7 +818,7 @@ impl Store {
     }
 
     fn set_aside_outside_copy(&self) -> StoreResult<PathBuf> {
-        let to = self.unique_aside(&self.file, OUTSIDE_COPY_INFIX);
+        let to = self.unique_aside(&self.file, OUTSIDE_COPY_INFIX)?;
         self.disk.copy(&self.file, &to)?;
         Ok(to)
     }
@@ -1089,7 +1089,7 @@ impl Store {
     fn keep_journal_grown_outside(&self) -> StoreResult<()> {
         let grown = self.journal.id.is_some() && self.disk.stamp(&self.journal_file).is_some_and(|s| s.size > 0 && s.size != self.journal.bytes);
         if grown {
-            let to = self.unique_aside(&self.journal_file, STALE_JOURNAL_INFIX);
+            let to = self.unique_aside(&self.journal_file, STALE_JOURNAL_INFIX)?;
             self.disk.copy(&self.journal_file, &to)?;
         }
         Ok(())

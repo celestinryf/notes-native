@@ -30,22 +30,22 @@ pub(crate) fn mtime_of(disk: &dyn Disk, file: &Path) -> Option<f64> {
     disk.stamp(file).map(|s| s.mtime_ms)
 }
 
-pub(crate) fn unique_name(disk: &dyn Disk, dir: &Path, base: &str, ext: &str) -> String {
+pub(crate) fn unique_name(disk: &dyn Disk, dir: &Path, base: &str, ext: &str) -> io::Result<String> {
     let mut candidate = format!("{base}{ext}");
     let mut i = 2;
-    while disk.may_exist(&dir.join(&candidate)) {
+    while disk.exists(&dir.join(&candidate))? {
         candidate = format!("{base} {i}{ext}");
         i += 1;
     }
-    candidate
+    Ok(candidate)
 }
 
-pub(crate) fn renamed_name(disk: &dyn Disk, from: &Path, current: &str, base: &str, ext: &str) -> String {
+pub(crate) fn renamed_name(disk: &dyn Disk, from: &Path, current: &str, base: &str, ext: &str) -> io::Result<String> {
     let dir = from.parent().unwrap_or(Path::new(""));
     let exact = format!("{base}{ext}");
     let target = dir.join(&exact);
     let case_only = base.to_lowercase() == current.to_lowercase();
-    if case_only && (!disk.may_exist(&target) || disk.same_entry(from, &target)) { exact } else { unique_name(disk, dir, base, ext) }
+    if case_only && (!disk.may_exist(&target) || disk.same_entry(from, &target)) { Ok(exact) } else { unique_name(disk, dir, base, ext) }
 }
 
 pub(super) fn move_path(disk: &dyn Disk, from: &Path, to: &Path) -> io::Result<()> {
@@ -94,7 +94,10 @@ impl FileSteps {
     pub fn create_dir_all(&mut self, dir: &Path) -> io::Result<()> {
         let mut missing = Vec::new();
         let mut current = Some(dir);
-        while let Some(d) = current.filter(|d| !self.disk.may_exist(d)) {
+        while let Some(d) = current {
+            if self.disk.exists(d)? {
+                break;
+            }
             missing.push(d.to_path_buf());
             current = d.parent();
         }
@@ -154,7 +157,7 @@ impl FileSteps {
     pub fn remove_after_commit(&mut self, file: &Path, note_id: &str, vault_id: Option<&str>) -> io::Result<()> {
         let dir = file.parent().unwrap_or(Path::new(""));
         let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let aside = dir.join(unique_name(&*self.disk, dir, &format!(".{name}"), ".notes-removed"));
+        let aside = dir.join(unique_name(&*self.disk, dir, &format!(".{name}"), ".notes-removed")?);
         let stamp = self.disk.stamp(file).ok_or_else(|| io::Error::new(ErrorKind::NotFound, format!("{} is not a file", file.display())))?;
         let copy = aside.to_string_lossy().into_owned();
         let entry = RemovalCopy {

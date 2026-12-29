@@ -16,10 +16,13 @@ pub struct Faults {
     pub partial_file_writes: AtomicBool,
     pub byte_reads: AtomicBool,
     pub dir_removals: AtomicBool,
+    pub unmatched_entries: AtomicBool,
     pub new_files_before_failure: Mutex<Option<usize>>,
     pub refused_moves: Mutex<Option<&'static str>>,
     pub refused_removes: Mutex<Option<&'static str>>,
     pub refused_writes: Mutex<Option<(&'static str, usize)>>,
+    pub refused_checks: Mutex<Option<&'static str>>,
+    pub checks_before_one_fails: Mutex<Option<usize>>,
 }
 
 pub struct FaultyDisk(pub Arc<Faults>);
@@ -31,6 +34,17 @@ impl Faults {
 
     fn refuses_removing(&self, file: &Path) -> bool {
         self.refused_removes.lock().expect("faults").is_some_and(|part| file.to_string_lossy().contains(part))
+    }
+
+    fn refuses_checking(&self, path: &Path) -> bool {
+        self.refused_checks.lock().expect("faults").is_some_and(|part| path.to_string_lossy().contains(part))
+    }
+
+    fn this_check_fails(&self) -> bool {
+        let mut left = self.checks_before_one_fails.lock().expect("faults");
+        let fails = *left == Some(0);
+        *left = left.and_then(|n| n.checked_sub(1));
+        fails
     }
 
     fn refuses_writing(&self, file: &Path) -> bool {
@@ -97,8 +111,12 @@ impl Disk for FaultyDisk {
         RealDisk.file_names(dir)
     }
 
+    fn exists(&self, path: &Path) -> io::Result<bool> {
+        if self.0.refuses_checking(path) || self.0.this_check_fails() { Err(refused()) } else { RealDisk.exists(path) }
+    }
+
     fn may_exist(&self, path: &Path) -> bool {
-        RealDisk.may_exist(path)
+        self.0.refuses_checking(path) || RealDisk.may_exist(path)
     }
 
     fn stamp(&self, file: &Path) -> Option<Stamp> {
@@ -162,6 +180,6 @@ impl Disk for FaultyDisk {
     }
 
     fn same_entry(&self, a: &Path, b: &Path) -> bool {
-        RealDisk.same_entry(a, b)
+        !self.0.unmatched_entries.load(Ordering::SeqCst) && RealDisk.same_entry(a, b)
     }
 }
