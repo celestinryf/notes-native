@@ -588,6 +588,37 @@ fn a_sign_in_refused_in_the_background_waits_for_the_window_to_show_its_toast(cx
 }
 
 #[gpui_kit::test]
+fn after_a_crash_its_notice_comes_first_and_the_refused_sign_in_waits_for_the_next_time(cx: &mut TestAppContext) {
+    use notes_app::window::CLOSED_UNEXPECTEDLY;
+    use notes_core::crash::CrashFolder;
+
+    let f = Fixture::new(true);
+    f.sync_with("https://github.com/you/notes.git");
+    f.put("Plan.md", "plan\n");
+    f.rescan();
+    let crashes = CrashFolder::new(&f.data);
+    crashes.save(0, true, "crash").expect("the crash file is written");
+    let session = github::session(Some("you"), Arc::new(github::RefusingApi::default()), DryMode::Off);
+    let (cx, window) = window_with(cx, f.writable(), session);
+    github::point_github_at(&f.data.join("history"), github::refusing_github());
+    cx.deactivate_window();
+    window.update_in(cx, |w, window, cx| {
+        w.tell_of_crash(crashes.unseen(), window, cx);
+        w.sync_in_background(0, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(toast(cx, &window), None, "a window behind others keeps both");
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert_eq!(toast(cx, &window).as_deref(), Some(CLOSED_UNEXPECTEDLY));
+    cx.deactivate_window();
+    cx.run_until_parked();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert_eq!(toast(cx, &window).as_deref(), Some(SIGN_IN_STOPPED));
+}
+
+#[gpui_kit::test]
 fn notes_brought_in_by_a_sync_reach_the_list_and_the_toast_names_them_or_the_conflict_copies(cx: &mut TestAppContext) {
     let f = Fixture::new(true);
     let root = f.data.parent().expect("a parent").to_path_buf();

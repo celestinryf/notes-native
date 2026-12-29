@@ -6,6 +6,7 @@ mod capitals;
 pub mod claude_bin;
 pub mod control;
 pub mod control_client;
+pub mod crash;
 pub mod dashboard;
 pub mod dates;
 pub mod disk;

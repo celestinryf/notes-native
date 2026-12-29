@@ -11,6 +11,7 @@ use gpui_kit::{
     TitlebarOptions, Toggled, Window, WindowAppearance, WindowBounds, WindowControlArea, WindowOptions, canvas, div, linear_color_stop, linear_gradient, point, px, size, svg,
 };
 use notes_core::control::{News, note_row_of};
+use notes_core::crash::CrashNews;
 use notes_core::dates::Dates;
 use notes_core::github::GithubStatus;
 use notes_core::links::{is_openable_link, new_note_name, wiki_link_label, wiki_link_name};
@@ -61,9 +62,11 @@ use crate::theme::{
 };
 use crate::toast::{Action, Toast};
 
+mod crash_notice;
 mod dashboards;
 mod note_actions;
 
+pub use crash_notice::{CLOSED_UNEXPECTEDLY, SHOW_DETAILS, tells_of_crash};
 pub use dashboards::NOT_SAVED;
 pub use note_actions::{FileCall, FileCalls, MENU_LABEL, NOT_COPIED, NOT_MOVED};
 
@@ -212,6 +215,7 @@ pub struct NotesWindow {
     more_bounds: Option<Bounds<Pixels>>,
     more_wanted: bool,
     files: FileCalls,
+    crashes: Option<CrashNews>,
     dates: Dates,
     tabs: Tabs,
     tab_scroll: ScrollHandle,
@@ -322,7 +326,7 @@ impl NotesWindow {
                 return;
             }
             System::reassert_on_top(window, cx);
-            if this.sign_in_notice_waits {
+            if !this.notice_crash(cx) && this.sign_in_notice_waits {
                 this.notice_sign_in_stopped(cx);
             }
             this.sync_in_background(SYNC_ON_SHOW_MS, cx);
@@ -407,6 +411,7 @@ impl NotesWindow {
             more_bounds: None,
             more_wanted: false,
             files: Rc::new(FileCall::run),
+            crashes: None,
             dates: Dates::system(),
             tabs,
             tab_scroll: ScrollHandle::new(),
