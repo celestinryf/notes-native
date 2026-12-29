@@ -2,6 +2,7 @@ pub mod accelerator;
 pub mod attachments;
 pub mod books;
 pub mod bot;
+mod capitals;
 pub mod claude_bin;
 pub mod control;
 pub mod control_client;

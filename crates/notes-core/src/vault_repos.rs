@@ -6,6 +6,12 @@ use std::time::Duration;
 use regex::Regex;
 use serde_json::json;
 
+mod align;
+
+use align::{AlignContext, Aligned};
+
+use crate::capitals::{disk_ignores_capitals, respell_index};
+use crate::disk::{Disk, RealDisk};
 use crate::git::{AUTHOR, Git, GitRun, RunOptions};
 use crate::model::Vault;
 use crate::store::{ScanOpts, Store, VaultScan};
@@ -118,13 +124,14 @@ impl Default for VaultHooks {
 
 pub struct VaultReposOptions {
     pub git: Git,
+    pub disk: Arc<dyn Disk>,
     pub debounce_ms: Option<i64>,
     pub hooks: VaultHooks,
 }
 
 impl Default for VaultReposOptions {
     fn default() -> Self {
-        Self { git: Git::find(), debounce_ms: None, hooks: VaultHooks::default() }
+        Self { git: Git::find(), disk: Arc::new(RealDisk), debounce_ms: None, hooks: VaultHooks::default() }
     }
 }
 
@@ -197,6 +204,7 @@ impl Drop for Release<'_> {
 
 pub struct VaultRepos {
     git: Git,
+    disk: Arc<dyn Disk>,
     debounce_ms: i64,
     hooks: VaultHooks,
     repos: Mutex<HashMap<String, Arc<Repo>>>,
@@ -223,6 +231,7 @@ impl VaultRepos {
     pub fn new(options: VaultReposOptions) -> Self {
         Self {
             git: options.git,
+            disk: options.disk,
             debounce_ms: options.debounce_ms.unwrap_or(DEFAULT_TIMING.quiet_ms),
             hooks: options.hooks,
             repos: Mutex::new(HashMap::new()),
@@ -512,15 +521,19 @@ impl VaultRepos {
         if st.conflict {
             return Ok(Some(SyncResult::Failed(MERGE_IN_PROGRESS.to_owned())));
         }
-        if st.dirty {
+        let respelled = self.respell(dir).map_err(|failed| ("", error_of(&failed)))?;
+        if st.dirty || respelled {
             let add = self.git(&["add", "-A"], dir, GIT_TIMEOUT);
             if !add.ok() {
                 return Err(("", error_of(&add)));
             }
-            let message = format!("notes: {}", stamp(now));
-            let commit = self.authored(&["commit", "-q", "-m", &message], dir, GIT_TIMEOUT);
-            if !commit.ok() && !error_of(&commit).to_lowercase().contains("nothing to commit") {
-                return Err(("", error_of(&commit)));
+            let back_as_committed = respelled && self.git(&["diff", "--cached", "--quiet"], dir, GIT_TIMEOUT).ok();
+            if !back_as_committed {
+                let message = format!("notes: {}", stamp(now));
+                let commit = self.authored(&["commit", "-q", "-m", &message], dir, GIT_TIMEOUT);
+                if !commit.ok() && !error_of(&commit).to_lowercase().contains("nothing to commit") {
+                    return Err(("", error_of(&commit)));
+                }
             }
         }
         if st.remote.is_empty() && vault.remote.is_empty() {
@@ -529,11 +542,18 @@ impl VaultRepos {
         let branch = self.git(&["rev-parse", "--abbrev-ref", "HEAD"], dir, QUICK).stdout.trim().to_owned();
         let branch = if branch.is_empty() { "main".to_owned() } else { branch };
         for attempt in 0..2 {
-            let remote_has_branch = has_content(&self.git(&["ls-remote", "--heads", "origin", &branch], dir, GIT_TIMEOUT));
-            if remote_has_branch {
-                let pull = self.authored(&["pull", "--rebase", "--autostash", "-q", "origin", &branch], dir, NETWORK_TIMEOUT);
+            let heads = self.git(&["ls-remote", "--heads", "origin", &branch], dir, GIT_TIMEOUT);
+            if has_content(&heads) {
+                let aligned = self.align(dir, &branch, &heads.stdout, now).map_err(|error| ("pull", error))?;
+                let pull = match &aligned {
+                    Some(a) => self.authored(&["rebase", "--autostash", "-q", "--onto", &a.plan.onto, &a.plan.base], dir, NETWORK_TIMEOUT),
+                    None => self.authored(&["pull", "--rebase", "--autostash", "-q", "origin", &branch], dir, NETWORK_TIMEOUT),
+                };
                 if !pull.ok() {
                     self.git(&["rebase", "--abort"], dir, GIT_TIMEOUT);
+                    if let Some(aligned) = &aligned {
+                        self.with_align(dir, |ctx| ctx.undo(aligned)).map_err(|error| ("pull", error))?;
+                    }
                     self.refresh_repo_status(library, id);
                     let error = error_of(&pull);
                     let message = if regex(r"(?i)CONFLICT|could not apply").is_match(&error) { CONFLICTING_CHANGES.to_owned() } else { error };
@@ -564,6 +584,34 @@ impl VaultRepos {
             return Err(("push", error));
         }
         Ok(None)
+    }
+
+    fn respell(&self, dir: &str) -> Result<bool, GitRun> {
+        respell_index(&|args, input, env| self.plumbing(args, dir, input, env), self.disk.as_ref(), Path::new(dir), None)
+    }
+
+    fn plumbing(&self, args: &[&str], dir: &str, input: Option<&str>, env: &[(&str, &str)]) -> GitRun {
+        self.git.run(args, Path::new(dir), RunOptions { timeout: Some(GIT_TIMEOUT), input, env })
+    }
+
+    fn with_align<T>(&self, dir: &str, work: impl FnOnce(&AlignContext<'_>) -> T) -> T {
+        work(&AlignContext { git: &|args, input, env| self.plumbing(args, dir, input, env), disk: self.disk.as_ref(), dir: Path::new(dir) })
+    }
+
+    fn align(&self, dir: &str, branch: &str, heads: &str, now: i64) -> Result<Option<Aligned>, String> {
+        if !disk_ignores_capitals(self.disk.as_ref(), Path::new(dir)) {
+            return Ok(None);
+        }
+        let wanted = format!("refs/heads/{branch}");
+        let Some(theirs) = heads.lines().filter_map(|line| line.split_once('\t')).find_map(|(oid, name)| (name == wanted).then_some(oid)) else { return Ok(None) };
+        if self.git(&["merge-base", "--is-ancestor", theirs, "HEAD"], dir, GIT_TIMEOUT).ok() {
+            return Ok(None);
+        }
+        let fetched = self.git(&["fetch", "-q", "origin", branch], dir, NETWORK_TIMEOUT);
+        if !fetched.ok() {
+            return Ok(None);
+        }
+        self.with_align(dir, |ctx| ctx.plan(theirs, &format!("notes: {}", stamp(now))).map(|plan| ctx.apply(plan)).transpose())
     }
 
     pub fn clone(&self, url: &str, dest: &Path) -> Result<PathBuf, String> {
