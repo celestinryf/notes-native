@@ -5,13 +5,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::base::input::{
-    DiagnosticColors, Editor, EditorLineNumberRenderer, EditorState, Input, InputEditorStyle, InputEvent, InputState, Paste, SpellChecker, TextDecoration,
+    DiagnosticColors, Editor, EditorLineNumberRenderer, EditorState, Enter, Input, InputEditorStyle, InputEvent, InputState, Paste, SpellChecker, TextDecoration,
     TextDecorationCollection, Textarea, TextareaState, WrappingIndent,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Edges, Entity, EventEmitter, ExternalPaths, FontFeatures, FontStyle, FontWeight, Global, HighlightStyle, KeyBinding, KeyDownEvent, ListState,
-    PathPromptOptions, Pixels, Render, Role, ShapedLine, SharedString, Subscription, Task, TextRun, TextStyle, UnderlineStyle, Window, actions, div, px, relative, svg,
+    AnyElement, AnyWindowHandle, App, Context, Edges, Entity, EventEmitter, ExternalPaths, FontFeatures, FontStyle, FontWeight, Global, HighlightStyle, KeyBinding, KeyDownEvent,
+    ListState, PathPromptOptions, Pixels, Render, Role, ShapedLine, SharedString, Subscription, Task, TextRun, TextStyle, UnderlineStyle, Window, actions, div, px, relative, svg,
 };
 use icu_decimal::DecimalFormatter;
 use icu_decimal::input::Decimal;
@@ -19,6 +19,7 @@ use icu_locale_core::Locale;
 use notes_core::attachments::{NOT_A_PICTURE, NOT_BACKED_UP, NOT_SHOWN_IN_NOTE, PictureSource, TOO_LARGE_FOR_NOTE, is_picture_file};
 use notes_core::dates::Dates;
 use notes_core::files::{FileKind, FileRef, ext_of, is_plain_text_file, is_table_file, is_viewer_only_file};
+use notes_core::front_matter::{file_keeps_tags, note_tags, set_note_tags};
 use notes_core::js;
 use notes_core::link_dialog::NOTE_SCHEME;
 use notes_core::locale::system_locale;
@@ -292,6 +293,7 @@ impl Draft {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Shown {
+    id: String,
     title: Option<(String, String)>,
     tags: Option<String>,
     body: Option<(String, String)>,
@@ -477,8 +479,7 @@ pub struct NoteView {
     head_editable: bool,
     title_dirty: bool,
     tags_dirty: bool,
-    title_base: String,
-    tags_base: String,
+    window_handle: AnyWindowHandle,
     _title: Subscription,
     _tags: Subscription,
     fix_shown: Option<Shown>,
@@ -545,12 +546,10 @@ impl NoteView {
         });
         let title_events = cx.subscribe_in(&title, window, |this: &mut Self, _, event: &InputEvent, window, cx| match event {
             InputEvent::Change => this.head_edited(Field::Title, window, cx),
-            InputEvent::PressEnter { .. } => this.focus_body(window, cx),
             _ => {}
         });
         let tags_events = cx.subscribe_in(&tags, window, |this: &mut Self, _, event: &InputEvent, window, cx| match event {
             InputEvent::Change => this.head_edited(Field::Tags, window, cx),
-            InputEvent::PressEnter { .. } => this.focus_body(window, cx),
             InputEvent::Blur => {
                 this.flush(cx);
             }
@@ -609,8 +608,7 @@ impl NoteView {
             head_editable: false,
             title_dirty: false,
             tags_dirty: false,
-            title_base: String::new(),
-            tags_base: String::new(),
+            window_handle: window.window_handle(),
             _title: title_events,
             _tags: tags_events,
             fix_shown: None,
@@ -1160,10 +1158,20 @@ impl NoteView {
         self.head_editable = note.is_some_and(|n| self.can_edit(n));
         let title = draft.and_then(|d| d.title.clone()).or_else(|| note.map(|n| n.title.clone())).unwrap_or_default();
         let tags = draft.and_then(|d| d.tags.clone()).or_else(|| note.map(|n| n.tags.join(", "))).unwrap_or_default();
+        let tags = match draft.and_then(|d| d.body.as_deref()) {
+            Some(body)
+                if draft.is_some_and(|d| d.tags.is_none())
+                    && note.is_some_and(|n| {
+                        n.lock.is_none() && file_keeps_tags(n.vault_id.as_deref(), (n.file_kind.as_deref() == Some("text")).then_some(FileKind::Text), n.file_path.as_deref())
+                    }) =>
+            {
+                note_tags(body).join(", ")
+            }
+            _ => tags,
+        };
+        self.fix_shown = None;
         self.title_dirty = draft.is_some_and(|d| d.title.is_some());
         self.tags_dirty = draft.is_some_and(|d| d.tags.is_some());
-        self.title_base.clone_from(&title);
-        self.tags_base.clone_from(&tags);
         let editable = self.head_editable;
         self.title.update(cx, |field, cx| {
             field.set_value(title, window, cx);
@@ -1185,33 +1193,65 @@ impl NoteView {
         };
         let flat = one_line(&value);
         if flat != value {
+            let end = flat.len();
+            let shown = flat.clone();
             match field {
-                Field::Title => self.title.update(cx, |input, cx| input.set_value(flat, window, cx)),
-                Field::Tags => self.tags.update(cx, |input, cx| input.set_value(flat, window, cx)),
+                Field::Title => self.title.update(cx, |input, cx| {
+                    input.set_value(shown, window, cx);
+                    input.set_selected_range(end..end, cx);
+                }),
+                Field::Tags => self.tags.update(cx, |input, cx| {
+                    input.set_value(shown, window, cx);
+                    input.set_selected_range(end..end, cx);
+                }),
             }
-            return;
-        }
-        let base = match field {
-            Field::Title => &self.title_base,
-            Field::Tags => &self.tags_base,
-        };
-        let dirty = match field {
-            Field::Title => self.title_dirty,
-            Field::Tags => self.tags_dirty,
-        };
-        if !dirty && value == *base {
-            return;
         }
         match field {
             Field::Title => {
                 self.title_dirty = true;
                 if let Some(id) = self.note.as_ref().map(|n| n.id.clone()) {
-                    cx.emit(TitleTyped { id, title: value });
+                    cx.emit(TitleTyped { id, title: flat });
                 }
             }
-            Field::Tags => self.tags_dirty = true,
+            Field::Tags => {
+                if !self.tags_into_body(&flat, window, cx) {
+                    self.tags_dirty = true;
+                }
+            }
         }
         self.schedule_save(cx);
+    }
+
+    fn keeps_tags_in_body(&self) -> bool {
+        self.editable
+            && self.note.as_deref().is_some_and(|n| {
+                n.lock.is_none() && file_keeps_tags(n.vault_id.as_deref(), (n.file_kind.as_deref() == Some("text")).then_some(FileKind::Text), n.file_path.as_deref())
+            })
+    }
+
+    fn tags_into_body(&mut self, tags: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.keeps_tags_in_body() {
+            return false;
+        }
+        let now = self.text_now(cx);
+        let next = set_note_tags(&now, &parse_tags(tags));
+        if next != now {
+            self.put_body(&now, &next, window, cx);
+        }
+        true
+    }
+
+    fn put_body(&mut self, now: &str, next: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let selection = self.selection(cx);
+        let change = edit_between(now, next, &selection);
+        if let Some(live) = self.live_note.clone() {
+            live.update(cx, |live, cx| {
+                live.commit_open_edit(cx);
+                live.apply(change, true, cx);
+            });
+        } else {
+            self.edit_source(window, cx, |_, _| Some(change));
+        }
     }
 
     fn schedule_save(&mut self, cx: &mut Context<Self>) {
@@ -1240,11 +1280,14 @@ impl NoteView {
         &self.tags
     }
 
-    pub fn typed_title(&self, id: &str, cx: &App) -> Option<String> {
-        if self.note.as_ref().is_some_and(|n| n.id == id) && self.title_dirty {
-            return Some(self.title_now(cx));
+    pub fn shown_title(&self, id: &str, cx: &App) -> Option<String> {
+        if let Some(note) = self.note.as_ref().filter(|n| n.id == id) {
+            let body = if self.editable { self.text_now(cx) } else { note.body.clone() };
+            return Some(derive_title(&self.title_now(cx), &body));
         }
-        self.pending.get(id).and_then(|d| d.title.clone())
+        let draft = self.pending.get(id)?;
+        let note = self.library.borrow().store.get(id).cloned()?;
+        Some(derive_title(draft.title.as_deref().unwrap_or(&note.title), draft.body.as_deref().unwrap_or(&note.body)))
     }
 
     pub fn focus_title(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1317,29 +1360,31 @@ impl NoteView {
     fn show_saved(&mut self, draft: &Draft, updated: &Note, cx: &mut Context<Self>) {
         self.title_dirty = false;
         self.tags_dirty = false;
-        self.title_base.clone_from(&updated.title);
         let shown_tags = parse_tags(&self.tags_now(cx));
-        if draft.tags.is_none() || shown_tags != updated.tags {
-            self.tags_base = updated.tags.join(", ");
-        } else {
-            self.tags_base = self.tags_now(cx);
-        }
         let title = draft.title.clone().filter(|sent| *sent != updated.title).map(|sent| (sent, updated.title.clone()));
         let tags = (shown_tags != updated.tags).then(|| updated.tags.join(", "));
         let body = draft.body.clone().filter(|sent| *sent != updated.body).map(|sent| (sent, updated.body.clone()));
         if title.is_some() || tags.is_some() || body.is_some() {
-            self.fix_shown = Some(Shown { title, tags, body });
-            cx.notify();
+            self.fix_shown = Some(Shown { id: updated.id.clone(), title, tags, body });
+            let handle = self.window_handle;
+            let me = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = me.update(cx, |this, cx| this.apply_shown(window, cx));
+                });
+            });
         }
     }
 
     fn apply_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(shown) = self.fix_shown.take() else { return };
+        if self.note.as_ref().is_none_or(|n| n.id != shown.id) {
+            return;
+        }
         if let Some((sent, saved)) = shown.title
             && self.title_now(cx) == sent
             && !self.title_dirty
         {
-            self.title_base.clone_from(&saved);
             let end = saved.len();
             self.title.update(cx, |field, cx| {
                 field.set_value(saved, window, cx);
@@ -1351,19 +1396,12 @@ impl NoteView {
             && !self.tags_dirty
             && !tags_focused
         {
-            self.tags_base.clone_from(&tags);
             self.tags.update(cx, |field, cx| field.set_value(tags, window, cx));
         }
         if let Some((sent, saved)) = shown.body
             && self.text_now(cx) == sent
         {
-            let selection = self.selection(cx);
-            let change = edit_between(&sent, &saved, &selection);
-            if let Some(live) = self.live_note.clone() {
-                live.update(cx, |live, cx| live.apply(change, true, cx));
-            } else {
-                self.edit_source(window, cx, |_, _| Some(change));
-            }
+            self.put_body(&sent, &saved, window, cx);
         }
     }
 
@@ -1376,14 +1414,19 @@ impl NoteView {
             }
             false
         };
-        let Some(text) = draft.body.clone() else { return failed(self, NOTE_GONE_FOR_COPY, cx) };
+        let stored = self.library.borrow().store.get(id).map(|n| n.body.clone());
+        let Some(text) = draft.body.clone().or(stored) else { return failed(self, NOTE_GONE_FOR_COPY, cx) };
         let title = self.library.borrow().store.get(id).map(|n| Store::conflict_source_title(n));
         let Some(title) = title else { return failed(self, NOTE_GONE_FOR_COPY, cx) };
-        let made = self.copied.get(id).filter(|(copy, _)| self.library.borrow().store.get(copy).is_some_and(|n| !n.is_trashed())).cloned();
+        let made: Option<(String, Draft)> = self.copied.get(id).filter(|(copy, _)| self.library.borrow().store.get(copy).is_some_and(|n| !n.is_trashed())).cloned();
         let kept = match made {
             Some((copy, saved)) if saved == *draft => Ok(Some(copy)),
-            Some((copy, _)) => {
-                let updated = self.library.borrow_mut().store.update(&copy, NotePatch { body: Some(text.clone()), ..NotePatch::default() });
+            Some((copy, saved)) => {
+                let mut library = self.library.borrow_mut();
+                let store = &mut library.store;
+                let renamed = draft.title.as_deref().filter(|typed| saved.title.as_deref() != Some(*typed)).map(|typed| store.conflict_title(&derive_title(typed, &text)));
+                let patch = NotePatch { title: renamed, body: Some(text.clone()), tags: draft.tags.as_deref().map(Tags::from), ..NotePatch::default() };
+                let updated = store.update(&copy, patch);
                 updated.map(|n| n.map(|_| copy))
             }
             None => {
@@ -1690,6 +1733,7 @@ impl NoteView {
                     .line_height(relative(TITLE_LINE_HEIGHT))
                     .text_color(t.fg)
                     .mb(-HAIRLINE)
+                    .capture_action(cx.listener(|this, _: &Enter, window, cx| this.head_enter(Field::Title, window, cx)))
                     .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.title_key(event, window, cx)))
                     .child(Textarea::new(&self.title)),
             )
@@ -1703,6 +1747,7 @@ impl NoteView {
                     .mb(S3)
                     .text_size(T_SM)
                     .text_color(t.accent_text)
+                    .capture_action(cx.listener(|this, _: &Enter, window, cx| this.head_enter(Field::Tags, window, cx)))
                     .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.tags_key(event, window, cx)))
                     .child(div().flex_1().min_w_0().child(Input::new(&self.tags))),
             )
@@ -1710,39 +1755,45 @@ impl NoteView {
     }
 
     fn title_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        match event.keystroke.key.as_str() {
-            "enter" => {
-                cx.stop_propagation();
-                self.focus_body(window, cx);
+        if self.title.read(cx).is_composing() {
+            return;
+        }
+        if event.keystroke.key == "tab" {
+            cx.stop_propagation();
+            if !event.keystroke.modifiers.shift {
+                self.focus_tags(window, cx);
             }
-            "tab" => {
-                cx.stop_propagation();
-                if !event.keystroke.modifiers.shift {
-                    self.focus_tags(window, cx);
-                }
-            }
-            _ => {}
         }
     }
 
     fn tags_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        match event.keystroke.key.as_str() {
-            "enter" => {
-                cx.stop_propagation();
-                self.flush(cx);
+        if self.tags.read(cx).is_composing() {
+            return;
+        }
+        if event.keystroke.key == "tab" {
+            cx.stop_propagation();
+            self.flush(cx);
+            if event.keystroke.modifiers.shift {
+                self.focus_title(window, cx);
+            } else {
                 self.focus_body(window, cx);
             }
-            "tab" => {
-                cx.stop_propagation();
-                self.flush(cx);
-                if event.keystroke.modifiers.shift {
-                    self.focus_title(window, cx);
-                } else {
-                    self.focus_body(window, cx);
-                }
-            }
-            _ => {}
         }
+    }
+
+    fn head_enter(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
+        let composing = match field {
+            Field::Title => self.title.read(cx).is_composing(),
+            Field::Tags => self.tags.read(cx).is_composing(),
+        };
+        if composing {
+            return;
+        }
+        cx.stop_propagation();
+        if field == Field::Tags {
+            self.flush(cx);
+        }
+        self.focus_body(window, cx);
     }
 
     fn status_line(&self, narrow: bool, cx: &App) -> AnyElement {
@@ -1875,8 +1926,7 @@ impl NoteView {
 }
 
 impl Render for NoteView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.apply_shown(window, cx);
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let body = match self.note.clone() {
             Some(note) => self.open_note(&note, self.width, cx),

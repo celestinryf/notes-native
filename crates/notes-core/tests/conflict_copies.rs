@@ -270,6 +270,34 @@ fn a_linked_file_in_a_notes_folder_folder_gets_its_copy_in_that_folder_with_its_
     assert_eq!(files_in(outside.path()), vec!["todo.txt".to_owned()]);
 }
 
+#[test]
+fn a_typed_title_and_tags_name_the_copy_of_a_linked_file() {
+    let bench = Bench::new();
+    let mut store = bench.open();
+    let outside = temp("notes-outside-");
+    let file = outside.path().join("todo.txt");
+    fs::write(&file, "milk\n").expect("file");
+    let linked = store.link_file(&s(&file), LinkOpts { tags: Some("shop".into()), ..LinkOpts::default() }).expect("link");
+    let copy = store.keep_typed_conflict_copy(&linked.id, "milk\neggs\n", Some("Groceries"), Some("food, home")).expect("copy").expect("found");
+    assert!(copy.title.starts_with("Groceries (conflict "), "{}", copy.title);
+    assert_eq!(copy.tags, vec!["food".to_owned(), "home".to_owned()], "the typed tags, kept in the library");
+    assert_eq!(copy.body, "milk\neggs\n");
+    let cleared = store.keep_typed_conflict_copy(&linked.id, "Shopping list\neggs\n", Some(""), None).expect("copy").expect("found");
+    assert!(cleared.title.starts_with("todo.txt (conflict "), "a linked file with no title goes by its file name: {}", cleared.title);
+    assert_eq!(cleared.tags, vec!["shop".to_owned()]);
+}
+
+#[test]
+fn typed_tags_for_a_note_that_keeps_them_in_its_file_go_into_the_copy_front_matter() {
+    let mut h = Home::new();
+    let note = h.store.create(NoteInput { title: Some("Ideas".to_owned()), body: Some("start\n".to_owned()), ..NoteInput::default() }).expect("note");
+    let copy = h.store.keep_typed_conflict_copy(&note.id, "typed\n", None, Some("idea")).expect("copy").expect("found");
+    assert_eq!(copy.tags, vec!["idea".to_owned()]);
+    assert!(copy.body.starts_with("---\n") && copy.body.ends_with("typed\n"), "{:?}", copy.body);
+    let cleared = h.store.keep_typed_conflict_copy(&note.id, "Shopping list\neggs\n", Some(""), None).expect("copy").expect("found");
+    assert!(cleared.title.starts_with("Shopping list (conflict "), "a cleared title names the copy from the typed text: {}", cleared.title);
+}
+
 const PIECES: [&str; 12] = ["---\n", "tags: [a, b]\n", "tag: x\n", "#idea ", "word ", "\n", "\r\n", "  ", "é", "🙂", "- item\n", "title: T\n"];
 
 fn text_of(parts: &[usize]) -> String {
