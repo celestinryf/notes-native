@@ -1,0 +1,236 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - packaging/**
+      - tools/release/**
+      - Cargo.toml
+      - Cargo.lock
+      - crates/notes-app/Cargo.toml
+      - crates/notes-app/build.rs
+      - crates/notes-app/src/main.rs
+      - crates/notes-app/assets/**
+      - crates/notes-core/assets/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_ABOUT_VERSION: 0.9.3
+  APP_ID: com.celestinryf.notes-native
+  APP_TITLE: Notes Native
+  APP_AUTHORS: Celestin Ryf
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      vpk: ${{ steps.version.outputs.vpk }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: the version from Cargo.toml, and on a tag the tag must match it
+        id: version
+        shell: bash
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = tag ]; then
+            version=$(node tools/release/release.cjs version "$GITHUB_REF_NAME")
+          else
+            version=$(node tools/release/release.cjs version)
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$(node tools/release/release.cjs prerelease)" >> "$GITHUB_OUTPUT"
+          echo "vpk=$(node tools/release/release.cjs velopack)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cargo-about
+      - run: cargo install cargo-about --version "$CARGO_ABOUT_VERSION" --locked --features cli
+      - name: third-party notices, failing for any licence that is not on the list
+        shell: bash
+        run: |
+          cargo about generate --config packaging/about.toml --fail --locked packaging/about.hbs > crates-notices.txt
+          node tools/release/release.cjs assets assets-notices.txt
+          {
+            cat crates-notices.txt
+            printf '\n\nFonts, icons and the KaTeX scripts\n\n'
+            cat assets-notices.txt
+          } > THIRD-PARTY-NOTICES.txt
+      - uses: actions/upload-artifact@v6
+        with:
+          name: notices
+          path: THIRD-PARTY-NOTICES.txt
+          if-no-files-found: error
+
+  windows:
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 75
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      VPK: ${{ needs.prepare.outputs.vpk }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - uses: actions/download-artifact@v6
+        with:
+          name: notices
+          path: dist
+      - run: cargo build --release --locked -p notes-app --bin notes
+      - shell: bash
+        run: cp target/release/notes.exe dist/notes.exe
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet tool install --global vpk --version "$env:VPK"
+      - name: vpk pack
+        run: vpk pack --packId "$env:APP_ID" --packVersion "$env:VERSION" --packDir dist --mainExe notes.exe --packTitle "$env:APP_TITLE" --packAuthors "$env:APP_AUTHORS" --icon packaging/icon.ico --channel win-x64 --shortcuts StartMenuRoot --outputDir releases
+      - name: install silently, start, uninstall, and check that the library was left alone
+        shell: pwsh
+        run: packaging/windows/check-install.ps1 -Releases releases -AppId "$env:APP_ID"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: install-check-windows
+          path: ${{ runner.temp }}/install-check
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-win-x64
+          path: releases
+          if-no-files-found: error
+
+  macos:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            target: aarch64-apple-darwin
+            rid: osx-arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            rid: osx-x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      VPK: ${{ needs.prepare.outputs.vpk }}
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup toolchain install && rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      - uses: actions/download-artifact@v6
+        with:
+          name: notices
+          path: notices
+      - run: cargo build --release --locked -p notes-app --bin notes --target ${{ matrix.target }}
+      - name: the app bundle
+        shell: bash
+        run: |
+          app="dist/$APP_TITLE.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" icon.iconset
+          cp "target/${{ matrix.target }}/release/notes" "$app/Contents/MacOS/notes"
+          cp notices/THIRD-PARTY-NOTICES.txt "$app/Contents/Resources/THIRD-PARTY-NOTICES.txt"
+          sed "s/VERSION/$VERSION/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+          plutil -lint "$app/Contents/Info.plist"
+          for size in 16 32 128 256 512; do
+            sips -z "$size" "$size" packaging/icon-mac.png --out "icon.iconset/icon_${size}x${size}.png" > /dev/null
+            double=$((size * 2))
+            sips -z "$double" "$double" packaging/icon-mac.png --out "icon.iconset/icon_${size}x${size}@2x.png" > /dev/null
+          done
+          iconutil -c icns icon.iconset -o "$app/Contents/Resources/icon.icns"
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet tool install --global vpk --version "$VPK"
+      - name: vpk pack, signed ad hoc as notes-app is
+        shell: bash
+        run: vpk pack --packId "$APP_ID" --packVersion "$VERSION" --packDir "dist/$APP_TITLE.app" --mainExe notes --packTitle "$APP_TITLE" --packAuthors "$APP_AUTHORS" --channel "${{ matrix.rid }}" --runtime "${{ matrix.rid }}" --signAppIdentity - --outputDir releases
+      - name: verify the signature and start the app
+        shell: bash
+        env:
+          NOTES_NO_LOGIN_ITEM: "1"
+        run: |
+          mkdir -p extracted
+          ditto -x -k releases/*-Portable.zip extracted
+          app="extracted/$APP_TITLE.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LSApplicationCategoryType' "$app/Contents/Info.plist")" = public.app-category.productivity
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$VERSION"
+          for args in "--sample" "--dir $RUNNER_TEMP/chosen-library"; do
+            "$app/Contents/MacOS/notes" $args &
+            pid=$!
+            sleep 20
+            if ! kill -0 "$pid" 2> /dev/null; then
+              wait "$pid" || true
+              echo "notes $args ended within 20 seconds instead of staying open" >&2
+              exit 1
+            fi
+            kill "$pid"
+            wait "$pid" || true
+          done
+          test -d "$RUNNER_TEMP/chosen-library"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-${{ matrix.rid }}
+          path: releases
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [prepare, windows, macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: release-*
+          path: out
+          merge-multiple: true
+      - uses: actions/download-artifact@v6
+        with:
+          name: notices
+          path: out
+      - name: SHA-256 sums
+        working-directory: out
+        run: sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: the GitHub release
+        shell: bash
+        run: |
+          notes="Notes Native $VERSION, the native port of Notes. notes-app is still the main app; this port is not finished yet.
+
+          Windows: run the Setup.exe. macOS: open the Setup.pkg (Apple silicon: osx-arm64, Intel: osx-x64). The apps are not signed with a paid certificate, so Windows SmartScreen and macOS Gatekeeper warn the first time.
+
+          Notes Native installs beside notes-app and opens the same library; only one of them can change it at a time."
+          flag=()
+          if [ "$PRERELEASE" = true ]; then flag=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" out/* --title "Notes Native $VERSION" --notes "$notes" --verify-tag "${flag[@]}"
