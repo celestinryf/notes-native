@@ -95,6 +95,9 @@ jobs:
       - run: cargo build --release --locked -p notes-app --bin notes
       - shell: bash
         run: cp target/release/notes.exe dist/notes.exe
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
       - run: dotnet tool install --global vpk --version "$env:VPK"
       - name: vpk pack
         run: vpk pack --packId "$env:APP_ID" --packVersion "$env:VERSION" --packDir dist --mainExe notes.exe --packTitle "$env:APP_TITLE" --packAuthors "$env:APP_AUTHORS" --icon packaging/icon.ico --channel win-x64 --shortcuts StartMenuRoot --outputDir releases
@@ -158,6 +161,9 @@ jobs:
             sips -z "$double" "$double" packaging/icon-mac.png --out "icon.iconset/icon_${size}x${size}@2x.png" > /dev/null
           done
           iconutil -c icns icon.iconset -o "$app/Contents/Resources/icon.icns"
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
       - run: dotnet tool install --global vpk --version "$VPK"
       - name: vpk pack, signed ad hoc as notes-app is
         shell: bash
