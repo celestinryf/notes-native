@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::sync::atomic::Ordering;
 
-use notes_core::dashboard::{CardSize, Dashboard, DashboardItem, DashboardSort, DashboardView, FolderTile, Layout, RECENT_MAX};
+use notes_core::dashboard::{CardSize, Dashboard, DashboardItem, DashboardSort, DashboardView, FolderTile, HomeLook, HomeSection, JumpBack, Layout, RECENT_MAX};
 use notes_core::store::{ListOpts, NoteInput, OutlineRow, Store};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed};
@@ -477,6 +477,58 @@ fn home_sorts_its_notes_by_the_default_view() {
     }
 }
 
+fn edited_first() -> HomeLook {
+    HomeLook { jump_back: JumpBack::Edited, layouts: [(HomeSection::Pinned, Layout::List), (HomeSection::Loose, Layout::Grid)].into() }
+}
+
+#[test]
+fn how_home_looks_is_saved_and_read_back() {
+    let bench = school();
+    let mut store = bench.open();
+    store.set_folder_pinned("work", true).expect("saved");
+    assert_eq!(read(&bench, "dashboards.json").get("home"), None, "a look nobody chose is not written");
+    store.set_home_look(edited_first()).expect("saved");
+    assert_eq!(read(&bench, "dashboards.json")["home"], json!({ "jumpBack": "edited", "layouts": { "pinned": "list", "loose": "grid" } }));
+    store.set_view("school", sorted_by(DashboardSort::Title)).expect("saved");
+    let reopened = bench.open();
+    assert_eq!(*reopened.home_look(), edited_first(), "changing a folder keeps it");
+    assert_eq!(reopened.home(), store.home());
+}
+
+#[test]
+fn a_bad_home_look_keeps_what_can_be_read() {
+    let looks = [
+        (json!(7), HomeLook::default()),
+        (json!({ "jumpBack": "sideways", "layouts": [1] }), HomeLook::default()),
+        (
+            json!({ "jumpBack": "edited", "layouts": { "pinned": "list", "recent": "tiles", "attic": "grid", "loose": 3 } }),
+            HomeLook { jump_back: JumpBack::Edited, layouts: [(HomeSection::Pinned, Layout::List)].into() },
+        ),
+    ];
+    for (raw, expected) in looks {
+        let bench = school();
+        write(&bench, "dashboards.json", &json!({ "home": raw, "folders": { "work": { "pinned": true } } }).to_string());
+        let store = bench.open();
+        assert_eq!(*store.home_look(), expected, "{raw}");
+        assert!(store.folder_settings("work").is_some_and(|f| f.pinned), "the rest of the file still counts");
+    }
+}
+
+#[test]
+fn jump_back_lists_the_notes_opened_or_the_notes_edited() {
+    let bench = school();
+    let mut store = bench.open();
+    let edited = ["deep", "star", "loose", "job", "paint", "a", "c", "b", "p"];
+    assert_eq!(row_ids(&store.home().recent), edited, "nothing was opened yet");
+    store.note_opened("p").expect("saved");
+    store.note_opened("job").expect("saved");
+    assert_eq!(row_ids(&store.home().recent), ["job", "p"]);
+    store.set_home_look(edited_first()).expect("saved");
+    assert_eq!(row_ids(&store.home().recent), edited);
+    assert_eq!(row_ids(&store.home_in(DashboardView::default(), HomeLook::default()).recent), ["job", "p"], "a look for now needs no save");
+    assert_eq!(*store.home_look(), edited_first());
+}
+
 #[test]
 fn a_locked_note_shows_its_title_only() {
     let bench = Bench::new();
@@ -507,6 +559,7 @@ fn a_failed_save_of_dashboards_json_changes_nothing() {
     let before = (read(&bench, "dashboards.json"), store.home(), board(&store, "school"));
     bench.fail_writes(true);
     assert_eq!(store.set_default_view(sorted_by(DashboardSort::Title)).expect_err("refused").code, "EPERM");
+    assert_eq!(store.set_home_look(edited_first()).expect_err("refused").code, "EPERM");
     assert_eq!(store.set_view("school", sorted_by(DashboardSort::Title)).expect_err("refused").code, "EPERM");
     assert_eq!(store.set_order("school", strings(&["b", "c"])).expect_err("refused").code, "EPERM");
     assert_eq!(store.set_folder_pinned("school", true).expect_err("refused").code, "EPERM");

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui_kit::{Bounds, Entity, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size};
 use notes_app::dashboard::{
-    CARD_GAP, DashboardPage, PICTURES_KEPT, PageRow, PreviewText, SORT_LABELS, SORTS, Section, columns, kept_places, moved, notes_count, preview_text, slot_across,
+    CARD_GAP, DashboardPage, JUMP_BACK_ROWS, PICTURES_KEPT, PageRow, PreviewText, SORT_LABELS, SORTS, Section, columns, kept_places, moved, notes_count, preview_text, slot_across,
 };
 use notes_app::library::{LIBRARY_FILE, OpenLibrary, SharedLibrary, open};
 use notes_app::sidebar::View;
@@ -13,7 +13,7 @@ use notes_app::theme::{CARD_LG_W, CARD_MD_W, CARD_SM_W, LIGHT};
 use notes_app::window::{NOT_SAVED, NotesWindow};
 use notes_core::attachments::data_uri;
 use notes_core::bot::ScopeKind;
-use notes_core::dashboard::{CardSize, DashboardSort, DashboardView, Layout};
+use notes_core::dashboard::{CardSize, DashboardSort, DashboardView, HomeSection, JumpBack, Layout};
 use notes_core::store::{NotePatch, Store};
 use serde_json::{Value, json};
 
@@ -540,6 +540,7 @@ fn the_palette_offers_the_other_layout_and_sorts_only_on_a_page(cx: &mut TestApp
             notes_app::commands::commands(&facts).into_iter().filter(|c| c.id.starts_with("dashboard-")).map(|c| c.title).collect::<Vec<_>>()
         })
     };
+    open_note(cx, &window, "b");
     assert_eq!(offered(cx), Vec::<String>::new());
     show(cx, &window, "trips");
     assert_eq!(
@@ -1058,4 +1059,377 @@ fn the_page_has_the_keys_after_a_command_from_the_palette(cx: &mut TestAppContex
     assert_eq!(folder_shown(cx, &window), None);
     press(cx, &primary("t"));
     assert_eq!(window.read_with(cx, |w, _| w.tabs().len()), 1);
+}
+
+fn campus() -> Value {
+    let mut library = trips();
+    let mut plum = note("plum", "Plum jam", "", "Two kilos.", 12, 8);
+    plum["pinned"] = json!(true);
+    let mut loose = vec![note("todo", "To do", "", "Call the hut.", 9, 6), note("ideas", "Ideas", "", "A map on the wall.", 8, 7), plum];
+    for note in &mut loose {
+        note["folderId"] = Value::Null;
+    }
+    library = with_notes(library, loose);
+    library["settings"] = json!({ "panes": { "left": { "ids": ["north"], "current": "north" } } });
+    library
+}
+
+fn without_open_note(mut library: Value) -> Value {
+    library["settings"] = json!({});
+    library
+}
+
+fn on_home(cx: &mut VisualTestContext, window: &Entity<NotesWindow>) -> bool {
+    page(cx, window).read_with(cx, |p, _| p.is_home())
+}
+
+fn headings(cx: &mut VisualTestContext, window: &Entity<NotesWindow>) -> Vec<Section> {
+    page(cx, window).read_with(cx, |p, _| p.rows().iter().filter_map(|row| if let PageRow::Heading(section) = row { Some(*section) } else { None }).collect())
+}
+
+fn top(cx: &mut VisualTestContext, selector: &str) -> Pixels {
+    bounds(cx, selector).top()
+}
+
+#[gpui_kit::test]
+fn the_app_opens_on_home_with_no_last_note(cx: &mut TestAppContext) {
+    let (cx, window, _dir) = start(cx, without_open_note(campus()));
+    assert!(on_home(cx, &window));
+    assert!(drawn(cx, "dashboard").is_some());
+    assert!(drawn(cx, "note-view").is_none());
+    assert_eq!(folder_shown(cx, &window), None);
+    press(cx, "enter");
+    assert_eq!(note_shown(cx, &window).as_deref(), Some("b"), "the page has the keys from the start");
+}
+
+#[gpui_kit::test]
+fn the_app_opens_on_the_last_note_when_there_is_one(cx: &mut TestAppContext) {
+    let (cx, window, _dir) = start(cx, campus());
+    assert!(!on_home(cx, &window));
+    assert_eq!(note_shown(cx, &window).as_deref(), Some("north"));
+}
+
+#[gpui_kit::test]
+fn the_app_opens_on_home_when_the_last_note_is_gone(cx: &mut TestAppContext) {
+    let mut library = campus();
+    library["settings"]["panes"]["left"] = json!({ "ids": ["lost"], "current": "lost" });
+    let (cx, window, _dir) = start(cx, library);
+    assert!(on_home(cx, &window));
+}
+
+#[gpui_kit::test]
+fn home_has_its_sections_in_order(cx: &mut TestAppContext) {
+    let (cx, window, _dir) = start(cx, without_open_note(campus()));
+    assert_eq!(headings(cx, &window), [Section::Recent, Section::Pinned, Section::Dashboards, Section::Loose]);
+    assert_eq!(ids(cx, &window, Section::Pinned), ["plum", "star"]);
+    assert_eq!(ids(cx, &window, Section::Dashboards), ["empty", "trips"]);
+    assert_eq!(ids(cx, &window, Section::Loose), ["todo", "ideas"]);
+    let tops = ["dash-title", "dash-controls", "dash-heading-recent", "dash-heading-pinned", "dash-heading-dashboards"].map(|selector| top(cx, selector));
+    assert!(tops.is_sorted(), "{tops:?}");
+    assert!(drawn(cx, "dash-tile-trips").is_some());
+    assert!(drawn(cx, "dash-path").is_none());
+    assert!(drawn(cx, "dash-layout").is_none(), "each section has its own switch");
+}
+
+#[gpui_kit::test]
+fn an_empty_section_of_home_is_hidden(cx: &mut TestAppContext) {
+    let (cx, window, _dir) = start(cx, trips());
+    assert_eq!(headings(cx, &window), [Section::Recent, Section::Pinned, Section::Dashboards], "every note is in a folder");
+    let mut library = without_open_note(campus());
+    library["folders"] = json!([]);
+    library["notes"] = json!([library["notes"].as_array().and_then(|notes| notes.iter().find(|n| n["id"] == "todo").cloned())]);
+    let dir = tempfile::tempdir().expect("a scratch folder");
+    write(dir.path(), &library);
+    let (mut cx, page, _library) = home_alone(cx, writable(dir.path()));
+    let left = page.read_with(&cx, |p, _| p.rows().iter().filter(|row| matches!(row, PageRow::Heading(_))).copied().collect::<Vec<_>>());
+    assert_eq!(left, [PageRow::Heading(Section::Recent), PageRow::Heading(Section::Loose)]);
+    assert!(drawn(&mut cx, "dash-heading-pinned").is_none());
+}
+
+fn home_alone(cx: &mut TestAppContext, opened: OpenLibrary) -> (VisualTestContext, Entity<DashboardPage>, SharedLibrary) {
+    let (cx, page, library) = page_alone(cx, opened, "none");
+    let mut cx = cx;
+    page.update(&mut cx, |p, cx| p.show_home(cx));
+    cx.run_until_parked();
+    (cx, page, library)
+}
+
+#[gpui_kit::test]
+fn a_new_library_says_what_home_is_for(cx: &mut TestAppContext) {
+    let (cx, window, _dir) = start(cx, json!({ "schemaVersion": 1, "settings": {}, "folders": [], "vaults": [], "notes": [] }));
+    assert!(on_home(cx, &window));
+    assert_eq!(headings(cx, &window), []);
+    assert!(top(cx, "dash-empty") >= bounds(cx, "dash-title").bottom(), "the line is under the title");
+    assert!(drawn(cx, "dash-controls").is_none(), "there is nothing to size or sort");
+    assert_eq!(page(cx, &window).read_with(cx, |p, _| p.empty_text()), "Notes you open show up here.");
+    let about_the_page = window.update_in(cx, |w, window, cx| {
+        let facts = w.facts(window, cx);
+        notes_app::commands::commands(&facts).into_iter().filter(|c| c.id.starts_with("dashboard-")).count()
+    });
+    assert_eq!(about_the_page, 0, "nor from the palette");
+}
+
+#[gpui_kit::test]
+fn home_offers_a_sort_only_with_notes_to_sort(cx: &mut TestAppContext) {
+    let mut library = trips();
+    for note in library["notes"].as_array_mut().into_iter().flatten() {
+        note["pinned"] = json!(false);
+    }
+    let (cx, window, _dir) = start(cx, library);
+    assert_eq!(headings(cx, &window), [Section::Recent, Section::Dashboards]);
+    assert!(drawn(cx, "dash-sort-trigger").is_none(), "the last notes and the dashboards have an order of their own");
+    assert!(drawn(cx, "dash-size").is_some());
+    let sorts = window.update_in(cx, |w, window, cx| {
+        let facts = w.facts(window, cx);
+        notes_app::commands::commands(&facts).into_iter().filter(|c| c.id.starts_with("dashboard-sort")).count()
+    });
+    assert_eq!(sorts, 0);
+    show(cx, &window, "trips");
+    assert!(drawn(cx, "dash-sort-trigger").is_some());
+}
+
+#[gpui_kit::test]
+fn the_keys_stay_on_home_when_the_sort_goes_away(cx: &mut TestAppContext) {
+    let (cx, window, _dir) = start(cx, trips());
+    click(cx, "dash-sort-trigger");
+    press(cx, "down enter");
+    click(cx, "dash-sort-trigger");
+    assert!(drawn(cx, "dash-sort-menu").is_some());
+    window.update_in(cx, |w, window, cx| w.trash_note("star", window, cx));
+    cx.run_until_parked();
+    assert!(drawn(cx, "dash-sort-trigger").is_none(), "nothing is pinned any more");
+    let sort = page(cx, &window).read_with(cx, |p, _| p.sort_menu().clone());
+    assert!(!sort.read_with(cx, |sort, _| sort.is_open()));
+    press(cx, "enter");
+    assert_eq!(note_shown(cx, &window).as_deref(), Some("b"));
+}
+
+#[gpui_kit::test]
+fn home_as_lists_with_nothing_to_sort_draws_no_controls(cx: &mut TestAppContext) {
+    let mut library = trips();
+    library["notes"] = json!([note("b", "Bread", "trips", "Flour.", 1, 1)]);
+    let (cx, window, _dir) = start(cx, library);
+    assert!(drawn(cx, "dash-controls").is_some());
+    change(cx, &window, |p, cx| p.set_layout(Layout::List, cx));
+    assert!(drawn(cx, "dash-controls").is_none());
+}
+
+#[gpui_kit::test]
+fn a_hidden_list_comes_back_for_another_view_while_home_stays(cx: &mut TestAppContext) {
+    let (cx, window, _dir) = start(cx, trips());
+    run(cx, &window, "list");
+    assert!(drawn(cx, "note-list").is_none());
+    click(cx, "view-trash");
+    assert!(on_home(cx, &window));
+    assert!(drawn(cx, "note-list").is_some(), "the view that was picked is in sight");
+    click(cx, "view-all");
+    assert!(drawn(cx, "note-list").is_none());
+}
+
+#[gpui_kit::test]
+fn a_note_opens_from_each_section_and_a_dashboard_opens_its_page(cx: &mut TestAppContext) {
+    let (cx, window, _dir) = start(cx, without_open_note(campus()));
+    for (card, id) in [("dash-recent-b", "b"), ("dash-pinned-star", "star")] {
+        click(cx, card);
+        assert_eq!(note_shown(cx, &window).as_deref(), Some(id));
+        run(cx, &window, "go-home");
+        assert!(on_home(cx, &window));
+    }
+    change(cx, &window, |p, cx| p.set_layout(Layout::List, cx));
+    click_with(cx, "dash-loose-todo", PRIMARY);
+    assert_eq!(note_shown(cx, &window).as_deref(), Some("todo"));
+    assert_eq!(window.read_with(cx, |w, _| w.tabs().len()), 2, "a primary click opens a new tab");
+    run(cx, &window, "go-home");
+    click(cx, "dash-dashboards-trips");
+    assert_eq!(folder_shown(cx, &window).as_deref(), Some("trips"));
+    assert_eq!(window.read_with(cx, |w, cx| w.sidebar().read(cx).view().clone()), View::Folder("trips".to_owned()));
+}
+
+#[gpui_kit::test]
+fn jump_back_in_switches_between_opened_and_edited_and_is_kept(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("a scratch folder");
+    write(dir.path(), &without_open_note(campus()));
+    let mut opened = writable(dir.path());
+    opened.store.note_opened("star").expect("recorded");
+    opened.store.note_opened("snow").expect("recorded");
+    let (cx, window) = window_on(cx, opened);
+    assert_eq!(ids(cx, &window, Section::Recent), ["snow", "star"]);
+    click(cx, "dash-jump-edited");
+    assert_eq!(ids(cx, &window, Section::Recent)[..3], ["b", "c", "a"]);
+    assert_eq!(Store::new(dir.path()).load().home_look().jump_back, JumpBack::Edited);
+    click(cx, "dash-jump-opened");
+    assert_eq!(ids(cx, &window, Section::Recent), ["snow", "star"]);
+    assert_eq!(Store::new(dir.path()).load().home_look().jump_back, JumpBack::Opened);
+}
+
+#[gpui_kit::test]
+fn jump_back_in_is_one_row_of_cards_or_a_short_list(cx: &mut TestAppContext) {
+    let more = (0..12).map(|i| note(&format!("n{i}"), &format!("Note {i}"), "trips", "", 60, 60)).collect();
+    let (cx, window, _dir) = start(cx, with_notes(trips(), more));
+    let shown = |cx: &mut VisualTestContext| {
+        page(cx, &window).read_with(cx, |p, _| {
+            let cells = p.rows().iter().filter_map(|row| if let PageRow::Cells { section: Section::Recent, len, .. } = row { Some(*len) } else { None });
+            cells.collect::<Vec<_>>()
+        })
+    };
+    let [across] = shown(cx)[..] else { panic!("one row of cards") };
+    assert!(across > 1);
+    click(cx, "dash-list-recent");
+    assert_eq!(shown(cx), [1; JUMP_BACK_ROWS]);
+    change(cx, &window, |p, cx| p.set_size(CardSize::Large, cx));
+    assert_eq!(shown(cx), [1; JUMP_BACK_ROWS], "the size of the cards is not about the list");
+}
+
+#[gpui_kit::test]
+fn each_section_of_home_switches_between_cards_and_rows_on_its_own(cx: &mut TestAppContext) {
+    let (cx, window, dir) = start(cx, without_open_note(campus()));
+    click(cx, "dash-list-pinned");
+    let row = bounds(cx, "dash-pinned-star").size;
+    assert_eq!(row.height, px(32.0));
+    assert_eq!(bounds(cx, "dash-recent-b").size.width, CARD_MD_W);
+    assert_eq!(bounds(cx, "dash-dashboards-trips").size.width, CARD_MD_W);
+    let saved = Store::new(dir.path()).load();
+    assert_eq!(saved.home_look().layouts, [(HomeSection::Pinned, Layout::List)].into());
+    assert_eq!(saved.view_of("trips").layout, Layout::Grid, "a folder keeps its own layout");
+    assert!(drawn(cx, "dash-size").is_some(), "the other sections still have cards");
+    run(cx, &window, "dashboard-list");
+    for section in [Section::Recent, Section::Pinned, Section::Dashboards, Section::Loose] {
+        assert_eq!(page(cx, &window).read_with(cx, |p, _| p.layout_of(section)), Layout::List, "the command is for the whole page");
+    }
+    assert!(drawn(cx, "dash-size").is_none());
+    click(cx, "dash-grid-pinned");
+    assert_eq!(bounds(cx, "dash-pinned-star").size.width, CARD_MD_W);
+}
+
+#[gpui_kit::test]
+fn the_size_and_sort_of_home_are_the_ones_a_folder_starts_with(cx: &mut TestAppContext) {
+    let (cx, window, dir) = start(cx, without_open_note(campus()));
+    click(cx, "dash-small");
+    assert_eq!(bounds(cx, "dash-pinned-star").size.width, CARD_SM_W);
+    click(cx, "dash-sort-trigger");
+    assert!(drawn(cx, "dash-sort-option-4").is_some());
+    assert!(drawn(cx, "dash-sort-option-5").is_none(), "there is no manual order on Home");
+    click(cx, "dash-sort-option-3");
+    assert_eq!(ids(cx, &window, Section::Loose), ["ideas", "todo"]);
+    assert_eq!(ids(cx, &window, Section::Pinned), ["plum", "star"]);
+    let kept = DashboardView { size: CardSize::Small, sort: DashboardSort::Title, ..DashboardView::default() };
+    assert_eq!(Store::new(dir.path()).load().default_view(), kept);
+    show(cx, &window, "trips");
+    assert_eq!(page(cx, &window).read_with(cx, |p, _| p.view()), kept);
+    click(cx, "dash-sort-trigger");
+    assert!(drawn(cx, "dash-sort-option-5").is_some(), "a folder still has one");
+}
+
+#[gpui_kit::test]
+fn home_offers_the_commands_that_do_something_there(cx: &mut TestAppContext) {
+    let (cx, window, _dir) = start(cx, without_open_note(campus()));
+    let offered = |cx: &mut VisualTestContext| {
+        window.update_in(cx, |w, window, cx| {
+            let facts = w.facts(window, cx);
+            notes_app::commands::commands(&facts).into_iter().map(|c| c.title).filter(|t| t.starts_with("Show as") || t.contains("manual")).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(offered(cx), ["Show as list"]);
+    click(cx, "dash-list-pinned");
+    assert_eq!(offered(cx), ["Show as grid", "Show as list"], "some of each");
+    run(cx, &window, "dashboard-list");
+    assert_eq!(offered(cx), ["Show as grid"]);
+}
+
+#[gpui_kit::test]
+fn go_to_home_has_a_command_and_a_key(cx: &mut TestAppContext) {
+    let (cx, window, _dir) = start(cx, campus());
+    run(cx, &window, "go-home");
+    assert!(on_home(cx, &window));
+    press(cx, &primary("w"));
+    assert_eq!(note_shown(cx, &window).as_deref(), Some("north"), "closing goes back to the note");
+    show(cx, &window, "trips");
+    press(cx, &primary("shift-h"));
+    assert!(on_home(cx, &window), "from a folder");
+    assert_eq!(window.read_with(cx, |w, cx| w.sidebar().read(cx).view().clone()), View::All);
+    press(cx, "enter");
+    assert_eq!(note_shown(cx, &window).as_deref(), Some("b"), "the page has the keys");
+    press(cx, &primary("shift-h"));
+    assert!(on_home(cx, &window), "from a note");
+}
+
+#[gpui_kit::test]
+fn typing_is_saved_before_home_covers_the_note(cx: &mut TestAppContext) {
+    let (cx, window, dir) = start(cx, trips());
+    open_note(cx, &window, "b");
+    type_in(cx, &window, " And salt.");
+    press(cx, &primary("shift-h"));
+    assert!(on_home(cx, &window));
+    assert_eq!(Store::new(dir.path()).load().get("b").map(|n| n.body.clone()).as_deref(), Some("Flour and water. And salt."));
+}
+
+#[gpui_kit::test]
+fn another_view_keeps_home_while_no_note_is_behind_it(cx: &mut TestAppContext) {
+    let (cx, window, _dir) = start(cx, trips());
+    click(cx, "view-pinned");
+    assert!(on_home(cx, &window), "there is no note to go back to");
+    run(cx, &window, "go-all");
+    assert!(on_home(cx, &window));
+    open_note(cx, &window, "b");
+    run(cx, &window, "go-home");
+    click(cx, "view-pinned");
+    assert_eq!(note_shown(cx, &window).as_deref(), Some("b"));
+}
+
+#[gpui_kit::test]
+fn a_read_only_library_changes_home_for_now_and_writes_nothing(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("a scratch folder");
+    write(dir.path(), &trips());
+    let (cx, window) = window_on(cx, open_at(dir.path(), NOW));
+    let refused = |cx: &mut VisualTestContext| window.read_with(cx, |w, _| w.library().disk.as_ref().map(|disk| disk.refused()).unwrap_or_default());
+    let before = refused(cx);
+    click(cx, "dash-jump-edited");
+    click(cx, "dash-list-pinned");
+    click(cx, "dash-small");
+    let now = |cx: &mut VisualTestContext| page(cx, &window).read_with(cx, |p, _| (p.jump_back(), p.layout_of(Section::Pinned), p.view().size));
+    assert_eq!(now(cx), (JumpBack::Edited, Layout::List, CardSize::Small));
+    show(cx, &window, "trips");
+    assert_eq!(page(cx, &window).read_with(cx, |p, _| (p.view().size, p.layout_of(Section::Pinned))), (CardSize::Small, Layout::Grid));
+    run(cx, &window, "go-home");
+    assert_eq!(now(cx), (JumpBack::Edited, Layout::List, CardSize::Small));
+    assert_eq!(refused(cx), before, "no write was even tried");
+}
+
+#[gpui_kit::test]
+fn a_change_to_home_that_cannot_be_saved_says_so_and_stays_as_it_was(cx: &mut TestAppContext) {
+    let (cx, window, dir) = start(cx, trips());
+    std::fs::create_dir(dir.path().join("dashboards.json")).expect("a folder in the file's place");
+    for button in ["dash-jump-edited", "dash-list-pinned", "dash-small"] {
+        window.update(cx, |w, cx| w.show_toast("before", None, cx));
+        click(cx, button);
+        assert!(toast(cx, &window).is_some_and(|m| m.starts_with("Could not save how this page looks: ")), "{button}");
+    }
+    let look = page(cx, &window).read_with(cx, |p, _| (p.jump_back(), p.layout_of(Section::Pinned), p.view()));
+    assert_eq!(look, (JumpBack::Opened, Layout::Grid, DashboardView::default()));
+}
+
+#[gpui_kit::test]
+fn home_follows_the_library(cx: &mut TestAppContext) {
+    let (cx, window, _dir) = start(cx, without_open_note(campus()));
+    window.update_in(cx, |w, window, cx| w.trash_note("todo", window, cx));
+    cx.run_until_parked();
+    assert_eq!(ids(cx, &window, Section::Loose), ["ideas"]);
+    assert!(on_home(cx, &window));
+}
+
+#[gpui_kit::test]
+fn a_switch_far_down_home_stays_in_sight(cx: &mut TestAppContext) {
+    let mut more: Vec<Value> = (0..60).map(|i| note(&format!("n{i:02}"), &format!("Day {i:02}"), "", "x", 60, 60 + i)).collect();
+    for note in &mut more {
+        note["folderId"] = Value::Null;
+        note["pinned"] = json!(true);
+    }
+    let (cx, window, _dir) = start(cx, with_notes(trips(), more));
+    let over = bounds(cx, "dash-items").center();
+    while drawn(cx, "dash-list-dashboards").is_none_or(|b| b.bottom() > px(980.0)) {
+        wheel(cx, over, px(-300.0));
+    }
+    click(cx, "dash-list-dashboards");
+    assert!(drawn(cx, "dash-grid-dashboards").is_some_and(|b| b.top() > px(0.0) && b.bottom() < px(1000.0)));
+    assert!(page(cx, &window).read_with(cx, |p, _| p.first_in_sight()).is_some_and(|(_, start)| start > 0));
 }

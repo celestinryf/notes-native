@@ -6,7 +6,9 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use super::{FolderNode, OutlineRow, Store, StoreError, StoreResult, row_body};
-use crate::dashboard::{DASHBOARDS_FILE, Dashboard, DashboardItem, DashboardSort, DashboardView, Dashboards, FolderSettings, FolderTile, Home, RECENT_FILE, RECENT_MAX, Recent};
+use crate::dashboard::{
+    DASHBOARDS_FILE, Dashboard, DashboardItem, DashboardSort, DashboardView, Dashboards, FolderSettings, FolderTile, Home, HomeLook, JumpBack, RECENT_FILE, RECENT_MAX, Recent,
+};
 use crate::model::Note;
 use crate::sorting::{SortKey, Sortable, sort_notes};
 use crate::text::derive_title;
@@ -177,6 +179,18 @@ impl Store {
         self.change_dashboards(|d| d.default_view = view)
     }
 
+    pub fn default_view(&self) -> DashboardView {
+        self.dashboards.value.default_view
+    }
+
+    pub fn set_home_look(&mut self, look: HomeLook) -> StoreResult<()> {
+        self.change_dashboards(|d| d.home = look)
+    }
+
+    pub fn home_look(&self) -> &HomeLook {
+        &self.dashboards.value.home
+    }
+
     pub fn set_view(&mut self, folder_id: &str, view: DashboardView) -> StoreResult<bool> {
         self.change_folder_settings(folder_id, |f| f.view = Some(view))
     }
@@ -319,13 +333,20 @@ impl Store {
     }
 
     pub fn home(&self) -> Home {
-        let view = self.dashboards.value.default_view;
+        self.home_in(self.default_view(), self.home_look().clone())
+    }
+
+    pub fn home_in(&self, view: DashboardView, look: HomeLook) -> Home {
         let ranks = self.opened_ranks();
+        let recent = match look.jump_back {
+            JumpBack::Opened => self.recent_rows(&ranks, None),
+            JumpBack::Edited => self.recent_rows(&HashMap::new(), None),
+        };
         let listed = self.library.notes.iter().filter(|n| !n.is_trashed()).map(|n| Self::note_entry(n, &ranks));
         let (pinned, rest): (Vec<Entry>, Vec<Entry>) = listed.partition(Sortable::pinned);
         let loose = rest.into_iter().filter(|e| matches!(e, Entry::Note { note, .. } if note.folder_id.is_none())).collect();
         let mut dashboards: Vec<FolderTile> = self.folder_tree().into_iter().map(|node| self.tile(node)).collect();
         dashboards.sort_by_key(|tile| Reverse(tile.pinned));
-        Home { view, recent: self.recent_rows(&ranks, None), pinned: self.arranged_rows(pinned, view.sort), dashboards, loose: self.arranged_rows(loose, view.sort) }
+        Home { view, look, recent, pinned: self.arranged_rows(pinned, view.sort), dashboards, loose: self.arranged_rows(loose, view.sort) }
     }
 }

@@ -369,6 +369,7 @@ fn the_registry_holds_each_command_once_in_notes_app_order() {
             "list",
             "new-tab",
             "close-tab",
+            "go-home",
             "go-all",
             "go-pinned",
             "go-reminders",
@@ -415,7 +416,7 @@ fn the_registry_holds_each_command_once_in_notes_app_order() {
     assert_eq!(order[3..], ["github", "githubSignOut", "save-version"]);
     assert_eq!(lookup("githubSignOut", &signed).map(|(c, ok)| (c.act, ok, c.title)), Some((Act::GithubSignOut, true, "Sign out of GitHub".to_owned())));
     assert_eq!(lookup("sync", &syncing).map(|(c, ok)| (c.act, ok)), Some((Act::Sync, true)));
-    assert!(commands(&sample_facts()).iter().any(|c| c.id == "historyBtn" && c.title == "Earlier versions…" && c.keys == "Ctrl+Shift+H"));
+    assert!(commands(&sample_facts()).iter().any(|c| c.id == "historyBtn" && c.title == "Earlier versions…" && c.keys == "Ctrl+Shift+Y"));
     assert!(commands(&sample_facts()).iter().any(|c| c.id == "historyKeepBtn" && c.title == "Keep out of history"));
     let kept = Facts { keep_out: Some(true), ..sample_facts() };
     assert!(commands(&kept).iter().any(|c| c.id == "historyKeepBtn" && c.title == "Record in history again"));
@@ -425,7 +426,8 @@ fn the_registry_holds_each_command_once_in_notes_app_order() {
     let coding = Facts { code_at_caret: true, ..sample_facts() };
     assert!(commands(&coding).iter().any(|c| c.act == Act::CopyCode && c.title == "Copy code block" && c.keys == "Ctrl+Shift+C"));
     assert_eq!(keyed("c", Chord { secondary: true, shift: true, alt: false }), Some("copy-code"));
-    assert_eq!(keyed("h", Chord { secondary: true, shift: true, alt: false }), Some("historyBtn"));
+    assert_eq!(keyed("y", Chord { secondary: true, shift: true, alt: false }), Some("historyBtn"));
+    assert_eq!(keyed("h", Chord { secondary: true, shift: true, alt: false }), Some("go-home"), "Home took the key notes-app gives to earlier versions");
 }
 
 #[gpui_kit::test]

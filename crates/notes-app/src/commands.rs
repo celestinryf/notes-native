@@ -1,4 +1,4 @@
-use notes_core::dashboard::{DashboardSort, DashboardView, Layout};
+use notes_core::dashboard::{DashboardSort, Layout};
 use notes_core::menu_commands::{menu_command, menu_command_list};
 use notes_core::palette::PaletteCommand;
 
@@ -12,6 +12,7 @@ pub enum Act {
     NewTab,
     CloseTab,
     Go(View),
+    GoHome,
     Palette,
     SwitchView,
     Library,
@@ -63,6 +64,14 @@ pub struct FolderFact {
     pub book: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageFact {
+    pub home: bool,
+    pub grid: bool,
+    pub list: bool,
+    pub sort: Option<DashboardSort>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Facts {
     pub sidebar_docked: bool,
@@ -85,8 +94,10 @@ pub struct Facts {
     pub note_file: bool,
     pub trash_label: String,
     pub file_manager: &'static str,
-    pub dashboard: Option<DashboardView>,
+    pub dashboard: Option<PageFact>,
 }
+
+pub const HISTORY_KEYS: &str = "Ctrl+Shift+Y";
 
 pub struct Spec {
     pub id: &'static str,
@@ -122,14 +133,17 @@ const fn dashboard_sort(id: &'static str, title: fn(&Facts) -> String, ok: fn(&F
 }
 
 fn other_layout(facts: &Facts, layout: Layout) -> bool {
-    facts.dashboard.is_some_and(|view| view.layout != layout)
+    facts.dashboard.is_some_and(|page| match layout {
+        Layout::Grid => page.list,
+        Layout::List => page.grid,
+    })
 }
 
 fn other_sort(facts: &Facts, sort: DashboardSort) -> bool {
-    facts.dashboard.is_some_and(|view| view.sort != sort)
+    facts.dashboard.is_some_and(|page| page.sort.is_some_and(|now| now != sort) && !(page.home && sort == DashboardSort::Manual))
 }
 
-pub const REGISTRY: [Entry; 38] = [
+pub const REGISTRY: [Entry; 39] = [
     Entry::One(Spec {
         id: "filter-list",
         group: "Go to",
@@ -224,7 +238,7 @@ pub const REGISTRY: [Entry; 38] = [
         id: "historyBtn",
         group: "This note",
         icon: "icons/history.svg",
-        keys: "Ctrl+Shift+H",
+        keys: HISTORY_KEYS,
         keywords: "",
         title: |_| "Earlier versions…".to_owned(),
         ok: |f| f.note_history,
@@ -369,6 +383,16 @@ pub const REGISTRY: [Entry; 38] = [
         |f| other_sort(f, DashboardSort::Manual),
         || Act::DashboardSort(DashboardSort::Manual),
     ),
+    Entry::One(Spec {
+        id: "go-home",
+        group: "Go to",
+        icon: "icons/house.svg",
+        keys: "Ctrl+Shift+H",
+        keywords: "start welcome recent dashboards jump back in",
+        title: |_| "Go to Home".to_owned(),
+        ok: always,
+        act: || Act::GoHome,
+    }),
     Entry::One(Spec {
         id: "go-all",
         group: "Go to",

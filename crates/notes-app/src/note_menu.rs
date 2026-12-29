@@ -3,6 +3,7 @@ use notes_core::recycle_bin::system_bin_of;
 use notes_core::text::truncate;
 
 use crate::band::Os;
+use crate::commands::HISTORY_KEYS;
 use crate::menu::MenuItem;
 use crate::note_list::key_text;
 
@@ -126,7 +127,7 @@ pub fn menu_groups(facts: &MenuFacts, os: Os) -> Vec<Vec<MenuItem>> {
         note.push(item("pinBtn", "icons/star.svg", pin_title(facts.pinned), "Ctrl+D", os));
     }
     if facts.history {
-        note.push(item("historyBtn", "icons/history.svg", "Earlier versions…", "Ctrl+Shift+H", os));
+        note.push(item("historyBtn", "icons/history.svg", "Earlier versions…", HISTORY_KEYS, os));
     }
     if let Some(on) = facts.keep_out {
         note.push(item("historyKeepBtn", if on { "icons/eye.svg" } else { "icons/eye-off.svg" }, keep_out_title(on), "", os));

@@ -52,6 +52,16 @@ impl Dropdown {
         }
     }
 
+    pub fn options(&self) -> &'static [&'static str] {
+        self.options
+    }
+
+    pub fn set_options(&mut self, options: &'static [&'static str], cx: &mut Context<Self>) {
+        self.options = options;
+        self.chosen = self.chosen.min(options.len().saturating_sub(1));
+        cx.notify();
+    }
+
     pub fn is_open(&self) -> bool {
         self.open
     }

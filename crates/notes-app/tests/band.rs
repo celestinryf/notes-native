@@ -29,12 +29,13 @@ fn open(cx: &mut TestAppContext, os: Os, decorated: Decorated) -> (&mut VisualTe
     let calls = Calls::default();
     let record = calls.clone();
     let library = open_read_only(dir.path());
-    let (_view, cx) = cx.add_window_view(move |window, cx| NotesWindow::new(library, window, cx).for_os(os).with_window_calls(move |call, _| record.borrow_mut().push(call)));
+    let (view, cx) = cx.add_window_view(move |window, cx| NotesWindow::new(library, window, cx).for_os(os).with_window_calls(move |call, _| record.borrow_mut().push(call)));
     if let Decorated::ByTheApp = decorated {
         let handle = cx.update(|window, _| window.window_handle());
         cx.simulate_window_decorations_change(handle, Decorations::Client { tiling: Tiling::default() });
     }
     cx.simulate_resize(size(px(WIDTH), px(HEIGHT)));
+    view.update_in(cx, |w, window, cx| w.close_dashboard(window, cx));
     cx.run_until_parked();
     (cx, calls, dir)
 }

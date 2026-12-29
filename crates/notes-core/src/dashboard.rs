@@ -59,6 +59,10 @@ fn known<T: DeserializeOwned>(raw: &Map<String, Value>, key: &str) -> Option<T> 
     T::deserialize(field(raw, key)).ok()
 }
 
+fn read_as<T: DeserializeOwned>(raw: Value) -> Option<T> {
+    serde_json::from_value(raw).ok()
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct FolderSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -86,10 +90,55 @@ impl FolderSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum JumpBack {
+    #[default]
+    Opened,
+    Edited,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HomeSection {
+    Recent,
+    Pinned,
+    Dashboards,
+    Loose,
+}
+
+impl HomeSection {
+    pub const ALL: [Self; 4] = [Self::Recent, Self::Pinned, Self::Dashboards, Self::Loose];
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HomeLook {
+    pub jump_back: JumpBack,
+    pub layouts: BTreeMap<HomeSection, Layout>,
+}
+
+impl HomeLook {
+    fn from_value(raw: &Value) -> Option<Self> {
+        let raw = raw.as_object()?;
+        let layouts = raw.get("layouts").and_then(Value::as_object);
+        Some(Self {
+            jump_back: known(raw, "jumpBack").unwrap_or_default(),
+            layouts: layouts.into_iter().flatten().filter_map(|(section, layout)| Some((read_as(section.as_str().into())?, read_as(layout.clone())?))).collect(),
+        })
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Dashboards {
     #[serde(rename = "default")]
     pub default_view: DashboardView,
+    #[serde(skip_serializing_if = "HomeLook::is_default")]
+    pub home: HomeLook,
     pub folders: BTreeMap<String, FolderSettings>,
 }
 
@@ -97,12 +146,13 @@ impl Dashboards {
     pub fn parse(text: &str) -> Option<Self> {
         let raw: Value = serde_json::from_str(text).ok().filter(Value::is_object)?;
         let default_view = raw.get("default").and_then(|v| DashboardView::from_value(v, DashboardView::default())).unwrap_or_default();
+        let home = raw.get("home").and_then(HomeLook::from_value).unwrap_or_default();
         let folders = raw
             .get("folders")
             .and_then(Value::as_object)
             .map(|all| all.iter().filter_map(|(id, f)| Some((id.clone(), FolderSettings::from_value(f, default_view)?))).collect())
             .unwrap_or_default();
-        Some(Self { default_view, folders })
+        Some(Self { default_view, home, folders })
     }
 
     pub fn keep_only(&mut self, folders: &HashSet<&str>, notes: &HashSet<&str>) {
@@ -175,6 +225,7 @@ pub struct Dashboard {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Home {
     pub view: DashboardView,
+    pub look: HomeLook,
     pub recent: Vec<OutlineRow>,
     pub pinned: Vec<OutlineRow>,
     pub dashboards: Vec<FolderTile>,

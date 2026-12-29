@@ -298,7 +298,7 @@ fn restore_is_refused_when_another_note_is_open_and_history_is_refused_for_trash
     let body = cx.debug_bounds("note-body").expect("the note body");
     cx.simulate_click(body.center(), Modifiers::default());
     cx.run_until_parked();
-    let shortcut = if cx.update(|_, cx| cx.platform_info().is_mac()) { "cmd-shift-h" } else { "ctrl-shift-h" };
+    let shortcut = if cx.update(|_, cx| cx.platform_info().is_mac()) { "cmd-shift-y" } else { "ctrl-shift-y" };
     cx.simulate_keystrokes(shortcut);
     cx.run_until_parked();
     assert!(!window.read_with(cx, |w, cx| w.note_history().read(cx).is_open()));
