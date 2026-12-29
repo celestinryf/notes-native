@@ -4,6 +4,9 @@ pub const USAGE: &str = "usage: notes [--dir <path> | --sample] [--hidden]\n    
 pub const CTL: &str = "ctl";
 pub const HIDDEN: &str = "--hidden";
 pub const SAMPLE: &str = "--sample";
+pub const INSTALLER_RUN: &str = "--veloapp-";
+pub const CRASH_TEST: &str = "--crash-test";
+pub const CRASH_TEST_IN_BACKGROUND: &str = "--crash-test-in-background";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Launch {
@@ -29,6 +32,25 @@ pub fn ctl(args: &[String]) -> Option<&[String]> {
         Some((first, rest)) if first == CTL => Some(rest),
         _ => None,
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrashTest {
+    Main,
+    Background,
+}
+
+pub fn crash_test(args: &[String]) -> Option<(CrashTest, &[String])> {
+    let (first, rest) = args.split_first()?;
+    match first.as_str() {
+        CRASH_TEST => Some((CrashTest::Main, rest)),
+        CRASH_TEST_IN_BACKGROUND => Some((CrashTest::Background, rest)),
+        _ => None,
+    }
+}
+
+pub fn opens_the_app(args: &[String]) -> bool {
+    ctl(args).is_none() && !args.iter().any(|arg| arg.starts_with(INSTALLER_RUN))
 }
 
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Launch, String> {

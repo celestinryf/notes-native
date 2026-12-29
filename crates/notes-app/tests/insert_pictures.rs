@@ -376,14 +376,14 @@ fn a_picture_file_dropped_on_the_note_goes_in_at_the_drop_point(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn a_dropped_pdf_puts_no_picture_in(cx: &mut TestAppContext) {
+fn a_dropped_pdf_is_attached_and_puts_no_picture_in(cx: &mut TestAppContext) {
     let v = vault();
     let (cx, window) = start(cx, &v, "Plan\n");
     let live = live_on(cx, &window, "n-plan");
     let pdf = v.outside("report.pdf", b"%PDF-1.7");
-    let at = live.read_with(cx, |l, _| l.point_for(2)).expect("drawn");
+    let at = live.read_with(cx, |l, _| l.point_for(4)).expect("drawn");
     drop_files(cx, at, vec![pdf]);
-    assert_eq!(text(cx, &live), "Plan\n");
+    assert_eq!(text(cx, &live), "Plan [📎 report.pdf](attachment://report.pdf) \n");
     assert!(!v.attachments().exists());
 }
 

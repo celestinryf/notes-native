@@ -613,6 +613,7 @@ impl LibraryDialog {
         let settings = self.library.borrow().store.settings().clone();
         self.history.feed(&self.library.borrow().store);
         let history = self.history.clone();
+        let github = Arc::clone(self.history.github());
         let now = self.now();
         self.configuring += 1;
         let task = cx.background_executor().spawn(async move {
@@ -620,25 +621,38 @@ impl LibraryDialog {
             let before = history.status();
             let remote = settings.git_remote.trim();
             if before.enabled == settings.git_enabled && before.remote == remote {
-                return;
+                return None;
             }
             history.configure(settings.git_enabled, &settings.git_remote);
-            if settings.git_enabled && !then_sync {
-                history.commit(now, None);
+            if !settings.git_enabled || then_sync {
+                return None;
             }
+            let rejected_before = github.status().rejected_login.is_some();
+            history.commit(now, None);
+            Some((github.status(), rejected_before))
         });
         cx.spawn(async move |this, cx| {
-            task.await;
+            let committed = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.configuring -= 1;
-                this.refresh_status(cx);
-                if this.open {
-                    this.load_versions(cx);
+                let mut announced = false;
+                if let Some((account, rejected_before)) = committed {
+                    let settled = this.settle(account, rejected_before, cx);
+                    announced = settled.pulled;
+                    this.say_quietly(settled.notice, settled.rejected, cx);
+                    if settled.pulled {
+                        cx.emit(LibraryEvent::Pulled);
+                    }
+                } else {
+                    this.refresh_status(cx);
+                    if this.open {
+                        this.load_versions(cx);
+                    }
                 }
                 if then_sync {
                     this.sync_now(cx);
                 }
-                this.sync_asked(cx);
+                this.sync_asked(announced, cx);
             });
         })
         .detach();
@@ -682,7 +696,7 @@ impl LibraryDialog {
                 if this.open {
                     this.load_versions(cx);
                 }
-                this.sync_asked(cx);
+                this.sync_asked(false, cx);
             });
         })
         .detach();
@@ -823,16 +837,16 @@ impl LibraryDialog {
 
     pub fn sync_for(&mut self, answer: Answer, cx: &mut Context<Self>) {
         self.asked.push(answer);
-        self.sync_asked(cx);
+        self.sync_asked(false, cx);
     }
 
-    fn sync_asked(&mut self, cx: &mut Context<Self>) {
+    fn sync_asked(&mut self, quiet: bool, cx: &mut Context<Self>) {
         if self.asked.is_empty() || self.works_on_history() {
             return;
         }
         let asked = std::mem::take(&mut self.asked);
         self.refresh_status(cx);
-        self.sync(false, asked, cx);
+        self.sync(quiet, asked, cx);
     }
 
     pub fn sync_in_background(&mut self, min_gap_ms: i64, cx: &mut Context<Self>) {
@@ -906,18 +920,22 @@ impl LibraryDialog {
             SyncResult::Failed(error) => git_error_text(if error.is_empty() { "sync failed" } else { error }),
         });
         if quiet {
-            if let Some((text, then)) = notice {
-                self.say(text, then, cx);
-            }
-            if rejected {
-                cx.emit(LibraryEvent::SignInRejected);
-            }
+            self.say_quietly(notice, rejected, cx);
             return;
         }
         match (problem, notice) {
             (Some(problem), _) => cx.emit(LibraryEvent::Notice(problem.text.to_owned(), self.problem_then(&problem.details))),
             (None, Some((text, then))) => self.say(text, then, cx),
             (None, None) => cx.emit(LibraryEvent::Toast(format!("Synced with {}", remote_name(&s.remote)))),
+        }
+    }
+
+    fn say_quietly(&self, notice: Option<(String, Option<Then>)>, rejected: bool, cx: &mut Context<Self>) {
+        if let Some((text, then)) = notice {
+            self.say(text, then, cx);
+        }
+        if rejected {
+            cx.emit(LibraryEvent::SignInRejected);
         }
     }
 
@@ -1016,7 +1034,7 @@ impl LibraryDialog {
             self.refresh_status(cx);
         }
         self.arm(cx);
-        self.sync_asked(cx);
+        self.sync_asked(false, cx);
     }
 
     pub fn armed_for(&self) -> Option<i64> {

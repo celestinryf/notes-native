@@ -412,7 +412,7 @@ fn twenty_open_tabs_in_a_narrow_window_leave_a_drag_gap_of_at_least_32(cx: &mut 
         let (cx, view, _calls, _dir) = open_view_of(cx, os, decorated, MIN_SIZE.0, twenty_notes);
         let ids: Vec<String> = (0..20).map(|i| format!("n-{i}")).collect();
         open_tabs(cx, &view, &ids.iter().map(String::as_str).collect::<Vec<_>>());
-        assert!(view.read_with(cx, |w, _| w.tab_title(19).is_some() && w.tab_title(20).is_none()), "{os:?}: twenty tabs are open");
+        assert!(view.read_with(cx, |w, cx| w.tab_title(19, cx).is_some() && w.tab_title(20, cx).is_none()), "{os:?}: twenty tabs are open");
         assert!(bounds(cx, "band-drag").size.width >= px(32.0), "{os:?}: {:?}", bounds(cx, "band-drag"));
         assert!(cx.debug_bounds("sidebar-head-drag").is_none_or(|b| b.size.width >= px(32.0)), "{os:?}");
     }

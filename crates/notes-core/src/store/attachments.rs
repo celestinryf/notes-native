@@ -1,15 +1,13 @@
-use std::io::ErrorKind;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use jiff::tz::TimeZone;
 
-use super::file_steps::FileSteps;
 use super::{NotePatch, Store, StoreError, StoreResult};
 use crate::attachments::{
-    ATTACHMENTS_DIR, DATA_URI_EXT, MAX_DATA_URI_BYTES, NOT_A_PICTURE, NOT_SHOWN_IN_NOTE, PictureSource, TOO_LARGE_FOR_NOTE, data_uri, insert_line, pasted_name, picture_dest,
-    picture_line,
+    ATTACHMENTS_DIR, Attachments, DATA_URI_EXT, MAX_DATA_URI_BYTES, NOT_A_PICTURE, NOT_SHOWN_IN_NOTE, PictureSource, TOO_LARGE_FOR_NOTE, create_under_free_name, data_uri,
+    insert_line, pasted_name, picture_dest, picture_line,
 };
 use crate::history::MAX_PICTURE_BYTES;
 use crate::model::Note;
@@ -19,25 +17,15 @@ use crate::source_edit::Edit;
 pub struct InsertedPicture {
     pub note: Arc<Note>,
     pub edit: Edit,
-    pub file: Option<std::path::PathBuf>,
+    pub file: Option<PathBuf>,
     pub not_backed_up: bool,
 }
 
-const NAME_TRIES: usize = 1000;
-
-fn save_new(files: &mut FileSteps, dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> StoreResult<String> {
-    for n in 1..=NAME_TRIES {
-        let name = if n == 1 { format!("{stem}{ext}") } else { format!("{stem} {n}{ext}") };
-        match files.create_bytes(&dir.join(&name), bytes) {
-            Ok(()) => return Ok(name),
-            Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
-            Err(err) => return Err(err.into()),
-        }
-    }
-    Err(StoreError::new("EEXIST", format!("{} has too many pictures named {stem}{ext}", dir.display())))
-}
-
 impl Store {
+    pub fn attachments(&self) -> Attachments {
+        Attachments { disk: self.disk(), dir: self.dir.join(ATTACHMENTS_DIR) }
+    }
+
     pub fn insert_picture(&mut self, id: &str, picture: PictureSource, text: &str, at: Range<usize>) -> StoreResult<Option<InsertedPicture>> {
         self.insert_picture_in(id, picture, text, at, &TimeZone::system())
     }
@@ -85,7 +73,7 @@ impl Store {
         let dot_ext = Path::new(&name).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
         let mut files = self.file_steps();
         files.create_dir_all(&dir)?;
-        let saved = save_new(&mut files, &dir, &stem, &dot_ext, &bytes)?;
+        let saved = create_under_free_name(&stem, &dot_ext, |name| files.create_bytes(&dir.join(name), &bytes))?;
         let file = dir.join(&saved);
         let edit = insert_line(text, at, &picture_line(&picture_dest(&saved)));
         let updated = match self.update(id, NotePatch { body: Some(edit.apply(text)), ..NotePatch::default() }) {

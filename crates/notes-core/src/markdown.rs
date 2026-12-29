@@ -1,4 +1,4 @@
-mod emphasis;
+pub(crate) mod emphasis;
 mod rules;
 mod tree;
 
