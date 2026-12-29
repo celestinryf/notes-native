@@ -5066,6 +5066,7 @@ dependencies = [
  "notify",
  "proptest",
  "regex",
+ "regex-syntax",
  "rquickjs",
  "rusqlite",
  "rustix",

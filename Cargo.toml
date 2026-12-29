@@ -9,6 +9,7 @@ publish = false
 
 [workspace.dependencies]
 regex = "1"
+regex-syntax = "0.8.12"
 url = "2"
 image = { version = "0.25.1", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 serde = { version = "1", features = ["derive", "rc"] }

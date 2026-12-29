@@ -79,7 +79,9 @@ pub fn send_request(endpoint: &Endpoint, command: &str, args: &Map<String, Value
         if left.is_zero() {
             return Err("Notes did not answer in time.".to_owned());
         }
-        stream.set_read_timeout(Some(left)).map_err(unreachable)?;
+        if stream.set_read_timeout(Some(left)).is_err() {
+            return Err(closed());
+        }
         match stream.read(&mut chunk) {
             Ok(0) => return Err(closed()),
             Ok(n) => received.extend_from_slice(&chunk[..n]),
