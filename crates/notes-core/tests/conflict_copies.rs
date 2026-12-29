@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use notes_core::history::stamp_of;
@@ -11,9 +12,39 @@ use proptest::test_runner::{Config, RngSeed};
 use serde_json::json;
 use tempfile::TempDir;
 
-#[path = "support/library.rs"]
-mod library;
-use library::Bench;
+#[path = "support/faulty_disk.rs"]
+mod faulty_disk;
+use faulty_disk::{Faults, FaultyDisk};
+
+struct Bench {
+    dir: TempDir,
+    faults: Arc<Faults>,
+    time: Arc<AtomicI64>,
+}
+
+impl Bench {
+    fn new() -> Self {
+        Self { dir: temp("notes-store-"), faults: Arc::default(), time: Arc::new(AtomicI64::new(1_000_000)) }
+    }
+
+    fn open(&self) -> Store {
+        let time = Arc::clone(&self.time);
+        Store::new(self.dir.path())
+            .with_clock(Arc::new(move || time.load(Ordering::SeqCst)))
+            .with_disk(Arc::new(FaultyDisk(Arc::clone(&self.faults))))
+            .with_locale(&"en-US".parse().expect("locale"))
+            .load()
+    }
+
+    fn tick(&self, ms: i64) {
+        self.time.fetch_add(ms, Ordering::SeqCst);
+    }
+
+    fn fail_writes(&self, on: bool) {
+        self.faults.writes.store(on, Ordering::SeqCst);
+        self.faults.appends.store(on, Ordering::SeqCst);
+    }
+}
 
 fn temp(prefix: &str) -> TempDir {
     tempfile::Builder::new().prefix(prefix).tempdir().expect("a temp dir")
@@ -161,7 +192,7 @@ fn two_copies_in_the_same_minute_get_two_names() {
     let mut h = Home::new();
     let note = h.store.create(NoteInput { title: Some("Log".to_owned()), body: Some("a\n".to_owned()), ..NoteInput::default() }).expect("note");
     let first = copy_of(&mut h.store, &note.id, "first\n");
-    h.bench.clock.tick(5_000);
+    h.bench.tick(5_000);
     let second = copy_of(&mut h.store, &note.id, "second\n");
     assert_eq!(first.title, format!("Log (conflict {})", stamp(&h.store)));
     assert_eq!(second.title, format!("Log (conflict {} 2)", stamp(&h.store)));
@@ -183,6 +214,19 @@ fn a_copy_the_disk_refuses_adds_no_note_and_leaves_the_original_as_it_was() {
     assert_eq!(h.store.get(&note.id).expect("note").body, "mine\n");
     assert_eq!(fs::read_to_string(note.file_path.as_deref().expect("file")).expect("theirs"), "theirs\n");
     assert_eq!(files_in(h.dir.path()), files_before);
+}
+
+#[test]
+fn a_copy_the_library_cannot_record_leaves_no_note_and_no_file() {
+    let mut h = Home::new();
+    let note = h.store.create(NoteInput { title: Some("Draft".to_owned()), body: Some("mine\n".to_owned()), ..NoteInput::default() }).expect("note");
+    let before = h.store.library.notes.len();
+    let files_before = files_in(h.dir.path());
+    h.bench.fail_writes(true);
+    h.store.keep_conflict_copy(&note.id, "typed\n").expect_err("the library refuses the new note");
+    h.bench.fail_writes(false);
+    assert_eq!(h.store.library.notes.len(), before);
+    assert_eq!(files_in(h.dir.path()), files_before, "the copy's file is taken back");
 }
 
 #[test]
