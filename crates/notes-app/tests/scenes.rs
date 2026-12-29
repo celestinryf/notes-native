@@ -46,6 +46,7 @@ mod scenes {
     use notes_app::library_dialog::GithubSource;
     use notes_app::note_list::ListMode;
     use notes_app::panes::Peek;
+    use notes_app::rendered::LinkTarget;
     use notes_app::sidebar::View;
     use notes_app::spelling::{WordSource, Words};
     use notes_app::window::{self, NotesWindow};
@@ -58,6 +59,7 @@ mod scenes {
     use super::sample_png::{sample_png, write_sample_png};
     use notes_core::attachments::data_uri;
     use notes_core::bot::BotEvent;
+    use notes_core::crash::CrashFolder;
     use notes_core::dashboard::{CardSize, Layout};
     use notes_core::git::Git;
     use notes_core::github::{DryMode, GitHubSession};
@@ -84,6 +86,7 @@ mod scenes {
         LongFolder,
         Source,
         CodeBlocks,
+        Attachments,
         Spelling,
         Table,
         ManyFormulas,
@@ -152,12 +155,14 @@ mod scenes {
         Shot { name: "caret-marks", library: Library::Writable, size: FULL, scene: caret_in_bold, pointer: None, switch_view: false, hover: false },
         Shot { name: "caret-marks-heading", library: Library::Writable, size: FULL, scene: caret_on_heading, pointer: None, switch_view: false, hover: false },
         Shot { name: "embed-pictures", library: Library::Vault, size: FULL, scene: embed_pictures, pointer: None, switch_view: false, hover: false },
+        Shot { name: "attachment-link", library: Library::Attachments, size: FULL, scene: attachment_link, pointer: None, switch_view: false, hover: false },
         Shot { name: "embed-pictures-end", library: Library::Vault, size: FULL, scene: embed_pictures_end, pointer: None, switch_view: false, hover: false },
         Shot { name: "wikilink-selected", library: Library::Vault, size: FULL, scene: wikilink_selected, pointer: None, switch_view: false, hover: false },
         Shot { name: "related-vault", library: Library::Vault, size: FULL, scene: related_vault, pointer: None, switch_view: false, hover: false },
         Shot { name: "slash", library: Library::Writable, size: FULL, scene: slash_menu, pointer: None, switch_view: false, hover: false },
         Shot { name: "slash-query", library: Library::Writable, size: FULL, scene: slash_query, pointer: None, switch_view: false, hover: false },
         Shot { name: "slash-picture", library: Library::Writable, size: FULL, scene: slash_picture, pointer: None, switch_view: false, hover: false },
+        Shot { name: "slash-attach", library: Library::Writable, size: FULL, scene: slash_attach, pointer: None, switch_view: false, hover: false },
         Shot { name: "wikilink", library: Library::Writable, size: FULL, scene: wikilink_picker, pointer: None, switch_view: false, hover: false },
         Shot { name: "link-dialog", library: Library::Writable, size: FULL, scene: link_dialog_empty, pointer: None, switch_view: false, hover: false },
         Shot { name: "link-dialog-query", library: Library::Writable, size: FULL, scene: link_dialog_query, pointer: None, switch_view: false, hover: false },
@@ -197,7 +202,12 @@ mod scenes {
         Shot { name: "trash-empty", library: Library::Writable, size: FULL, scene: list_empty, pointer: None, switch_view: false, hover: false },
         Shot { name: "trash-confirm", library: Library::FullTrash, size: FULL, scene: trash_confirm, pointer: None, switch_view: false, hover: false },
         Shot { name: "trash-confirm-filtered", library: Library::FullTrash, size: FULL, scene: trash_confirm_filtered, pointer: None, switch_view: false, hover: false },
+        Shot { name: "crash-toast", library: Library::Writable, size: FULL, scene: crash_toast, pointer: None, switch_view: false, hover: false },
         Shot { name: "band-pinned", library: Library::Writable, size: FULL, scene: band_pinned, pointer: None, switch_view: false, hover: false },
+        Shot { name: "title-focused", library: Library::Writable, size: FULL, scene: title_focused, pointer: None, switch_view: false, hover: false },
+        Shot { name: "title-long", library: Library::Writable, size: FULL, scene: title_long, pointer: None, switch_view: false, hover: false },
+        Shot { name: "tags-focused", library: Library::Writable, size: FULL, scene: tags_focused, pointer: None, switch_view: false, hover: false },
+        Shot { name: "tags-empty", library: Library::Writable, size: FULL, scene: tags_empty, pointer: None, switch_view: false, hover: false },
     ];
 
     fn session_for(shot: &str) -> Arc<GitHubSession> {
@@ -278,6 +288,22 @@ mod scenes {
                 notes.push(
                     json!({ "id": id, "title": title, "body": body, "tags": [], "folderId": null, "pinned": false, "createdAt": when, "updatedAt": when, "trashedAt": when }),
                 );
+            }
+        }
+        library
+    }
+
+    const ATTACHED: &str = "The signed lease is in [📎 Lease 2027.pdf](attachment://Lease%202027.pdf) and the moving budget is in [📎 budget\\_v2.xlsx](attachment://budget_v2.xlsx).\n\nThe ridge from the new kitchen:\n\n![](attachment://ridge.png)\n\nThe floor plan is still to scan: ![](attachment://floor%20plan.png)";
+
+    fn with_attachments(dir: &Path, now: i64) -> Value {
+        let attachments = dir.join(notes_core::attachments::ATTACHMENTS_DIR);
+        write_sample_png(&attachments.join("ridge.png"), 480, 300);
+        std::fs::write(attachments.join("budget_v2.xlsx"), "PK").expect("the budget is written");
+        let mut library = sample_library(now);
+        if let Some(notes) = library["notes"].as_array_mut() {
+            for note in notes.iter_mut().filter(|n| n["id"] == "n-groceries") {
+                note["title"] = json!("New flat");
+                note["body"] = json!(ATTACHED);
             }
         }
         library
@@ -469,6 +495,28 @@ mod scenes {
         view.open_note("n-plan", false, window, cx);
     }
 
+    fn title_focused(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_q4_planning(view, window, cx);
+        window.activate_window();
+        view.note_view().update(cx, |note, cx| note.focus_title(window, cx));
+    }
+
+    fn title_long(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-ideas", false, window, cx);
+        let title = view.note_view().read(cx).title_field().clone();
+        title.update(cx, |field, cx| field.set_value("Ideas for the garden, the fence, the herb bed and what to plant before the first frost", window, cx));
+    }
+
+    fn tags_focused(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_q4_planning(view, window, cx);
+        window.activate_window();
+        view.note_view().update(cx, |note, cx| note.focus_tags(window, cx));
+    }
+
+    fn tags_empty(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-ideas", false, window, cx);
+    }
+
     fn more_menu(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         open_q4_planning(view, window, cx);
         view.toggle_more(window, cx);
@@ -507,6 +555,14 @@ mod scenes {
         });
     }
 
+    fn crash_toast(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_q4_planning(view, window, cx);
+        let crashes = CrashFolder::new(&data_dir(view));
+        crashes.save(SCENE_NOW, true, "crash").expect("the crash file is written");
+        window.activate_window();
+        view.tell_of_crash(crashes.unseen(), window, cx);
+    }
+
     fn band_pinned(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         view.open_note("n-reading", false, window, cx);
         view.run_command("pinBtn", window, cx);
@@ -535,6 +591,11 @@ mod scenes {
 
     fn embed_pictures(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         caret_in(view, "n-trail-photos", |_| 0, window, cx);
+    }
+
+    fn attachment_link(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-groceries", false, window, cx);
+        view.follow_link(LinkTarget::Href("attachment://Lease%202027.pdf".to_owned()), window, cx);
     }
 
     fn embed_pictures_end(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
@@ -572,6 +633,10 @@ mod scenes {
 
     fn slash_picture(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         type_at_end_of_ideas(view, "\n\n/pic", window, cx);
+    }
+
+    fn slash_attach(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        type_at_end_of_ideas(view, "\n\n/file", window, cx);
     }
 
     fn wikilink_picker(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
@@ -1003,6 +1068,7 @@ mod scenes {
             Library::Spelling
                 | Library::Source
                 | Library::CodeBlocks
+                | Library::Attachments
                 | Library::Vault
                 | Library::RemoteVault
                 | Library::Writable
@@ -1136,6 +1202,8 @@ mod scenes {
         write(trip.path(), &with_trip_notes(SCENE_NOW));
         let code = tempfile::tempdir().expect("a scratch folder");
         write(code.path(), &with_code_blocks(SCENE_NOW));
+        let attached = tempfile::tempdir().expect("a scratch folder");
+        write(attached.path(), &with_attachments(attached.path(), SCENE_NOW));
         let table = tempfile::tempdir().expect("a scratch folder");
         write(table.path(), &with_aligned_table(SCENE_NOW));
         let many = tempfile::tempdir().expect("a scratch folder");
@@ -1173,6 +1241,7 @@ mod scenes {
                 Library::Source => files.path(),
                 Library::Spelling => trip.path(),
                 Library::CodeBlocks => code.path(),
+                Library::Attachments => attached.path(),
                 Library::Table => table.path(),
                 Library::ManyFormulas => many.path(),
                 Library::Vault => garden.path(),

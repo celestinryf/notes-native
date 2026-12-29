@@ -9,6 +9,7 @@ use gpui_kit::{
     AnyElement, App, Bounds, Entity, FontStyle, FontWeight, HighlightStyle, ImageSource, InteractiveText, ListAlignment, ListState, MouseButton, MouseDownEvent, ObjectFit, Pixels,
     RenderImage, SharedString, StrikethroughStyle, StyledText, TextLayout, UnderlineStyle, Window, canvas, div, fill, img, list, point, px, relative, size, svg,
 };
+use notes_core::attachments::attachment_name;
 use notes_core::links::{wiki_link_label, wiki_link_name};
 use notes_core::live_marks::{Shown, shows_whole_source};
 use notes_core::markdown::{Align, Block, BlockKind, Inline, InlineKind, parse};
@@ -809,6 +810,7 @@ fn inline_parts(range: &Range<usize>, inlines: &[Inline], look: &Look) -> Option
                 Some(Slot::Ready { image, width, height }) => Some(Part::Picture(image, width, height)),
                 Some(Slot::Missing(title)) => match &inline.kind {
                     InlineKind::WikiLink { raw, .. } => Some(Part::Missing(inline.range.start, wiki_link_label(raw), title)),
+                    InlineKind::Image { src, .. } => attachment_name(src).map(|name| Part::Missing(inline.range.start, name, title)),
                     _ => None,
                 },
                 _ => math_part(inline, look),

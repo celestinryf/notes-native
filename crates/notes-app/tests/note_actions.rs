@@ -99,7 +99,7 @@ fn ids(groups: &[Vec<MenuItem>]) -> Vec<Vec<&'static str>> {
 }
 
 fn note_facts() -> MenuFacts {
-    MenuFacts { trashed: false, writable: true, pinned: false, from_band: false, vault_id: None, file_path: None, history: true, keep_out: Some(false) }
+    MenuFacts { trashed: false, writable: true, pinned: false, from_band: false, vault_id: None, file_path: None, history: true, shares_text: true, keep_out: Some(false) }
 }
 
 #[test]
@@ -107,9 +107,14 @@ fn the_menu_follows_notes_apps_order_and_splits_into_groups() {
     let file = MenuFacts { vault_id: Some("v".into()), file_path: Some("/notes/Plan.md".into()), ..note_facts() };
     assert_eq!(
         ids(&menu_groups(&file, Os::Windows)),
-        vec![vec!["pinBtn", "historyBtn", "historyKeepBtn", "duplicateBtn", "copyNameBtn", "copyPathBtn"], vec!["fileRevealBtn", "fileOpenBtn"], vec!["deleteBtn"]]
+        vec![
+            vec!["pinBtn", "historyBtn", "historyKeepBtn", "duplicateBtn", "copyNameBtn", "copyPathBtn"],
+            vec!["fileRevealBtn", "fileOpenBtn"],
+            vec!["share-html"],
+            vec!["deleteBtn"]
+        ]
     );
-    assert_eq!(ids(&menu_groups(&note_facts(), Os::Windows)), vec![vec!["pinBtn", "historyBtn", "historyKeepBtn", "duplicateBtn"], vec!["deleteBtn"]]);
+    assert_eq!(ids(&menu_groups(&note_facts(), Os::Windows)), vec![vec!["pinBtn", "historyBtn", "historyKeepBtn", "duplicateBtn"], vec!["share-html"], vec!["deleteBtn"]]);
     let labels: Vec<String> = menu_groups(&file, Os::Windows).into_iter().flatten().map(|item| item.label).collect();
     assert_eq!(
         labels,
@@ -122,6 +127,7 @@ fn the_menu_follows_notes_apps_order_and_splits_into_groups() {
             "Copy path",
             "Show in Explorer",
             "Open in default app",
+            "Save as HTML…",
             "Move to Recycle Bin"
         ]
     );
@@ -155,7 +161,7 @@ fn rows_that_would_change_the_note_are_gone_in_the_trash_and_in_a_read_only_libr
     assert!(menu_groups(&MenuFacts { from_band: true, ..trashed.clone() }, Os::Windows).is_empty(), "the band has both as buttons, so it has no menu");
     assert!(menu_groups(&MenuFacts { writable: false, ..trashed }, Os::Windows).is_empty());
     let read_only = ids(&menu_groups(&MenuFacts { writable: false, keep_out: None, ..file }, Os::Windows));
-    assert_eq!(read_only, vec![vec!["historyBtn", "copyNameBtn", "copyPathBtn"], vec!["fileRevealBtn", "fileOpenBtn"]]);
+    assert_eq!(read_only, vec![vec!["historyBtn", "copyNameBtn", "copyPathBtn"], vec!["fileRevealBtn", "fileOpenBtn"], vec!["share-html"]]);
 }
 
 #[test]
@@ -416,7 +422,7 @@ fn the_more_button_opens_the_menu_below_it_and_runs_a_row(cx: &mut TestAppContex
     assert_eq!(menu.top(), band.bottom() + px(4.0), "the menu opens 4 below the band, clear of its hairline");
     assert!(menu.top() >= button.bottom(), "the menu opens below the button");
     assert!((menu.right() - button.right()).abs() < px(1.0), "the menu lines up with the button's right edge");
-    assert_eq!(menu_ids(cx, &window), ["historyBtn", "historyKeepBtn", "duplicateBtn", "deleteBtn"]);
+    assert_eq!(menu_ids(cx, &window), ["historyBtn", "historyKeepBtn", "duplicateBtn", "share-html", "deleteBtn"]);
     assert!(cx.debug_bounds("menu-line-1").is_some(), "a hairline splits the groups");
     let before = window.read_with(cx, |w, _| w.library().store.library.notes.len());
     choose(cx, "duplicateBtn");
@@ -707,6 +713,12 @@ impl Disk for NoMoves {
     }
     fn create_new(&self, file: &Path, bytes: &[u8]) -> std::io::Result<()> {
         RealDisk.create_new(file, bytes)
+    }
+    fn copy_aside(&self, from: &Path, dir: &Path) -> std::io::Result<PathBuf> {
+        RealDisk.copy_aside(from, dir)
+    }
+    fn move_new(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        RealDisk.move_new(from, to)
     }
     fn set_mtime(&self, file: &Path, mtime_ms: i64) -> std::io::Result<()> {
         RealDisk.set_mtime(file, mtime_ms)

@@ -59,5 +59,6 @@ globalThis.notesMath = (function () {
       return thrown(err);
     }
   };
-  return { layout, error, kindOf };
+  const html = (tex, display, options) => katex.renderToString(tex, Object.assign({}, options, { displayMode: display }));
+  return { layout, error, html, kindOf };
 })();

@@ -56,7 +56,9 @@ fn moves_copies_and_deletes_are_refused_and_change_nothing() {
     assert_refused(&disk, dir.path(), disk.remove(&a), Write::Remove, &a);
     let sub = dir.path().join("sub");
     assert_refused(&disk, dir.path(), disk.remove_dir(&sub), Write::RemoveDir, &sub);
-    assert_eq!(disk.refused().len(), 4);
+    assert_refused(&disk, dir.path(), disk.copy_aside(&a, &sub).map(drop), Write::CopyAside, &sub);
+    assert_refused(&disk, dir.path(), disk.move_new(&a, &other), Write::MoveNew, &a);
+    assert_eq!(disk.refused().len(), 6);
     assert_eq!(folder::snapshot(dir.path()), before);
 }
 

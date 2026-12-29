@@ -51,7 +51,9 @@ function checkWikiRuleCopy(text) {
   if (text !== WIKI_RULE_COPY) throw new Error('wikiLinkRule in notes-app src/editor/index.ts lines ' + WIKI_RULE_LINES.join(' to ') + ' no longer matches the copy in this generator; update the copy and the Rust rule together');
 }
 
-function makeParser(notesApp, shared) {
+const NO_MATH_HTML = { inline: () => '', block: () => '', dollar: () => '' };
+
+function makeParser(notesApp, shared, mathHtml = NO_MATH_HTML) {
   const fromApp = (name) => require(require.resolve(name, { paths: [notesApp] }));
   const markdownit = fromApp('markdown-it');
   const taskLists = fromApp('markdown-it-task-lists');
@@ -61,7 +63,7 @@ function makeParser(notesApp, shared) {
   addSpacedImages(md);
   md.inline.ruler.before('link', 'wikilink', wikiLinkRule);
   const { addMath } = shared('math.mts');
-  addMath(md, { inline: () => '', block: () => '', dollar: () => '' });
+  addMath(md, mathHtml);
   return md;
 }
 
@@ -308,4 +310,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { WIKI_RULE_COPY, checkWikiRuleCopy, wikiRuleText };
+module.exports = { EDGES, WIKI_RULE_COPY, checkWikiRuleCopy, makeParser, randomNotes, wikiRuleText };
