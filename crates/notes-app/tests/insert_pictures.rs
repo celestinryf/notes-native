@@ -1,14 +1,20 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use gpui_kit::{ClipboardEntry, ClipboardItem, ClipboardString, Entity, ExternalPaths, FileDropEvent, Image, ImageFormat, TestAppContext, VisualTestContext, px, size};
+use image::{RgbImage, RgbaImage};
 use notes_app::editor::{NoteView, PICTURE_FAILED, SaveState};
 use notes_app::library::{OpenLibrary, open};
 use notes_app::live::LiveNote;
+use notes_app::pictures::clipboard_picture;
 use notes_app::window::NotesWindow;
-use notes_core::attachments::{ATTACHMENTS_DIR, MAX_DATA_URI_BYTES, NOT_BACKED_UP, TOO_LARGE_FOR_NOTE};
+use notes_core::attachments::{ATTACHMENTS_DIR, MAX_DATA_URI_BYTES, NOT_BACKED_UP, NOT_SHOWN_IN_NOTE, PictureSource, TOO_LARGE_FOR_NOTE};
 use notes_core::history::MAX_PICTURE_BYTES;
 use notes_core::store::Store;
+use proptest::prelude::*;
+use proptest::test_runner::{Config, RngSeed};
 use serde_json::{Value, json};
 
 #[path = "support/libraries.rs"]
@@ -128,6 +134,70 @@ fn copy_picture(cx: &mut VisualTestContext, bytes: Vec<u8>) {
     cx.write_to_clipboard(ClipboardItem::from(Image::from_bytes(ImageFormat::Png, bytes)));
 }
 
+fn copy_bmp(cx: &mut VisualTestContext, bytes: Vec<u8>) {
+    cx.write_to_clipboard(ClipboardItem::from(Image::from_bytes(ImageFormat::Bmp, bytes)));
+}
+
+#[derive(Debug, Clone, Copy)]
+enum BmpPixels {
+    Rgb24,
+    Rgb32,
+    Masked32,
+}
+
+fn clipboard_bmp(picture: &RgbImage, pixels: BmpPixels, top_down: bool) -> Vec<u8> {
+    let (bits, compression, masks): (u16, u32, &[u32]) = match pixels {
+        BmpPixels::Rgb24 => (24, 0, &[]),
+        BmpPixels::Rgb32 => (32, 0, &[]),
+        BmpPixels::Masked32 => (32, 3, &[0x00FF_0000, 0x0000_FF00, 0x0000_00FF]),
+    };
+    let mut body = Vec::new();
+    let mut rows: Vec<u32> = (0..picture.height()).collect();
+    if !top_down {
+        rows.reverse();
+    }
+    for y in rows {
+        for x in 0..picture.width() {
+            let [red, green, blue] = picture.get_pixel(x, y).0;
+            body.extend([blue, green, red]);
+            if bits == 32 {
+                body.push(0);
+            }
+        }
+        body.resize(body.len().next_multiple_of(4), 0);
+    }
+    let height = i32::try_from(picture.height()).expect("a small picture");
+    let pixels_at = 54 + 4 * u32::try_from(masks.len()).expect("three masks");
+    let size = pixels_at + u32::try_from(body.len()).expect("a small picture");
+    let mut bmp = b"BM".to_vec();
+    for field in [size, 0, pixels_at, 40, picture.width()] {
+        bmp.extend(field.to_le_bytes());
+    }
+    bmp.extend((if top_down { -height } else { height }).to_le_bytes());
+    bmp.extend(1_u16.to_le_bytes());
+    bmp.extend(bits.to_le_bytes());
+    for field in [compression, 0, 0, 0, 0, 0] {
+        bmp.extend(field.to_le_bytes());
+    }
+    for mask in masks {
+        bmp.extend(mask.to_le_bytes());
+    }
+    bmp.extend(body);
+    bmp
+}
+
+fn screenshot() -> RgbImage {
+    RgbImage::from_fn(41, 30, |x, y| image::Rgb([u8::try_from(x * 6).expect("fits"), u8::try_from(y * 8).expect("fits"), 62]))
+}
+
+fn opaque(picture: &RgbImage) -> RgbaImage {
+    image::DynamicImage::ImageRgb8(picture.clone()).to_rgba8()
+}
+
+fn decoded_png(bytes: &[u8]) -> RgbaImage {
+    image::load_from_memory_with_format(bytes, image::ImageFormat::Png).expect("a PNG").to_rgba8()
+}
+
 fn toast(cx: &mut VisualTestContext, window: &Entity<NotesWindow>) -> Option<String> {
     window.read_with(cx, |w, cx| w.toast().read(cx).message().map(str::to_owned))
 }
@@ -146,9 +216,13 @@ fn drop_files(cx: &mut VisualTestContext, at: gpui_kit::Point<gpui_kit::Pixels>,
 }
 
 fn pasted_name() -> String {
+    pasted_name_as("png")
+}
+
+fn pasted_name_as(ext: &str) -> String {
     let zone = jiff::tz::TimeZone::system();
     let stamp = jiff::Timestamp::from_millisecond(NOW).expect("a time").to_zoned_datetime(zone).strftime("%Y%m%d%H%M%S").to_string();
-    format!("Pasted image {stamp}.png")
+    format!("Pasted image {stamp}.{ext}")
 }
 
 #[gpui_kit::test]
@@ -173,6 +247,102 @@ fn pasting_picture_data_saves_it_beside_the_note_and_puts_one_picture_line_at_th
     undo_key(cx);
     assert_eq!(text(cx, &live), "First line\n\nSecond line\n", "undo takes the line out");
     assert_eq!(names_in(&v.attachments()), [name], "the saved picture stays");
+}
+
+#[gpui_kit::test]
+fn a_pasted_bmp_is_saved_as_a_png_with_the_same_pixels(cx: &mut TestAppContext) {
+    let v = vault();
+    let (cx, window) = start(cx, &v, "Plan\n");
+    let live = live_on(cx, &window, "n-plan");
+    put_caret(cx, &live, 0);
+    copy_bmp(cx, clipboard_bmp(&screenshot(), BmpPixels::Rgb32, false));
+    paste_key(cx);
+    let name = pasted_name();
+    assert_eq!(names_in(&v.attachments()), std::slice::from_ref(&name));
+    assert_eq!(text(cx, &live), format!("![](attachments/{name})\nPlan\n"));
+    assert_eq!(decoded_png(&std::fs::read(v.attachments().join(&name)).expect("the picture")), opaque(&screenshot()));
+    assert_eq!(toast(cx, &window), None);
+}
+
+#[gpui_kit::test]
+fn a_pasted_bmp_that_does_not_decode_is_saved_as_it_is(cx: &mut TestAppContext) {
+    let v = vault();
+    let (cx, window) = start(cx, &v, "Plan\n");
+    let live = live_on(cx, &window, "n-plan");
+    put_caret(cx, &live, 0);
+    copy_bmp(cx, b"BM but no picture".to_vec());
+    paste_key(cx);
+    let name = pasted_name_as("bmp");
+    assert_eq!(names_in(&v.attachments()), std::slice::from_ref(&name));
+    assert_eq!(text(cx, &live), format!("![](attachments/{name})\nPlan\n"));
+    assert_eq!(std::fs::read(v.attachments().join(&name)).expect("the picture"), b"BM but no picture");
+}
+
+#[gpui_kit::test]
+fn a_note_kept_in_the_library_takes_a_pasted_bmp_as_a_png_data_address(cx: &mut TestAppContext) {
+    let v = vault();
+    let (cx, window) = start(cx, &v, "Plan\n");
+    let live = live_on(cx, &window, "n-loose");
+    put_caret(cx, &live, 0);
+    copy_bmp(cx, clipboard_bmp(&screenshot(), BmpPixels::Masked32, false));
+    paste_key(cx);
+    let shown = text(cx, &live);
+    let encoded = shown.strip_prefix("![](data:image/png;base64,").and_then(|rest| rest.strip_suffix(")\nKept in the library.")).expect("a PNG data address");
+    assert_eq!(decoded_png(&STANDARD.decode(encoded).expect("base64")), opaque(&screenshot()));
+    assert_eq!(toast(cx, &window), None);
+    copy_bmp(cx, b"BM but no picture".to_vec());
+    paste_key(cx);
+    assert_eq!(text(cx, &live), shown);
+    assert_eq!(toast(cx, &window).as_deref(), Some(NOT_SHOWN_IN_NOTE));
+}
+
+#[gpui_kit::test]
+fn a_dropped_bmp_file_stays_a_bmp(cx: &mut TestAppContext) {
+    let v = vault();
+    let (cx, window) = start(cx, &v, "Plan\n");
+    let live = live_on(cx, &window, "n-plan");
+    let bmp = clipboard_bmp(&screenshot(), BmpPixels::Rgb24, false);
+    let chart = v.outside("chart.bmp", &bmp);
+    let at = live.read_with(cx, |l, _| l.point_for(4)).expect("drawn");
+    drop_files(cx, at, vec![chart]);
+    assert_eq!(text(cx, &live), "Plan\n![](attachments/chart.bmp)\n");
+    assert_eq!(names_in(&v.attachments()), ["chart.bmp"]);
+    assert_eq!(std::fs::read(v.attachments().join("chart.bmp")).expect("the picture"), bmp);
+}
+
+fn any_picture() -> impl Strategy<Value = RgbImage> {
+    (1_u32..=17, 1_u32..=17).prop_flat_map(|(width, height)| {
+        let bytes = usize::try_from(width * height * 3).expect("fits");
+        proptest::collection::vec(any::<u8>(), bytes).prop_map(move |raw| RgbImage::from_raw(width, height, raw).expect("the right size"))
+    })
+}
+
+fn any_bmp_pixels() -> impl Strategy<Value = BmpPixels> {
+    proptest::sample::select(vec![BmpPixels::Rgb24, BmpPixels::Rgb32, BmpPixels::Masked32])
+}
+
+fn picture_from_bmp(bytes: Vec<u8>) -> Option<PictureSource> {
+    clipboard_picture(&ClipboardItem::from(Image::from_bytes(ImageFormat::Bmp, bytes)))
+}
+
+proptest! {
+    #![proptest_config(Config { cases: 256, rng_seed: RngSeed::Fixed(0x2026_1228), failure_persistence: None, ..Config::default() })]
+
+    #[test]
+    fn any_true_colour_bmp_on_the_clipboard_becomes_a_png_with_the_same_pixels(picture in any_picture(), pixels in any_bmp_pixels(), top_down in any::<bool>()) {
+        let Some(PictureSource::Pasted { bytes, ext }) = picture_from_bmp(clipboard_bmp(&picture, pixels, top_down)) else {
+            return Err(TestCaseError::fail("no picture"));
+        };
+        prop_assert_eq!(ext, "png");
+        prop_assert_eq!(decoded_png(&bytes), opaque(&picture));
+    }
+
+    #[test]
+    fn any_cut_off_true_colour_bmp_on_the_clipboard_is_kept_as_it_is(picture in any_picture(), pixels in any_bmp_pixels(), cut in any::<proptest::sample::Index>()) {
+        let mut bmp = clipboard_bmp(&picture, pixels, false);
+        bmp.truncate(cut.index(bmp.len()));
+        prop_assert_eq!(picture_from_bmp(bmp.clone()), Some(PictureSource::Pasted { bytes: bmp, ext: "bmp".to_owned() }));
+    }
 }
 
 #[gpui_kit::test]
@@ -361,7 +531,7 @@ fn a_read_only_library_takes_no_picture(cx: &mut TestAppContext) {
     copy_picture(cx, sample_png(4, 4));
     paste_key(cx);
     let photo = v.outside("photo.png", &sample_png(4, 4));
-    let inserted = view.update_in(cx, |v, window, cx| v.insert_picture(notes_core::attachments::PictureSource::File(photo.clone()), None, window, cx));
+    let inserted = view.update_in(cx, |v, window, cx| v.insert_picture(PictureSource::File(photo.clone()), None, window, cx));
     assert!(!inserted);
     drop_files(cx, gpui_kit::point(px(500.0), px(300.0)), vec![photo]);
     assert_eq!(std::fs::read_to_string(v.note_file()).expect("the note file"), "Plan\n");

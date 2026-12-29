@@ -1,10 +1,11 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 
-use gpui_kit::{App, AppContext as _, ClipboardEntry, ClipboardItem, RenderImage, Window};
+use gpui_kit::{App, AppContext as _, ClipboardEntry, ClipboardItem, ImageFormat, RenderImage, Window};
 use image::{Frame, RgbaImage};
 use notes_core::attachments::PictureSource;
 use notes_core::files::image_mime;
@@ -17,11 +18,20 @@ pub fn clipboard_picture(item: &ClipboardItem) -> Option<PictureSource> {
     }
     item.entries().iter().find_map(|entry| match entry {
         ClipboardEntry::Image(image) => {
-            let ext = image.format.extension();
-            image_mime(ext).map(|_| PictureSource::Pasted { bytes: image.bytes.clone(), ext: ext.to_owned() })
+            let png = if image.format == ImageFormat::Bmp { png_from_bmp(&image.bytes) } else { None };
+            let (bytes, format) = png.map_or_else(|| (image.bytes.clone(), image.format), |png| (png, ImageFormat::Png));
+            let ext = format.extension();
+            image_mime(ext).map(|_| PictureSource::Pasted { bytes, ext: ext.to_owned() })
         }
         _ => None,
     })
+}
+
+fn png_from_bmp(bytes: &[u8]) -> Option<Vec<u8>> {
+    let picture = image::load_from_memory_with_format(bytes, image::ImageFormat::Bmp).ok()?;
+    let mut png = Vec::new();
+    picture.write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
+    Some(png)
 }
 
 pub const PICTURE_MAX_PX: u32 = 1600;
