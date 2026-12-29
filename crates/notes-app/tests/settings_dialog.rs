@@ -311,6 +311,22 @@ async fn the_theme_menu_previews_dark(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn choosing_a_theme_with_enter_keeps_the_keyboard_on_the_select(cx: &mut TestAppContext) {
+    let mut o = start(cx, json!({ "theme": "light" }), false, &[]);
+    open_settings(&mut o);
+    click(&mut o, "nav-set-appearance");
+    click(&mut o, "theme-trigger");
+    let d = dialog(&mut o);
+    o.cx.simulate_keystrokes("down enter");
+    o.cx.run_until_parked();
+    assert!(!d.read_with(o.cx, |d, _| d.theme_menu_open()));
+    assert_eq!(previewed(&mut o).map(|s| s.theme), Some("dark".to_owned()));
+    o.cx.simulate_keystrokes("enter");
+    o.cx.run_until_parked();
+    assert!(d.read_with(o.cx, |d, _| d.theme_menu_open()), "Enter opens the menu again without a click");
+}
+
+#[gpui_kit::test]
 async fn closing_with_unsaved_changes_asks_and_each_choice_does_what_it_says(cx: &mut TestAppContext) {
     let mut o = start(cx, json!({ "theme": "light" }), false, &[]);
     let before = o.view.read_with(o.cx, |w, _| w.theme());

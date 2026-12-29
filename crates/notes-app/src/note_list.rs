@@ -20,6 +20,7 @@ use notes_core::sorting::SortKey;
 use notes_core::store::{FolderNode, ListOpts, ListRow, OutlineRow, TreeOutline};
 
 use crate::band::Os;
+use crate::dropdown::focus_after_choice;
 use crate::library::SharedLibrary;
 use crate::note_menu::EMPTY_TRASH;
 use crate::note_rows::{Away, Guide, RowKind, TreeRow, TreeState, away_mark, build};
@@ -1181,7 +1182,7 @@ impl NoteList {
             self.set_sort(*sort, cx);
         }
         self.set_sort_open(false, cx);
-        self.sort_menu.trigger.focus(window, cx);
+        focus_after_choice(&self.sort_menu.trigger, window, cx);
     }
 
     fn mode_button(&self, mode: ListMode, cx: &mut Context<Self>) -> impl IntoElement + use<> {

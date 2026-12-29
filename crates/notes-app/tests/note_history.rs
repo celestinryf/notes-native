@@ -344,6 +344,23 @@ fn the_compare_select_works_with_the_mouse_and_the_keys(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn choosing_what_to_compare_with_enter_keeps_the_keyboard_on_the_select(cx: &mut TestAppContext) {
+    let f = plan_with_versions(&["# Plan\n\nThree beds.\n", "# Plan\n\nFour beds.\n"], "# Plan\n\nFive beds.\n");
+    let (cx, window) = window_on(cx, f.writable());
+    let id = id_of(cx, &window, &f.home.join("Plan.md"));
+    let h = history_of(cx, &window, &id);
+    let trigger = cx.debug_bounds("history-compare").expect("the compare select");
+    cx.simulate_click(trigger.center(), Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(h.read_with(cx, |h, _| (h.compare(), h.compare_open())), (Compare::Before, false));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(h.read_with(cx, |h, _| h.compare_open()), "Enter opens the menu again without a click");
+}
+
+#[gpui_kit::test]
 fn pdf_and_docx_notes_have_no_history_yet(cx: &mut TestAppContext) {
     let f = plan_with_versions(&["# Plan\n"], "# Plan\n");
     f.edit_library(|doc| {

@@ -471,6 +471,21 @@ async fn signing_in_lists_the_repositories_and_choosing_one_sets_the_remote(cx: 
 }
 
 #[gpui_kit::test]
+async fn choosing_a_repository_with_enter_keeps_the_keyboard_on_the_select(cx: &mut TestAppContext) {
+    let mut o = start(cx, json!({}), Some("you"));
+    open_github(&mut o);
+    settle(&mut o, |o| step(o) == Step::Repo && !dialog(o).read_with(o.cx, |d, _| d.is_loading()));
+    let d = dialog(&mut o);
+    click(&mut o, "github-repo-trigger");
+    o.cx.simulate_keystrokes("up up up enter");
+    o.cx.run_until_parked();
+    assert_eq!(d.read_with(o.cx, |d, _| (d.choice(), d.menu_open())), (None, false));
+    o.cx.simulate_keystrokes("enter");
+    o.cx.run_until_parked();
+    assert!(d.read_with(o.cx, |d, _| d.menu_open()), "Enter opens the menu again without a click");
+}
+
+#[gpui_kit::test]
 async fn a_new_repository_needs_a_good_name_and_is_created_private(cx: &mut TestAppContext) {
     let mut o = start(cx, json!({}), Some("you"));
     *o.fake.repos.lock().unwrap_or_else(PoisonError::into_inner) = Vec::new();

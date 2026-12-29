@@ -16,6 +16,7 @@ use serde_json::json;
 use crate::band::Os;
 use crate::control_host::{Answer, answer_all};
 use crate::copy_button::{COPY_ICON, Clipboard, CopyFace, CopyLook, CopyState, Copying, copy_button, copy_fills, copy_said};
+use crate::dropdown::focus_after_choice;
 use crate::library::SharedLibrary;
 use crate::settings_dialog::{READ_ONLY_NOTE, localize};
 use crate::theme::{self, CONTROL_H, Color, DIALOG_SM_W, FONT_DISPLAY, FONT_MONO, ICON, R_MD, R_SM, ROW_H, S1, S2, S3, S4, S5, S6, T_LG, T_SM, T_XL, T_XS, Theme};
@@ -566,7 +567,7 @@ impl GithubDialog {
         self.choice = choice.filter(|at| *at < self.repos.len());
         self.menu_open = false;
         self.sync_name(true, cx);
-        self.trigger.focus(window, cx);
+        focus_after_choice(&self.trigger, window, cx);
     }
 
     pub fn set_name(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
