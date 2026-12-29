@@ -294,7 +294,7 @@ impl Draft {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Shown {
     id: String,
-    title: Option<(String, String)>,
+    title: Option<String>,
     tags: Option<String>,
     body: Option<(String, String)>,
 }
@@ -1169,7 +1169,6 @@ impl NoteView {
             }
             _ => tags,
         };
-        self.fix_shown = None;
         self.title_dirty = draft.is_some_and(|d| d.title.is_some());
         self.tags_dirty = draft.is_some_and(|d| d.tags.is_some());
         let editable = self.head_editable;
@@ -1361,7 +1360,7 @@ impl NoteView {
         self.title_dirty = false;
         self.tags_dirty = false;
         let shown_tags = parse_tags(&self.tags_now(cx));
-        let title = draft.title.clone().filter(|sent| *sent != updated.title).map(|sent| (sent, updated.title.clone()));
+        let title = draft.title.as_ref().filter(|sent| **sent != updated.title).map(|_| updated.title.clone());
         let tags = (shown_tags != updated.tags).then(|| updated.tags.join(", "));
         let body = draft.body.clone().filter(|sent| *sent != updated.body).map(|sent| (sent, updated.body.clone()));
         if title.is_some() || tags.is_some() || body.is_some() {
@@ -1381,21 +1380,14 @@ impl NoteView {
         if self.note.as_ref().is_none_or(|n| n.id != shown.id) {
             return;
         }
-        if let Some((sent, saved)) = shown.title
-            && self.title_now(cx) == sent
-            && !self.title_dirty
-        {
+        if let Some(saved) = shown.title {
             let end = saved.len();
             self.title.update(cx, |field, cx| {
                 field.set_value(saved, window, cx);
                 field.set_selected_range(end..end, cx);
             });
         }
-        let tags_focused = gpui_kit::Focusable::focus_handle(self.tags.read(cx), cx).is_focused(window);
-        if let Some(tags) = shown.tags
-            && !self.tags_dirty
-            && !tags_focused
-        {
+        if let Some(tags) = shown.tags {
             self.tags.update(cx, |field, cx| field.set_value(tags, window, cx));
         }
         if let Some((sent, saved)) = shown.body
