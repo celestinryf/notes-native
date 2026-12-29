@@ -34,7 +34,7 @@ use crate::confirm_dialog::ConfirmDialog;
 use crate::control_host::{Answer, Backup, HostCall, VERSION};
 use crate::dashboard::{DashboardPage, PageEvent};
 use crate::document_texts::{DocumentEvent, DocumentTexts};
-use crate::editor::{ConflictKept, NoteSaved, NoteView, OPEN_COPY, Reloaded, SHOW_RENDERED, SHOW_SOURCE, bind_source_keys};
+use crate::editor::{ConflictKept, NoteSaved, NoteView, OPEN_COPY, Reloaded, SHOW_RENDERED, SHOW_SOURCE, TitleTyped, bind_source_keys};
 use crate::github_dialog::{APPLICATIONS, GithubDialog, GithubEvent, OPEN, SIGNED_OUT};
 use crate::library::{OpenLibrary, SharedLibrary};
 use crate::library_dialog::{
@@ -233,6 +233,8 @@ pub struct NotesWindow {
     _open: Subscription,
     _saved: Subscription,
     _conflicts: Subscription,
+    _titles: Subscription,
+    window_title: String,
     _scope: Subscription,
     _palette: Subscription,
     _requests: Subscription,
@@ -373,6 +375,7 @@ impl NotesWindow {
             this.note_list.update(cx, |list, cx| list.refresh(cx));
             cx.notify();
         });
+        let titles = cx.subscribe(&note_view, |_: &mut Self, _, _: &TitleTyped, cx| cx.notify());
         let conflicts = cx.subscribe_in(&note_view, window, |this: &mut Self, _, kept: &ConflictKept, window, cx| this.conflict_kept(kept, window, cx));
         let closing = note_view.downgrade();
         window.on_window_should_close(cx, move |window, cx| {
@@ -430,6 +433,8 @@ impl NotesWindow {
             _trigger: trigger,
             _saved: saved,
             _conflicts: conflicts,
+            _titles: titles,
+            window_title: String::new(),
             _quitting: quitting,
             _library: library_events,
             _documents: document_events,
@@ -694,12 +699,23 @@ impl NotesWindow {
         &self.tabs
     }
 
-    pub fn tab_title(&self, i: usize) -> Option<String> {
+    pub fn tab_title(&self, i: usize, cx: &App) -> Option<String> {
         let tab = self.tabs.ids().get(i)?;
         Some(match tab.as_deref().and_then(|id| self.library.borrow().store.get(id).cloned()) {
-            Some(note) => derive_title(&note.title, &note.body),
+            Some(note) => {
+                let typed = self.note_view.read(cx).typed_title(&note.id, cx);
+                derive_title(typed.as_deref().unwrap_or(&note.title), &note.body)
+            }
             None => NEW_TAB.to_owned(),
         })
+    }
+
+    pub fn window_title_for(&self, cx: &App) -> String {
+        let current = self.tabs.current().and_then(|id| self.tabs.ids().iter().position(|tab| tab.as_deref() == Some(id)));
+        match current.and_then(|i| self.tab_title(i, cx)) {
+            Some(title) => format!("{title} - {TITLE}"),
+            None => TITLE.to_owned(),
+        }
     }
 
     fn tabs_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1608,7 +1624,7 @@ impl NotesWindow {
     fn tab(&self, i: usize, clipped: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let active = i == self.tabs.at() && !self.dashboard.read(cx).is_open();
-        let title = self.tab_title(i).unwrap_or_default();
+        let title = self.tab_title(i, cx).unwrap_or_default();
         let group: SharedString = format!("tab-{i}").into();
         let selector = format!("tab-{i}");
         let close_selector = format!("tab-close-{i}");
@@ -2318,6 +2334,11 @@ impl NotesWindow {
 
 impl Render for NotesWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = self.window_title_for(cx);
+        if title != self.window_title {
+            window.set_window_title(&title);
+            self.window_title = title;
+        }
         let t = self.theme;
         let viewport = window.viewport_size();
         let width = f32::from(viewport.width);
