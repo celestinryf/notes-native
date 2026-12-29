@@ -24,7 +24,7 @@ use notes_core::link_dialog::NOTE_SCHEME;
 use notes_core::locale::system_locale;
 use notes_core::model::Note;
 use notes_core::source_edit::{self, Edit, front_matter_lines, position};
-use notes_core::store::{CONFLICT, NotePatch, StoreError};
+use notes_core::store::{CONFLICT, NotePatch, Store, StoreError};
 use notes_core::text::{count_lines, count_words, derive_title, truncate};
 
 use crate::highlight::{Syntax, grammar_for, highlighter_factory};
@@ -415,7 +415,7 @@ pub struct NoteView {
     error: Option<String>,
     dirty: bool,
     pending: BTreeMap<String, String>,
-    copied: BTreeMap<String, String>,
+    copied: BTreeMap<String, (String, String)>,
     save_timer: Option<Task<()>>,
     retry_timer: Option<Task<()>>,
     counting: Option<Task<()>>,
@@ -1084,23 +1084,31 @@ impl NoteView {
             }
             false
         };
-        let title = self.library.borrow().store.get(id).map(|n| derive_title(&n.title, &n.body));
+        let title = self.library.borrow().store.get(id).map(|n| Store::conflict_source_title(n));
         let Some(title) = title else { return failed(self, NOTE_GONE_FOR_COPY, cx) };
-        if self.copied.get(id).is_none_or(|copy| self.library.borrow().store.get(copy).is_none()) {
-            let made = self.library.borrow_mut().store.keep_conflict_copy(id, text);
-            match made {
-                Ok(Some(copy)) => {
-                    self.copied.insert(id.to_owned(), copy.id.clone());
-                }
-                Ok(None) => return failed(self, NOTE_GONE_FOR_COPY, cx),
-                Err(err) => return failed(self, &err.message, cx),
+        let made = self.copied.get(id).filter(|(copy, _)| self.library.borrow().store.get(copy).is_some_and(|n| !n.is_trashed())).cloned();
+        let kept = match made {
+            Some((copy, saved)) if saved == text => Ok(Some(copy)),
+            Some((copy, _)) => {
+                let updated = self.library.borrow_mut().store.update(&copy, NotePatch { body: Some(text.to_owned()), ..NotePatch::default() });
+                updated.map(|n| n.map(|_| copy))
             }
-        }
+            None => {
+                let made = self.library.borrow_mut().store.keep_conflict_copy(id, text);
+                made.map(|n| n.map(|copy| copy.id.clone()))
+            }
+        };
+        let copy_id = match kept {
+            Ok(Some(copy)) => copy,
+            Ok(None) => return failed(self, NOTE_GONE_FOR_COPY, cx),
+            Err(err) => return failed(self, &err.message, cx),
+        };
+        self.copied.insert(id.to_owned(), (copy_id.clone(), text.to_owned()));
         let reread = self.library.borrow_mut().store.refresh_file_note(id);
         if let Err(err) = reread {
             return failed(self, &err.message, cx);
         }
-        let Some(copy_id) = self.copied.remove(id) else { return false };
+        self.copied.remove(id);
         self.pending.remove(id);
         let copy_title = self.library.borrow().store.get(&copy_id).map(|n| derive_title(&n.title, &n.body)).unwrap_or_default();
         let shown = self.note.as_ref().is_some_and(|n| n.id == id);

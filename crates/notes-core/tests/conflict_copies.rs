@@ -181,6 +181,47 @@ fn a_copy_the_disk_refuses_adds_no_note_and_leaves_the_original_as_it_was() {
     assert_eq!(files_in(h.dir.path()), files_before);
 }
 
+#[test]
+fn a_copy_keeps_typed_front_matter_byte_for_byte_even_when_a_tag_is_also_inline() {
+    let mut h = Home::new();
+    let note = h.store.create(NoteInput { title: Some("Ideas".to_owned()), body: Some("---\ntags: [a]\n---\nstart\n".to_owned()), ..NoteInput::default() }).expect("note");
+    let typed = "---\ntags: [a]\n---\n#a and more\n";
+    let copy = copy_of(&mut h.store, &note.id, typed);
+    assert_eq!(copy.body, typed);
+    assert_eq!(fs::read_to_string(copy.file_path.as_deref().expect("copy")).expect("copy"), typed);
+    assert_eq!(copy.tags, vec!["a".to_owned()]);
+}
+
+#[test]
+fn a_vault_note_copy_keeps_the_tags_in_its_text() {
+    let bench = Bench::new();
+    let mut store = bench.open();
+    let dir = temp("notes-vault-");
+    fs::write(dir.path().join("Plan.md"), "---\ntags: [work]\n---\nplan\n").expect("plan");
+    let vault = store.add_vault(&json!({ "path": dir.path() })).expect("vault").id;
+    store.scan_vault(&vault, &ScanOpts::default()).expect("scan");
+    let plan = store.library.notes.iter().find(|n| n.title == "Plan").cloned().expect("plan");
+    let copy = copy_of(&mut store, &plan.id, "---\ntags: [work]\n---\nplan typed\n");
+    assert_eq!(copy.tags, vec!["work".to_owned()]);
+    assert_eq!(copy.body, "---\ntags: [work]\n---\nplan typed\n");
+}
+
+#[test]
+fn a_linked_file_in_a_notes_folder_folder_gets_its_copy_in_that_folder_with_its_tags() {
+    let mut h = Home::new();
+    let trips = h.store.create_folder("Trips", None).expect("folder");
+    let outside = temp("notes-outside-");
+    let file = outside.path().join("todo.txt");
+    fs::write(&file, "milk\n").expect("file");
+    let linked = h.store.link_file(&s(&file), LinkOpts { folder_id: Some(trips.id.clone()), tags: Some("shop".into()), ..LinkOpts::default() }).expect("link");
+    assert_eq!(linked.folder_id.as_deref(), Some(trips.id.as_str()));
+    let copy = copy_of(&mut h.store, &linked.id, "milk\neggs\n");
+    assert_eq!(copy.folder_id.as_deref(), Some(trips.id.as_str()));
+    assert_eq!(copy.tags, vec!["shop".to_owned()]);
+    assert!(copy.body.ends_with("milk\neggs\n"), "the typed text is there in full: {:?}", copy.body);
+    assert_eq!(files_in(outside.path()), vec!["todo.txt".to_owned()]);
+}
+
 const PIECES: [&str; 12] = ["---\n", "tags: [a, b]\n", "tag: x\n", "#idea ", "word ", "\n", "\r\n", "  ", "é", "🙂", "- item\n", "title: T\n"];
 
 fn text_of(parts: &[usize]) -> String {
@@ -191,11 +232,11 @@ proptest! {
     #![proptest_config(Config { cases: 128, rng_seed: RngSeed::Fixed(0x2026_1229), failure_persistence: None, ..Config::default() })]
 
     #[test]
-    fn after_a_conflict_both_texts_read_back_in_full(disk in proptest::collection::vec(0usize..12, 1..24), typed in proptest::collection::vec(0usize..12, 1..24)) {
+    fn after_a_conflict_both_texts_read_back_in_full(disk in proptest::collection::vec(0usize..12, 1..24), typed in proptest::collection::vec(0usize..12, 1..24), lead in any::<bool>()) {
         let mut h = Home::new();
         let note = h.store.create(NoteInput { title: Some("Prop".to_owned()), body: Some("start\n".to_owned()), ..NoteInput::default() }).expect("note");
         let disk = format!("from disk {}", text_of(&disk));
-        let typed = format!("typed {}", text_of(&typed));
+        let typed = if lead { text_of(&typed) } else { format!("typed {}", text_of(&typed)) };
         changed_outside(&note, &disk);
         let copy = copy_of(&mut h.store, &note.id, &typed);
         h.store.refresh_file_note(&note.id).expect("reread");

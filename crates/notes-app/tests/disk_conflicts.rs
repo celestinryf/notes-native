@@ -285,6 +285,51 @@ fn a_reread_that_fails_after_the_copy_never_makes_a_second_copy(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn text_typed_after_a_failed_reread_reaches_the_copy_too(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let plan = f.note("Plan", "Plan\nflights");
+    let (cx, window) = window_on(cx, f.opened());
+    let (view, live) = open_note(cx, &window, &plan);
+    let path = file_of(cx, &window, &plan);
+    type_at_end(cx, &live, " and a car");
+    change_outside(&path, "Plan\nhotel booked by phone");
+    f.fail(&["reads"], true);
+    wait(cx, SAVE_PAUSE);
+    assert_eq!(the_copy(cx, &window).body, "Plan\nflights and a car");
+    type_at_end(cx, &live, " and a boat");
+    f.fail(&["reads"], false);
+    wait(cx, SAVE_PAUSE);
+    let copy = the_copy(cx, &window);
+    assert_eq!(copy.body, "Plan\nflights and a car and a boat", "the copy holds everything typed");
+    assert_eq!(read(Path::new(copy.file_path.as_deref().expect("the copy's file"))), "Plan\nflights and a car and a boat");
+    assert_eq!(note_of(cx, &window, &plan).body, "Plan\nhotel booked by phone");
+    assert!(!unsaved(cx, &view));
+}
+
+#[gpui_kit::test]
+fn a_trashed_copy_is_not_reused_for_text_still_waiting(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let plan = f.note("Plan", "Plan\nflights");
+    let (cx, window) = window_on(cx, f.opened());
+    let (view, live) = open_note(cx, &window, &plan);
+    let path = file_of(cx, &window, &plan);
+    type_at_end(cx, &live, " and a car");
+    change_outside(&path, "Plan\nhotel booked by phone");
+    f.fail(&["reads"], true);
+    wait(cx, SAVE_PAUSE);
+    let first = the_copy(cx, &window);
+    window.update_in(cx, |w, window, cx| w.trash_note(&first.id, window, cx));
+    cx.run_until_parked();
+    assert!(note_of(cx, &window, &first.id).is_trashed());
+    f.fail(&["reads"], false);
+    wait(cx, SAVE_RETRY);
+    let live_copies: Vec<Arc<Note>> = copies(cx, &window).into_iter().filter(|n| !n.is_trashed()).collect();
+    assert_eq!(live_copies.len(), 1, "a new copy holds the text");
+    assert_eq!(live_copies[0].body, "Plan\nflights and a car");
+    assert!(!unsaved(cx, &view));
+}
+
+#[gpui_kit::test]
 fn a_save_that_fails_for_another_reason_keeps_the_text_and_makes_no_copy(cx: &mut TestAppContext) {
     let f = Fixture::new();
     let plan = f.note("Plan", "Plan\nflights");
@@ -326,6 +371,41 @@ fn quit_saves_every_waiting_note_not_only_the_open_one(cx: &mut TestAppContext) 
     assert_eq!(read(&plan_file), "Plan\nflights and a car", "the note that is no longer open is saved at quit");
     assert_eq!(read(&list_file), "List\neggs and milk");
     assert!(!unsaved(cx, &view));
+}
+
+fn two_waiting<'a>(cx: &'a mut TestAppContext, f: &Fixture) -> (&'a mut VisualTestContext, Entity<NotesWindow>, PathBuf, PathBuf) {
+    let plan = f.note("Plan", "Plan\nflights");
+    let list = f.note("List", "List\neggs");
+    let (cx, window) = window_on(cx, f.opened());
+    let plan_file = file_of(cx, &window, &plan);
+    let list_file = file_of(cx, &window, &list);
+    f.fail(&["file writes"], true);
+    let (_, live) = open_note(cx, &window, &plan);
+    type_at_end(cx, &live, " and a car");
+    wait(cx, SAVE_PAUSE);
+    let (_, live) = open_note(cx, &window, &list);
+    type_at_end(cx, &live, " and milk");
+    wait(cx, SAVE_PAUSE);
+    f.fail(&["file writes"], false);
+    (cx, window, plan_file, list_file)
+}
+
+#[gpui_kit::test]
+fn closing_the_window_saves_every_waiting_note(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let (cx, _window, plan_file, list_file) = two_waiting(cx, &f);
+    cx.simulate_close();
+    assert_eq!(read(&plan_file), "Plan\nflights and a car");
+    assert_eq!(read(&list_file), "List\neggs and milk");
+}
+
+#[gpui_kit::test]
+fn quitting_the_app_saves_every_waiting_note(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let (cx, _window, plan_file, list_file) = two_waiting(cx, &f);
+    cx.quit();
+    assert_eq!(read(&plan_file), "Plan\nflights and a car");
+    assert_eq!(read(&list_file), "List\neggs and milk");
 }
 
 #[gpui_kit::test]

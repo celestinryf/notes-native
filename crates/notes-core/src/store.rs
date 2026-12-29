@@ -1436,7 +1436,13 @@ impl Store {
         self.create(copy(format!("{title} (copy)"), Some(false), note.folder_id.clone())).map(Some)
     }
 
-    pub fn conflict_title(&self, title: &str) -> String {
+    pub fn conflict_source_title(note: &Note) -> String {
+        let file_name = note.file_path.as_deref().map(crate::vault_files::base_name).unwrap_or("");
+        let named = if note.title.is_empty() && note.vault_id.is_none() { file_name } else { &note.title };
+        derive_title(named, &note.body)
+    }
+
+    fn conflict_title(&self, title: &str) -> String {
         let stamp = crate::history::stamp_of(self.now());
         (1..)
             .map(|n: u64| {
@@ -1450,10 +1456,12 @@ impl Store {
     pub fn keep_conflict_copy(&mut self, id: &str, text: &str) -> StoreResult<Option<Arc<Note>>> {
         let Some(note) = self.get(id).cloned() else { return Ok(None) };
         let folder = note.folder_id.as_deref().and_then(|fid| self.get_folder(fid)).cloned();
-        let file_name = note.file_path.as_deref().map(crate::vault_files::base_name).unwrap_or("");
-        let named = if note.title.is_empty() && note.vault_id.is_none() { file_name } else { &note.title };
-        let title = self.conflict_title(&derive_title(named, &note.body));
+        let title = self.conflict_title(&Self::conflict_source_title(&note));
         let tags = if tags_in_file(&note) { Vec::new() } else { note.tags.clone() };
+        self.make_conflict_copy(&note, folder, title, tags, text).map(Some)
+    }
+
+    fn make_conflict_copy(&mut self, note: &Note, folder: Option<Folder>, title: String, tags: Vec<String>, text: &str) -> StoreResult<Arc<Note>> {
         let copy = |folder_id: Option<String>| NoteInput {
             title: Some(title.clone()),
             body: Some(text.to_owned()),
@@ -1464,13 +1472,13 @@ impl Store {
             keep_out_of_history: Some(note.keep_out_of_history),
         };
         if self.is_home(note.vault_id.as_deref()) {
-            return self.create_home_note(copy(None), folder.as_ref()).map(Some);
+            return self.create_home_note(copy(None), folder.as_ref());
         }
         if let Some(f) = folder.as_ref().filter(|f| note.vault_id.is_some() && f.vault_id.is_some() && f.dir_path.is_some()) {
-            return self.create_vault_note(&f.id, copy(None)).map(Some);
+            return self.create_vault_note(&f.id, copy(None));
         }
-        let library_folder = folder.filter(|f| f.vault_id.is_none()).map(|f| f.id);
-        self.create(copy(library_folder)).map(Some)
+        let own_folder = folder.filter(|f| f.vault_id.is_none() || self.is_home(f.vault_id.as_deref())).map(|f| f.id);
+        self.create(copy(own_folder))
     }
 
     pub fn trash(&mut self, id: &str) -> StoreResult<Option<Arc<Note>>> {

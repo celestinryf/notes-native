@@ -186,6 +186,9 @@ pub fn read_lock_file(text: &str) -> Option<(NoteLock, Vec<String>)> {
 
 pub fn with_tags(body: &str, tags: &[String]) -> String {
     let mut all = note_tags(body);
+    if parse_tag_list(tags).iter().all(|tag| all.contains(tag)) {
+        return body.to_owned();
+    }
     all.extend(tags.iter().cloned());
     set_note_tags(body, &parse_tag_list(&all))
 }
