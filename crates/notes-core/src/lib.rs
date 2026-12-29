@@ -9,6 +9,7 @@ pub mod dashboard;
 pub mod dates;
 pub mod disk;
 pub mod files;
+pub mod find;
 pub mod front_matter;
 pub mod git;
 pub mod github;
