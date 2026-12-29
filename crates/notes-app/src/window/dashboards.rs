@@ -8,6 +8,7 @@ use crate::dashboard::{DashboardPage, PageEvent};
 use crate::sidebar::View;
 
 pub const NOT_SAVED: &str = "Your typing could not be saved yet. It is still in the note.";
+pub const NOT_RECORDED: &str = "Could not save which notes you opened: ";
 
 impl NotesWindow {
     pub fn dashboard(&self) -> &Entity<DashboardPage> {
@@ -20,6 +21,20 @@ impl NotesWindow {
 
     pub(super) fn tab_note(&self) -> Option<Arc<Note>> {
         self.library.borrow().store.get(self.tabs.current()?).cloned()
+    }
+
+    pub(super) fn record_opened(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.tabs.current().filter(|_| self.library.borrow().is_writable()) else { return };
+        let saved = self.library.borrow_mut().store.note_opened(id);
+        match saved {
+            Ok(true) => self.opened_not_saved = false,
+            Ok(false) => {}
+            Err(err) => {
+                if !std::mem::replace(&mut self.opened_not_saved, true) {
+                    self.show_toast(format!("{NOT_RECORDED}{}", err.message), None, cx);
+                }
+            }
+        }
     }
 
     pub(super) fn list_hidden(&self, cx: &App) -> bool {

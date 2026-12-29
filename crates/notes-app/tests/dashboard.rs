@@ -8,12 +8,13 @@ use notes_app::dashboard::{
     CARD_GAP, DashboardPage, PICTURES_KEPT, PageRow, PreviewText, SORT_LABELS, SORTS, Section, columns, kept_places, moved, notes_count, preview_text, slot_across,
 };
 use notes_app::library::{LIBRARY_FILE, OpenLibrary, SharedLibrary, open};
+use notes_app::rendered::LinkTarget;
 use notes_app::sidebar::View;
 use notes_app::theme::{CARD_LG_W, CARD_MD_W, CARD_SM_W, LIGHT};
-use notes_app::window::{NOT_SAVED, NotesWindow};
+use notes_app::window::{NOT_RECORDED, NOT_SAVED, NotesWindow};
 use notes_core::attachments::{ATTACHMENTS_DIR, data_uri};
 use notes_core::bot::ScopeKind;
-use notes_core::dashboard::{CardSize, DashboardSort, DashboardView, Layout};
+use notes_core::dashboard::{CardSize, DashboardSort, DashboardView, Layout, RECENT_FILE, Recent};
 use notes_core::store::{NotePatch, Store};
 use serde_json::{Value, json};
 
@@ -362,6 +363,148 @@ fn last_opened_puts_the_note_opened_last_first(cx: &mut TestAppContext) {
     change(cx, &window, |p, cx| p.set_sort(DashboardSort::Opened, cx));
     assert_eq!(ids(cx, &window, Section::Contents), ["routes", "a", "c", "b"]);
     assert_eq!(ids(cx, &window, Section::Recent), ["a", "c"]);
+}
+
+fn recorded(dir: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(dir.join(RECENT_FILE)) else { return Vec::new() };
+    Recent::parse(&text).expect("a list of opened notes").0.into_iter().map(|opened| opened.id).collect()
+}
+
+#[gpui_kit::test]
+fn opening_a_note_puts_it_first_in_recently_opened(cx: &mut TestAppContext) {
+    let (cx, window, dir) = start_on(cx, trips(), "trips");
+    assert!(recorded(dir.path()).is_empty(), "showing a page opens no note");
+    click(cx, "dash-contents-b");
+    assert_eq!(note_shown(cx, &window).as_deref(), Some("b"));
+    show(cx, &window, "trips");
+    assert_eq!(ids(cx, &window, Section::Recent), ["b"]);
+    click_with(cx, "dash-contents-c", PRIMARY);
+    show(cx, &window, "trips");
+    assert_eq!(ids(cx, &window, Section::Recent), ["c", "b"]);
+    click(cx, "dash-recent-b");
+    show(cx, &window, "trips");
+    assert_eq!(ids(cx, &window, Section::Recent), ["b", "c"]);
+    change(cx, &window, |p, cx| p.set_sort(DashboardSort::Opened, cx));
+    assert_eq!(ids(cx, &window, Section::Contents), ["routes", "b", "c", "a"]);
+    assert_eq!(recorded(dir.path()), ["b", "c"], "kept for the next start");
+    let next: Vec<String> = Store::new(dir.path()).load().dashboard("trips").expect("the folder").recent.into_iter().map(|row| row.id).collect();
+    assert_eq!(next, ["b", "c"], "read at the next start");
+}
+
+#[gpui_kit::test]
+fn opening_from_the_list_a_link_and_the_palette_is_recorded(cx: &mut TestAppContext) {
+    let (cx, window, dir) = start(cx, trips());
+    let row = window.read_with(cx, |w, cx| w.note_list().read(cx).rows().iter().find(|row| row.key.ends_with("star")).map(|row| row.key.clone()));
+    click(cx, &format!("row-{}", row.expect("the note has a row")));
+    assert_eq!(recorded(dir.path()), ["star"]);
+    window.update_in(cx, |w, window, cx| w.follow_link(LinkTarget::Href("note://north".to_owned()), window, cx));
+    cx.run_until_parked();
+    assert_eq!(recorded(dir.path()), ["north", "star"]);
+    press(cx, &primary("p"));
+    cx.simulate_input("Snow gear");
+    cx.run_until_parked();
+    press(cx, "enter");
+    assert_eq!(recorded(dir.path()), ["snow", "north", "star"]);
+}
+
+#[gpui_kit::test]
+fn going_to_a_tab_is_recorded(cx: &mut TestAppContext) {
+    let (cx, window, dir) = start(cx, trips());
+    for id in ["a", "b", "c"] {
+        window.update_in(cx, |w, window, cx| w.open_note(id, true, window, cx));
+    }
+    cx.run_until_parked();
+    assert_eq!(recorded(dir.path()), ["c", "b", "a"]);
+    click(cx, "tab-0");
+    assert_eq!(recorded(dir.path()), ["a", "c", "b"]);
+    press(cx, &primary("shift-tab"));
+    assert_eq!(recorded(dir.path()), ["c", "a", "b"]);
+    show(cx, &window, "trips");
+    click(cx, "tab-1");
+    assert_eq!(note_shown(cx, &window).as_deref(), Some("b"));
+    assert_eq!(recorded(dir.path()), ["b", "c", "a"]);
+    std::fs::remove_file(dir.path().join(RECENT_FILE)).expect("the record was there");
+    show(cx, &window, "trips");
+    click(cx, "tab-1");
+    assert_eq!(recorded(dir.path()), ["b", "c", "a"], "the tab the page covered");
+}
+
+#[gpui_kit::test]
+fn a_note_that_shows_on_its_own_is_not_recorded(cx: &mut TestAppContext) {
+    let mut library = trips();
+    library["settings"]["panes"] = json!({ "left": { "ids": ["a", "b", "c"], "current": "b" } });
+    let (cx, window, dir) = start(cx, library);
+    assert_eq!(note_shown(cx, &window).as_deref(), Some("b"));
+    assert!(recorded(dir.path()).is_empty(), "the tabs of the last time");
+    show(cx, &window, "trips");
+    press(cx, &primary("w"));
+    assert_eq!(note_shown(cx, &window).as_deref(), Some("b"));
+    assert!(recorded(dir.path()).is_empty(), "the note under a page that closed");
+    press(cx, &primary("w"));
+    assert_eq!(note_shown(cx, &window).as_deref(), Some("c"));
+    assert!(recorded(dir.path()).is_empty(), "the tab next to one that closed");
+    window.update_in(cx, |w, window, cx| w.trash_note("c", window, cx));
+    cx.run_until_parked();
+    assert!(note_shown(cx, &window).is_some_and(|id| id != "c"));
+    assert!(recorded(dir.path()).is_empty(), "the note after a deleted one");
+    window.update_in(cx, |w, window, cx| w.open_note("c", false, window, cx));
+    cx.run_until_parked();
+    assert_eq!(note_shown(cx, &window).as_deref(), Some("c"));
+    assert!(recorded(dir.path()).is_empty(), "a note in the trash");
+    assert_eq!(toast(cx, &window).filter(|m| m.starts_with(NOT_RECORDED)), None);
+}
+
+#[gpui_kit::test]
+fn a_read_only_library_opens_notes_and_records_none(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("a scratch folder");
+    write(dir.path(), &trips());
+    let (cx, window) = window_on(cx, open_at(dir.path(), NOW));
+    let refused = |cx: &mut VisualTestContext| window.read_with(cx, |w, _| w.library().disk.as_ref().map(|disk| disk.refused()).unwrap_or_default());
+    let before = refused(cx);
+    open_note(cx, &window, "a");
+    assert_eq!(note_shown(cx, &window).as_deref(), Some("a"));
+    assert_eq!(refused(cx), before, "no write was even tried");
+    assert_eq!(toast(cx, &window), None);
+}
+
+#[gpui_kit::test]
+fn a_record_that_cannot_be_saved_says_so_once_and_the_note_still_opens(cx: &mut TestAppContext) {
+    let (cx, window, dir) = start(cx, trips());
+    let file = dir.path().join(RECENT_FILE);
+    let hide_toast = |cx: &mut VisualTestContext| {
+        window.update(cx, |w, cx| w.toast().clone().update(cx, |toast, cx| toast.hide(cx)));
+        cx.run_until_parked();
+    };
+    let told = |cx: &mut VisualTestContext| toast(cx, &window).is_some_and(|m| m.starts_with(NOT_RECORDED));
+    std::fs::create_dir(&file).expect("a folder in the place of the file");
+    open_note(cx, &window, "a");
+    assert_eq!(note_shown(cx, &window).as_deref(), Some("a"));
+    assert!(told(cx));
+    hide_toast(cx);
+    window.update_in(cx, |w, window, cx| w.trash_note("star", window, cx));
+    for id in ["star", "b"] {
+        hide_toast(cx);
+        open_note(cx, &window, id);
+        assert_eq!(note_shown(cx, &window).as_deref(), Some(id));
+        assert!(!told(cx), "once is enough");
+    }
+    std::fs::remove_dir(&file).expect("the folder goes away");
+    open_note(cx, &window, "c");
+    assert_eq!(recorded(dir.path()), ["c"]);
+    std::fs::remove_file(&file).expect("the file was there");
+    std::fs::create_dir(&file).expect("a folder in its place");
+    open_note(cx, &window, "a");
+    assert!(told(cx), "it stopped working again");
+}
+
+#[gpui_kit::test]
+fn a_copy_that_opens_without_a_record_gives_the_reason(cx: &mut TestAppContext) {
+    let (cx, window, dir) = start(cx, trips());
+    std::fs::create_dir(dir.path().join(RECENT_FILE)).expect("a folder in the place of the file");
+    window.update_in(cx, |w, window, cx| w.duplicate_note("a", window, cx));
+    cx.run_until_parked();
+    assert!(note_shown(cx, &window).is_some_and(|id| id != "a"), "the copy is open");
+    assert!(toast(cx, &window).is_some_and(|m| m.starts_with(NOT_RECORDED)));
 }
 
 #[gpui_kit::test]

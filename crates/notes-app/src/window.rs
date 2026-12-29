@@ -70,7 +70,7 @@ mod note_actions;
 mod save_html;
 
 pub use crash_notice::{CLOSED_UNEXPECTEDLY, SHOW_DETAILS, tells_of_crash};
-pub use dashboards::NOT_SAVED;
+pub use dashboards::{NOT_RECORDED, NOT_SAVED};
 pub use note_actions::{FileCall, FileCalls, MENU_LABEL, NOT_COPIED, NOT_MOVED};
 pub use save_html::{has_text_to_share, html_failed_message, saved_html_message, with_html_ending};
 
@@ -236,6 +236,7 @@ pub struct NotesWindow {
     over_float: bool,
     peek_timer: Option<Task<()>>,
     sign_in_notice_waits: bool,
+    opened_not_saved: bool,
     _appearance: Subscription,
     _view: Subscription,
     _open: Subscription,
@@ -432,6 +433,7 @@ impl NotesWindow {
             over_float: false,
             peek_timer: None,
             sign_in_notice_waits: false,
+            opened_not_saved: false,
             _appearance: appearance,
             _view: view,
             _open: open,
@@ -748,12 +750,14 @@ impl NotesWindow {
         self.tabs.place(id, new_tab);
         self.hide_dashboard(cx);
         self.tabs_changed(window, cx);
+        self.record_opened(cx);
     }
 
     pub fn show_tab(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let hidden = i < self.tabs.len() && self.hide_dashboard(cx);
         if self.tabs.show(i) != Show::Nothing || hidden {
             self.tabs_changed(window, cx);
+            self.record_opened(cx);
         }
     }
 
@@ -775,6 +779,7 @@ impl NotesWindow {
         if self.tabs.cycle(step) != Show::Nothing {
             self.hide_dashboard(cx);
             self.tabs_changed(window, cx);
+            self.record_opened(cx);
         }
     }
 

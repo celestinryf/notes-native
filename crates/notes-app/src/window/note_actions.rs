@@ -192,8 +192,8 @@ impl NotesWindow {
         match made {
             Ok(Some(copy)) => {
                 self.notes_changed(cx);
-                self.open_note(&copy.id, false, window, cx);
                 self.show_toast(DUPLICATED, None, cx);
+                self.open_note(&copy.id, false, window, cx);
             }
             Ok(None) => {}
             Err(err) => self.show_toast(format!("Could not duplicate: {}", err.message), None, cx),
