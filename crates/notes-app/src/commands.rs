@@ -21,6 +21,7 @@ pub enum Act {
     KeepOut,
     Pin,
     Duplicate,
+    SaveMarkdown,
     CopyName,
     CopyPath,
     Reveal,
@@ -83,6 +84,7 @@ pub struct Facts {
     pub pinned: Option<bool>,
     pub note_changes: bool,
     pub note_file: bool,
+    pub word_file: bool,
     pub trash_label: String,
     pub file_manager: &'static str,
     pub dashboard: Option<DashboardView>,
@@ -129,7 +131,7 @@ fn other_sort(facts: &Facts, sort: DashboardSort) -> bool {
     facts.dashboard.is_some_and(|view| view.sort != sort)
 }
 
-pub const REGISTRY: [Entry; 38] = [
+pub const REGISTRY: [Entry; 39] = [
     Entry::One(Spec {
         id: "filter-list",
         group: "Go to",
@@ -259,6 +261,16 @@ pub const REGISTRY: [Entry; 38] = [
         title: |_| "Duplicate".to_owned(),
         ok: |f| f.note_changes,
         act: || Act::Duplicate,
+    }),
+    Entry::One(Spec {
+        id: "saveMarkdownBtn",
+        group: "This note",
+        icon: "icons/file-output.svg",
+        keys: "",
+        keywords: "convert word document docx",
+        title: |_| crate::note_menu::SAVE_AS_MARKDOWN.to_owned(),
+        ok: |f| f.note_changes && f.word_file,
+        act: || Act::SaveMarkdown,
     }),
     Entry::One(Spec {
         id: "copyNameBtn",

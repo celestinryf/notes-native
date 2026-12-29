@@ -343,6 +343,7 @@ fn sample_facts() -> Facts {
         pinned: Some(false),
         note_changes: true,
         note_file: false,
+        word_file: false,
         trash_label: "Move to trash".into(),
         file_manager: "Explorer",
         dashboard: None,

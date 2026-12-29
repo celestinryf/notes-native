@@ -5,16 +5,23 @@ use std::sync::Arc;
 use gpui_kit::{App, ClipboardItem, Context, Entity, Window};
 use notes_core::files::file_name_of;
 use notes_core::model::Note;
+use notes_core::office_text::read_word_file;
+use notes_core::store::ReadyCopy;
 use notes_core::text::derive_title;
 
 use super::NotesWindow;
+use crate::document_texts::why_unread;
+use crate::editor::word_file;
 use crate::menu::{Menu, MenuEvent, Place};
 use crate::note_history::UNDO;
-use crate::note_menu::{self, DUPLICATED, MenuFacts, PINNED, TrashSide, UNPINNED, copied_message, menu_groups, opens_itself, shown_instead, system_bin, trashed_message};
+use crate::note_menu::{
+    self, DUPLICATED, MenuFacts, PINNED, TrashSide, UNPINNED, copied_message, menu_groups, opens_itself, saved_as_markdown_message, shown_instead, system_bin, trashed_message,
+};
 use crate::toast::Action;
 
 pub const MENU_LABEL: &str = "More actions";
 pub const NOT_MOVED: &str = "Your typing could not be saved, so the note was not moved.";
+pub const NOT_SAVED_AS_MARKDOWN: &str = "Could not save as a Markdown note: ";
 pub const NOT_COPIED: &str = "Your typing could not be saved, so the note was not copied.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +69,7 @@ impl NotesWindow {
             vault_id: note.vault_id.clone(),
             file_path: note.file_path.clone(),
             history: !trashed && !matches!(note.file_kind.as_deref(), Some("pdf" | "docx")),
+            word: word_file(note).is_some(),
             keep_out: (writable && !trashed && (note.file_path.is_none() || note.file_kind.as_deref() == Some("text"))).then_some(note.keep_out_of_history),
         }
     }
@@ -93,6 +101,7 @@ impl NotesWindow {
         match action {
             "pinBtn" => self.toggle_pin(id, cx),
             "duplicateBtn" => self.duplicate_note(id, window, cx),
+            "saveMarkdownBtn" => self.save_as_markdown(id, window, cx),
             "copyNameBtn" => self.copy_file_info(id, false, cx),
             "copyPathBtn" => self.copy_file_info(id, true, cx),
             "fileRevealBtn" => self.reveal_file(id, cx),
@@ -159,6 +168,52 @@ impl NotesWindow {
             Ok(None) => {}
             Err(err) => self.show_toast(format!("Could not duplicate: {}", err.message), None, cx),
         }
+    }
+
+    pub fn save_as_markdown(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = self.writable_note(id).as_deref().and_then(word_file).filter(|_| !self.converting.contains_key(id)) else { return };
+        let (disk, started) = {
+            let library = self.library.borrow();
+            (library.store.disk(), library.store.start_word_copy(id))
+        };
+        let copy = match started {
+            Ok(Some(copy)) => copy,
+            Ok(None) => return,
+            Err(err) => return self.not_saved_as_markdown(&err.message, cx),
+        };
+        let from = self.current_id(cx).map(str::to_owned);
+        let key = id.to_owned();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let write = async move {
+                let word = read_word_file(&*disk, &file).map_err(|err| why_unread(&err.into()).to_owned())?;
+                copy.write_pictures(&word).map_err(|err| err.message)
+            };
+            let ready = cx.background_executor().spawn(write).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.converting.remove(&key);
+                this.finish_markdown(ready, from.as_deref(), window, cx);
+            });
+        });
+        self.converting.insert(id.to_owned(), task);
+    }
+
+    fn finish_markdown(&mut self, ready: Result<ReadyCopy, String>, from: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = ready.and_then(|ready| self.library.borrow_mut().store.finish_word_copy(ready).map_err(|err| err.message));
+        match saved {
+            Ok(Some(copy)) => {
+                self.notes_changed(cx);
+                if self.current_id(cx) == from {
+                    self.open_note(&copy.note.id, false, window, cx);
+                }
+                self.show_toast(saved_as_markdown_message(copy.left_out, copy.not_backed_up), None, cx);
+            }
+            Ok(None) => {}
+            Err(reason) => self.not_saved_as_markdown(&reason, cx),
+        }
+    }
+
+    fn not_saved_as_markdown(&mut self, reason: &str, cx: &mut Context<Self>) {
+        self.show_toast(format!("{NOT_SAVED_AS_MARKDOWN}{reason}"), None, cx);
     }
 
     fn file_of(&self, id: &str) -> Option<String> {

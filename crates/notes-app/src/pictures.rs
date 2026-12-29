@@ -44,12 +44,13 @@ pub const PIXEL_DENSITY: u32 = 2;
 pub struct PictureContext {
     pub note_path: Option<String>,
     pub vault_root: Option<PathBuf>,
+    pub in_file: Arc<HashMap<String, Arc<[u8]>>>,
 }
 
 impl PictureContext {
     pub fn of(library: &OpenLibrary, note: &Note) -> Self {
         let vault_root = note.vault_id.as_deref().and_then(|id| library.store.get_vault(id)).map(|v| PathBuf::from(&v.path));
-        Self { note_path: note.file_path.clone(), vault_root }
+        Self { note_path: note.file_path.clone(), vault_root, ..Self::default() }
     }
 }
 
@@ -139,6 +140,9 @@ fn embedded_file(name: &str, context: &PictureContext, vault: &Mutex<VaultPictur
 }
 
 fn src_bytes(src: &str, context: &PictureContext) -> Option<Vec<u8>> {
+    if let Some(bytes) = context.in_file.get(src) {
+        return Some(bytes.to_vec());
+    }
     match resolve_image_src(src, context.note_path.as_deref())? {
         ImageSrc::File(path) => std::fs::read(path).ok(),
         ImageSrc::Data(uri) => data_uri_bytes(&uri),

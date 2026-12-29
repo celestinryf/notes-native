@@ -19,16 +19,20 @@ pub fn not_saved_text(err: &StoreError) -> String {
     format!("Could not save the text of a file: {}", err.message)
 }
 
-pub fn unread_text(err: &StoreError) -> String {
-    let why = match err.code {
+pub fn why_unread(err: &StoreError) -> &str {
+    match err.code {
         "EBUSY" => "Another program has it open.",
         "EPERM" => "Notes is not allowed to open it.",
+        "ENOENT" => "The file is not there any more.",
         _ => &err.message,
-    };
-    format!("Notes could not read this file, so the text here may be out of date. {why}")
+    }
 }
 
-fn stays_unreadable(err: &StoreError) -> bool {
+pub fn unread_text(err: &StoreError) -> String {
+    format!("Notes could not read this file, so the text here may be out of date. {}", why_unread(err))
+}
+
+pub fn stays_unreadable(err: &StoreError) -> bool {
     matches!(err.code, "EZIP" | "ETOOBIG")
 }
 

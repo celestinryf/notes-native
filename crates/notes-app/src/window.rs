@@ -1,4 +1,5 @@
 use std::cell::{Ref, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -238,6 +239,7 @@ pub struct NotesWindow {
     _library: Subscription,
     _documents: Subscription,
     _history: Subscription,
+    converting: HashMap<String, Task<()>>,
     _activation: Subscription,
     _note_history: Subscription,
     _settings: Subscription,
@@ -322,6 +324,7 @@ impl NotesWindow {
             }
             this.sync_in_background(SYNC_ON_SHOW_MS, cx);
             this.read_documents(cx);
+            this.note_view.update(cx, |view, cx| view.look_at_file(cx));
         });
         let settings_dialog = cx.new(|cx| SettingsDialog::new(library.clone(), theme, window, cx));
         let settings_events = cx.subscribe_in(&settings_dialog, window, |this: &mut Self, _, event: &SettingsEvent, window, cx| this.settings_event(event, window, cx));
@@ -337,6 +340,11 @@ impl NotesWindow {
             LiveRequest::Notice(message) => this.show_toast(*message, None, cx),
             LiveRequest::Toast(message) => this.show_toast(message.clone(), None, cx),
             LiveRequest::Picture(_) | LiveRequest::PickPicture => {}
+            LiveRequest::OpenFile => {
+                if let Some(id) = this.tabs.current().map(str::to_owned) {
+                    this.open_file(&id, cx);
+                }
+            }
             LiveRequest::Created(message) => {
                 this.note_list.update(cx, |list, cx| list.refresh(cx));
                 this.note_view.update(cx, |view, cx| view.refresh_links(cx));
@@ -427,6 +435,7 @@ impl NotesWindow {
             _library: library_events,
             _documents: document_events,
             _history: history_click,
+            converting: HashMap::new(),
             _activation: activation,
             _note_history: history_events,
             _settings: settings_events,
@@ -813,6 +822,7 @@ impl NotesWindow {
             pinned: self.pinned_now(cx),
             note_changes: self.pinned_now(cx).is_some(),
             note_file: self.current_note(cx).is_some_and(|n| !n.is_trashed() && n.file_path.as_deref().is_some_and(|p| !p.is_empty())),
+            word_file: note.as_ref().is_some_and(|n| n.word),
             trash_label: self.current_note(cx).map(|n| self.trash_label_of(&n)).unwrap_or_default(),
             file_manager: crate::note_menu::file_manager_name(self.os),
             dashboard: self.dashboard.read(cx).is_open().then(|| self.dashboard.read(cx).view()),
@@ -861,11 +871,12 @@ impl NotesWindow {
                     self.set_keep_out(&note.id, !note.keep_out_of_history, true, cx);
                 }
             }
-            Act::Pin | Act::Duplicate | Act::CopyName | Act::CopyPath | Act::Reveal | Act::OpenFile | Act::Trash => {
+            Act::Pin | Act::Duplicate | Act::SaveMarkdown | Act::CopyName | Act::CopyPath | Act::Reveal | Act::OpenFile | Act::Trash => {
                 let Some(id) = self.current_id(cx).map(str::to_owned) else { return };
                 let action = match act {
                     Act::Pin => "pinBtn",
                     Act::Duplicate => "duplicateBtn",
+                    Act::SaveMarkdown => "saveMarkdownBtn",
                     Act::CopyName => "copyNameBtn",
                     Act::CopyPath => "copyPathBtn",
                     Act::Reveal => "fileRevealBtn",

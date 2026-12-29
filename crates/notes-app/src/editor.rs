@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,7 +19,7 @@ use icu_decimal::input::Decimal;
 use icu_locale_core::Locale;
 use notes_core::attachments::{NOT_A_PICTURE, NOT_BACKED_UP, NOT_SHOWN_IN_NOTE, PictureSource, TOO_LARGE_FOR_NOTE, is_picture_file};
 use notes_core::dates::Dates;
-use notes_core::files::{FileKind, FileRef, ext_of, is_plain_text_file, is_table_file, is_viewer_only_file};
+use notes_core::files::{FileKind, FileRef, ext_of, is_ooxml_word_file, is_plain_text_file, is_table_file, is_viewer_only_file};
 use notes_core::js;
 use notes_core::link_dialog::NOTE_SCHEME;
 use notes_core::locale::system_locale;
@@ -28,6 +29,7 @@ use notes_core::store::{CONFLICT, NotePatch, Store, StoreError};
 use notes_core::text::{count_lines, count_words, derive_title, truncate};
 
 use crate::code_blocks::CodeBlocks;
+use crate::file_row::file_row;
 use crate::highlight::{Syntax, grammar_for, highlighter_factory};
 use crate::library::{OpenLibrary, SharedLibrary};
 use crate::live::{LiveEdited, LiveNote, LiveRequest};
@@ -42,6 +44,7 @@ use crate::theme::{
     COLUMN_PAD_MAX, CONTROL_H, Color, EMPTY_STATE_W, FONT_DISPLAY, FONT_MONO, FONT_SANS, HAIRLINE, ICON, ICON_TEXT_INSET, Mode, NARROW_EDITOR_W, S1, S2, S3, S4, S5, S7, T_LG,
     T_NARROW_TITLE, T_NOTE, T_SM, T_SOURCE, T_XL, T_XS, Theme,
 };
+use crate::word_view::{OpenFile, WordState, WordView};
 
 pub const EDITOR_FONT: Pixels = T_NOTE;
 pub const SOURCE_FONT: Pixels = T_SOURCE;
@@ -164,6 +167,10 @@ pub fn prose_of(note: &Note) -> Option<Prose> {
 pub fn is_code_file(note: &Note) -> bool {
     let file = file_ref(note);
     is_plain_text_file(file) && !is_table_file(file) && note.file_path.as_deref().is_some_and(|path| language_for(&ext_of(path)).code)
+}
+
+pub fn word_file(note: &Note) -> Option<PathBuf> {
+    note.file_path.as_deref().filter(|_| note.lock.is_none() && is_ooxml_word_file(file_ref(note))).map(PathBuf::from)
 }
 
 pub struct Numbers(DecimalFormatter);
@@ -406,6 +413,8 @@ pub struct NoteView {
     rendered_list: ListState,
     live_note: Option<Entity<LiveNote>>,
     _live_note: Option<Subscription>,
+    word: Option<Entity<WordView>>,
+    _word: Option<[Subscription; 2]>,
     editable: bool,
     live: Option<(String, String)>,
     save: SaveState,
@@ -503,6 +512,8 @@ impl NoteView {
             rendered_list: rendered_list(),
             live_note: None,
             _live_note: None,
+            word: None,
+            _word: None,
             editable: false,
             live: None,
             save: SaveState::Saved,
@@ -581,6 +592,9 @@ impl NoteView {
             if let Some(live) = &self.live_note {
                 live.update(cx, |live, cx| live.set_theme(theme, cx));
             }
+            if let Some(word) = &self.word {
+                word.update(cx, |word, cx| word.set_theme(theme, cx));
+            }
             self.related.update(cx, |related, cx| related.set_theme(theme, cx));
             cx.notify();
         }
@@ -616,7 +630,7 @@ impl NoteView {
             focus.focus(window, cx);
         } else if self.shows_source {
             self.source.update(cx, |source, cx| source.focus(window, cx));
-        } else if self.rendered.is_none() && self.note.is_some() {
+        } else if self.rendered.is_none() && self.word.is_none() && self.note.is_some() {
             self.body.update(cx, |body, cx| body.focus(window, cx));
         }
     }
@@ -641,6 +655,16 @@ impl NoteView {
 
     pub fn rendered(&self) -> Option<&Rc<RenderedNote>> {
         self.rendered.as_ref()
+    }
+
+    pub fn word_view(&self) -> Option<&Entity<WordView>> {
+        self.word.as_ref()
+    }
+
+    pub fn look_at_file(&self, cx: &mut Context<Self>) {
+        if let Some(word) = &self.word {
+            word.update(cx, |word, cx| word.look(cx));
+        }
     }
 
     pub fn shows_rendered(&self) -> bool {
@@ -791,6 +815,8 @@ impl NoteView {
         self.editable = (self.shows_source || live) && writable;
         self.live_note = None;
         self._live_note = None;
+        self.word = None;
+        self._word = None;
         self._live_requests = None;
         self._live_caret = None;
         let context = note.as_deref().map(|n| PictureContext::of(&self.library.borrow(), n)).unwrap_or_default();
@@ -843,7 +869,11 @@ impl NoteView {
             });
             self.body.update(cx, |body, cx| body.set_value(String::new(), window, cx));
         } else {
-            self.body.update(cx, |body, cx| body.set_value(text.clone(), window, cx));
+            let file = note.as_deref().and_then(word_file);
+            self.body.update(cx, |body, cx| body.set_value(if file.is_some() { String::new() } else { text.clone() }, window, cx));
+            if let Some(file) = file {
+                self.show_word(file, note.as_deref().is_some_and(|n| !n.is_trashed()), cx);
+            }
             self.source.update(cx, |source, cx| {
                 source.set_readonly(true, cx);
                 source.set_value(String::new(), window, cx);
@@ -861,6 +891,16 @@ impl NoteView {
         }
         self.mark_front_matter(cx);
         cx.notify();
+    }
+
+    fn show_word(&mut self, file: PathBuf, opens: bool, cx: &mut Context<Self>) {
+        let disk = self.library.borrow().store.disk();
+        let (theme, code, follow) = (self.theme, self.code.clone(), Rc::clone(&self.follow));
+        let word = cx.new(|cx| WordView::new(disk, file, opens, theme, code, follow, cx));
+        let presses = cx.subscribe(&word, |_: &mut Self, _, _: &OpenFile, cx| cx.emit(LiveRequest::OpenFile));
+        let changes = cx.observe(&word, |_: &mut Self, _, cx| cx.notify());
+        self._word = Some([presses, changes]);
+        self.word = Some(word);
     }
 
     fn spell_check(&mut self, note: Option<&Note>, cx: &mut Context<Self>) {
@@ -998,8 +1038,17 @@ impl NoteView {
             self.show(None, window, cx);
             return Reloaded::Gone;
         };
-        if shown.body == now.body {
-            return Reloaded::Same;
+        let shows = self.word.as_ref().map(|word| word.read(cx).file().to_path_buf());
+        if shows == word_file(&now) {
+            if shown.body == now.body {
+                return Reloaded::Same;
+            }
+            if shows.is_some() {
+                self.note = Some(now);
+                self.look_at_file(cx);
+                cx.notify();
+                return Reloaded::Shown;
+            }
         }
         if self.has_unsaved() {
             return Reloaded::Kept(now.title.clone());
@@ -1176,6 +1225,8 @@ impl NoteView {
         } else if self.rendered.is_some() {
             self.rendered_list.scroll_to_end();
             cx.notify();
+        } else if let Some(word) = &self.word {
+            word.update(cx, |word, cx| word.scroll_to_end(cx));
         } else if self.shows_source {
             self.source.update(cx, |source, cx| source.set_scroll_y_f64(f64::from(f32::MIN), cx));
         } else {
@@ -1396,11 +1447,13 @@ impl NoteView {
                     .child(title.0),
             )
             .child(div().debug_selector(|| "note-tags".into()).flex().items_center().h(CONTROL_H).mb(S3).text_size(T_SM).text_color(t.accent_text).truncate().child(tags))
+            .when_some(self.word.as_ref().and(note.file_path.as_deref()), |header, path| header.child(file_row(t, path)))
             .into_any_element()
     }
 
     fn status_line(&self, narrow: bool, cx: &App) -> AnyElement {
         let t = self.theme;
+        let counts = self.word.as_ref().is_none_or(|word| !matches!(word.read(cx).state(), WordState::Broken { .. }));
         let status = self.status();
         let at = self.position(cx);
         let saved = match self.save {
@@ -1421,8 +1474,8 @@ impl NoteView {
             .text_color(t.fg_3)
             .whitespace_nowrap()
             .when_some(status, |line, status| {
-                line.child(div().debug_selector(|| "status-count".into()).child(status.count))
-                    .when(!narrow, |line| line.child(div().debug_selector(|| "status-characters".into()).child(status.characters)))
+                line.when(counts, |line| line.child(div().debug_selector(|| "status-count".into()).child(status.count)))
+                    .when(counts && !narrow, |line| line.child(div().debug_selector(|| "status-characters".into()).child(status.characters)))
                     .child(div().debug_selector(|| "status-when".into()).child(status.when))
                     .child(
                         div()
@@ -1444,6 +1497,9 @@ impl NoteView {
         let t = self.theme;
         if let Some(live) = self.live_note.clone() {
             return div().size_full().child(live).into_any_element();
+        }
+        if let Some(word) = self.word.clone() {
+            return div().size_full().child(word).into_any_element();
         }
         if let Some(rendered) = self.rendered.clone() {
             self.code.update(cx, |code, _| code.begin_frame());
