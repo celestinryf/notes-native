@@ -504,6 +504,8 @@ fn a_pasted_line_break_becomes_a_space_and_the_title_still_saves(cx: &mut TestAp
     cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("Trip\nto Lisbon".to_owned()));
     keys(cx, &format!("{key}-v"));
     assert_eq!(title_field(cx, &view), "Trip to Lisbon");
+    wait(cx, SAVE_PAUSE);
+    assert_eq!(note_of(cx, &window, &plan).title, "Trip to Lisbon", "the paste alone saves");
     type_text(cx, "!");
     assert_eq!(title_field(cx, &view), "Trip to Lisbon!", "the caret stays at the end");
     wait(cx, SAVE_PAUSE);
@@ -564,6 +566,23 @@ fn a_waiting_body_reopens_with_the_tags_of_its_front_matter(cx: &mut TestAppCont
     f.faults.file_writes.store(false, Ordering::SeqCst);
     wait(cx, SAVE_RETRY);
     assert_eq!(note_of(cx, &window, &plan).tags, vec!["a".to_owned(), "b".to_owned()]);
+}
+
+#[gpui_kit::test]
+fn the_tags_field_is_left_alone_while_it_has_focus(cx: &mut TestAppContext) {
+    let f = Fixture::new(Kind::Home);
+    let plan = f.note("Plan", "---\ntags: [idea, work]\n---\nflights #idea");
+    let (cx, window) = window_on(cx, f.opened());
+    let view = open_note(cx, &window, &plan);
+    assert_eq!(tags_field(cx, &view), "idea, work");
+    focus_tags(cx, &view);
+    let key = secondary(cx);
+    keys(cx, &format!("{key}-a"));
+    type_text(cx, "work");
+    wait(cx, SAVE_PAUSE);
+    assert_eq!(tags_field(cx, &view), "work", "no reset under the caret while typing");
+    type_text(cx, ", home");
+    assert_eq!(tags_field(cx, &view), "work, home");
 }
 
 #[gpui_kit::test]
