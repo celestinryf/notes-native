@@ -475,6 +475,7 @@ mod scenes {
 
     fn title_focused(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         open_q4_planning(view, window, cx);
+        window.activate_window();
         view.note_view().update(cx, |note, cx| note.focus_title(window, cx));
     }
 
@@ -486,6 +487,7 @@ mod scenes {
 
     fn tags_focused(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         open_q4_planning(view, window, cx);
+        window.activate_window();
         view.note_view().update(cx, |note, cx| note.focus_tags(window, cx));
     }
 
