@@ -25,7 +25,7 @@ use notes_core::files::{FileKind, FileRef, ext_of, is_plain_text_file, is_table_
 use notes_core::front_matter::{file_keeps_tags, note_tags, set_note_tags};
 use notes_core::js;
 use notes_core::link_dialog::NOTE_SCHEME;
-use notes_core::live_edit::shift_range;
+use notes_core::live_edit::{self, shift_range};
 use notes_core::locale::system_locale;
 use notes_core::model::Note;
 use notes_core::source_edit::{self, Edit, front_matter_lines, position};
@@ -237,7 +237,7 @@ pub fn selection_color(t: &Theme) -> Color {
     Color { a: SELECTION_SHARE, ..t.accent }
 }
 
-actions!(note_source, [Bold, Italic, Link, Indent, Outdent, ContinueList]);
+actions!(note_source, [Bold, Italic, Link, Indent, Outdent, ContinueList, PasteText]);
 
 struct SourceKeys;
 
@@ -250,7 +250,10 @@ pub fn bind_source_keys(cx: &mut App) {
     cx.set_global(SourceKeys);
     let context = Some("NoteSource > Input");
     let mac = cx.platform_info().is_mac();
+    let paste_text = if mac { "cmd-shift-v" } else { "ctrl-shift-v" };
     cx.bind_keys([
+        KeyBinding::new(paste_text, Paste, Some("Input")),
+        KeyBinding::new(paste_text, PasteText, context),
         KeyBinding::new(if mac { "cmd-b" } else { "ctrl-b" }, Bold, context),
         KeyBinding::new(if mac { "cmd-i" } else { "ctrl-i" }, Italic, context),
         KeyBinding::new(if mac { "cmd-k" } else { "ctrl-k" }, Link, context),
@@ -1099,7 +1102,7 @@ impl NoteView {
         self.save = SaveState::Saving;
         self.save_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_PAUSE).await;
-            let _ = this.update(cx, |this, cx| this.flush(cx));
+            let _ = this.update(cx, |this, cx| this.save_text(cx));
         }));
         cx.notify();
     }
@@ -1108,6 +1111,7 @@ impl NoteView {
         if !self.editable || self.note.is_none() {
             return None;
         }
+        self.settle_pastes(cx);
         if let Some(live) = self.live_note.clone() {
             live.update(cx, |live, cx| {
                 live.commit_open_edit(cx);
@@ -1122,6 +1126,7 @@ impl NoteView {
     }
 
     pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Reloaded {
+        self.settle_pastes(cx);
         let Some(shown) = self.note.clone() else { return Reloaded::Same };
         let now = self.library.borrow().store.get(&shown.id).cloned();
         let Some(now) = now else {
@@ -1142,6 +1147,7 @@ impl NoteView {
     }
 
     pub fn show_disk_version(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle_pastes(cx);
         if self.note.as_ref().is_none_or(|n| n.id != id) || self.dirty {
             return;
         }
@@ -1274,7 +1280,7 @@ impl NoteView {
         self.save = SaveState::Saving;
         self.save_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_PAUSE).await;
-            let _ = this.update(cx, |this, cx| this.flush(cx));
+            let _ = this.update(cx, |this, cx| this.save_text(cx));
         }));
         cx.notify();
     }
@@ -1321,7 +1327,18 @@ impl NoteView {
         Draft { title: self.title_dirty.then(|| self.title_now(cx)), body: self.editable.then(|| self.text_now(cx)), tags: self.tags_dirty.then(|| self.tags_now(cx)) }
     }
 
+    fn settle_pastes(&mut self, cx: &mut Context<Self>) {
+        if self.live_note.clone().is_some_and(|live| live.update(cx, |live, cx| live.settle_pastes(cx))) {
+            self.dirty = true;
+        }
+    }
+
     pub fn flush(&mut self, cx: &mut Context<Self>) -> bool {
+        self.settle_pastes(cx);
+        self.save_text(cx)
+    }
+
+    fn save_text(&mut self, cx: &mut Context<Self>) -> bool {
         self.save_timer = None;
         if !self.dirty || !(self.editable || self.head_editable) {
             return true;
@@ -1489,8 +1506,9 @@ impl NoteView {
     pub fn flush_all(&mut self, cx: &mut Context<Self>) -> bool {
         let current = self.note.as_ref().map(|n| n.id.clone());
         let mut failed = false;
+        self.settle_pastes(cx);
         if self.dirty {
-            failed |= !self.flush(cx);
+            failed |= !self.save_text(cx);
         }
         let others: Vec<(String, Draft)> = self.pending.iter().filter(|(id, _)| Some(*id) != current.as_ref()).map(|(id, draft)| (id.clone(), draft.clone())).collect();
         for (id, draft) in others {
@@ -1643,6 +1661,12 @@ impl NoteView {
         let Some(picture) = cx.read_from_clipboard().as_ref().and_then(clipboard_picture) else { return };
         self.insert_picture(picture, None, window, cx);
         cx.stop_propagation();
+    }
+
+    fn paste_text(&mut self, _: &PasteText, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.edit_source(window, cx, |_, selection| Some(live_edit::replace(selection, &text)));
+        }
     }
 
     fn takes_dropped_files(&self) -> bool {
@@ -2008,6 +2032,7 @@ impl NoteView {
                 .on_action(cx.listener(Self::indent))
                 .on_action(cx.listener(Self::outdent))
                 .on_action(cx.listener(Self::continue_list))
+                .on_action(cx.listener(Self::paste_text))
                 .capture_action(cx.listener(Self::paste_picture))
                 .child(Editor::new(&self.source).with_line_number_renderer(Gutter::of(t)))
                 .into_any_element();
