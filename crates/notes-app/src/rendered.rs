@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, FontStyle, FontWeight, HighlightStyle, ImageSource, InteractiveText, ListAlignment, ListState, MouseButton, MouseDownEvent, ObjectFit, Pixels,
+    AnyElement, App, Bounds, Entity, FontStyle, FontWeight, HighlightStyle, ImageSource, InteractiveText, ListAlignment, ListState, MouseButton, MouseDownEvent, ObjectFit, Pixels,
     RenderImage, SharedString, StrikethroughStyle, StyledText, TextLayout, UnderlineStyle, Window, canvas, div, fill, img, list, point, px, relative, size, svg,
 };
 use notes_core::links::{wiki_link_label, wiki_link_name};
@@ -14,11 +14,17 @@ use notes_core::live_marks::{Shown, shows_whole_source};
 use notes_core::markdown::{Align, Block, BlockKind, Inline, InlineKind, parse};
 use notes_core::math_engine::MathNode;
 
+use crate::band::Os;
+use crate::code_blocks::{BlockCode, CodeBlocks, CopyCodeFn, code_at, code_of};
+use crate::copy_button::{CopyFace, CopyLook, CopyState, copy_button, copy_fills, copy_said};
 use crate::editor::{BODY_LINE_HEIGHT, EDITOR_FONT, caret_color, selection_color, source_features};
+use crate::highlight::{Syntax, Tint, Tinted};
 use crate::math_view::{DISPLAY_SPACE, EMPTY_DISPLAY, EMPTY_INLINE, EMPTY_SIZE, ERROR_UNDERLINE, Formula, Formulas, MathColors, MathElement, Placement, source_of};
+use crate::note_list::key_text;
 use crate::pictures::{Pictures, Slot};
 use crate::theme::{
-    BULLET_DOT, CARET_W, CHECK_BOX, Color, FONT_DISPLAY, FONT_MONO, FONT_SANS, GLYPH, HAIRLINE, LIST_OVERDRAW, Mode, R_MD, R_SM, R_XS, S1, S2, S3, S4, S5, Theme, UNDERLINE_STRONG,
+    BULLET_DOT, CARET_W, CHECK_BOX, CONTROL_SM_H, Color, FONT_DISPLAY, FONT_MONO, FONT_SANS, GLYPH, HAIRLINE, ICON_SM, LIST_OVERDRAW, Mode, R_MD, R_SM, R_XS, S1, S2, S3, S4, S5,
+    T_XS, Theme, UNDERLINE_STRONG,
 };
 
 pub const PARAGRAPH_AFTER: f32 = 0.75;
@@ -41,6 +47,9 @@ pub const NUMBER_GAP: Pixels = S1;
 pub const CODE_SIZE: f32 = 0.875;
 pub const CODE_LINE_HEIGHT: f32 = 1.55;
 pub const CODE_AFTER: f32 = 1.0;
+pub const COPY_BLOCK: CopyFace = CopyFace { icon: Some("icons/copy.svg"), label: "Copy" };
+pub const COPY_BLOCK_TITLE: &str = "Copy code block (Ctrl+Shift+C)";
+pub const CODE_COPIED: &str = "Code copied";
 pub const RULE_SPACE: f32 = 2.0;
 pub const TABLE_SIZE: f32 = 0.9375;
 pub const TABLE_AFTER: f32 = 1.0;
@@ -125,6 +134,19 @@ pub struct Look<'a> {
     pub on_task: Option<&'a TaskFn>,
     pub follow: Option<&'a FollowFn>,
     pub math: Option<&'a Rc<Formulas>>,
+    pub code: Option<&'a CodeLook>,
+}
+
+pub struct CodeLook {
+    pub blocks: Vec<BlockCode>,
+    pub copy: CopyCodeFn,
+    pub held: Entity<CodeBlocks>,
+}
+
+impl CodeLook {
+    fn at(&self, at: usize) -> Option<&BlockCode> {
+        self.blocks.iter().find(|b| b.at == at)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -408,11 +430,14 @@ pub fn live_drawn(range: &Range<usize>, inlines: &[Inline], look: &Look, live: &
     if !code {
         spans_of(inlines, look, &mut spans, &mut breaks);
     }
+    let tints = if code { look.tints_at(range.start) } else { &[] };
+    let syntax = Syntax::of(look.theme);
+    let mut next = 0;
     let mut d = Drawn::default();
     let mut map = SourceMap { range: range.clone(), visible_end: range.start, ..SourceMap::default() };
-    let mut run: Option<(usize, u16)> = None;
-    let flush = |d: &mut Drawn, run: Option<(usize, u16)>, end: usize| {
-        if let Some((start, flags)) = run.filter(|(start, _)| *start < end) {
+    let mut run: Option<(usize, (u16, Tint))> = None;
+    let flush = |d: &mut Drawn, run: Option<(usize, (u16, Tint))>, end: usize| {
+        if let Some((start, (flags, tint))) = run.filter(|(start, _)| *start < end) {
             let range = start..end;
             if flags & MONO != 0 || code {
                 match d.mono.last_mut() {
@@ -420,7 +445,7 @@ pub fn live_drawn(range: &Range<usize>, inlines: &[Inline], look: &Look, live: &
                     _ => d.mono.push(range.clone()),
                 }
             }
-            d.runs.push((range, live_style(flags, look, base)));
+            d.runs.push((range, live_style(flags, look, over(base, syntax.tint(tint)))));
         }
     };
     let source = look.note.get(range.clone()).unwrap_or("");
@@ -438,10 +463,14 @@ pub fn live_drawn(range: &Range<usize>, inlines: &[Inline], look: &Look, live: &
         }
         let keep_line = code || breaks.iter().any(|b| b.contains(&at)) || live.starts_shown_mark(at + 1);
         let shown_char = if c == '\n' && !keep_line { ' ' } else { c };
-        if run.map(|(_, f)| f) != Some(flags) {
+        while tints.get(next).is_some_and(|t| t.range.end <= at) {
+            next += 1;
+        }
+        let tint = tints.get(next).filter(|t| t.range.start <= at).map(|t| t.tint).unwrap_or_default();
+        if run.map(|(_, kind)| kind) != Some((flags, tint)) {
             let here = d.text.len();
             flush(&mut d, run, here);
-            run = Some((here, flags));
+            run = Some((here, (flags, tint)));
         }
         map.starts.push((d.text.len(), at));
         d.text.push(shown_char);
@@ -498,6 +527,14 @@ fn live_piece(range: &Range<usize>, inlines: &[Inline], look: &Look, live: &Live
 impl<'a> Look<'a> {
     pub fn with_math(self, math: Option<&'a Rc<Formulas>>) -> Self {
         Self { math, ..self }
+    }
+
+    pub fn with_code(self, code: Option<&'a CodeLook>) -> Self {
+        Self { code, ..self }
+    }
+
+    fn tints_at(&self, at: usize) -> &'a [Tinted] {
+        self.code.and_then(|code| code.at(at)).map_or(&[], |block| &block.tints)
     }
 
     fn formula(&self, tex: &str, display: bool) -> Option<Formula> {
@@ -1061,7 +1098,7 @@ fn block_element(block: &Block, look: &Look, ctx: Ctx) -> AnyElement {
         BlockKind::BulletList { .. } | BlockKind::OrderedList { .. } => list_element(block, look, ctx),
         BlockKind::ListItem { .. } => stacked(&block.children, look, Ctx { place: Place::Item, ..ctx }),
         BlockKind::CodeFence { .. } | BlockKind::IndentedCode { .. } if look.live.is_some() => live_code_element(block, look),
-        BlockKind::CodeFence { code, .. } | BlockKind::IndentedCode { code } => code_element(code.strip_suffix('\n').unwrap_or(code), block.range.start, look),
+        BlockKind::CodeFence { .. } | BlockKind::IndentedCode { .. } => code_element(block, look),
         BlockKind::MathBlock { latex } => math_block_element(block, latex, look),
         BlockKind::Html { html } => mono_element(html.strip_suffix('\n').unwrap_or(html)),
         BlockKind::Rule => div().w_full().h(HAIRLINE).bg(t.line_2).into_any_element(),
@@ -1076,10 +1113,61 @@ fn mono_element(text: &str) -> AnyElement {
     div().w_full().font_features(source_features()).child(text_element(d)).into_any_element()
 }
 
-fn code_box(look: &Look) -> gpui_kit::Div {
+fn code_group(at: usize) -> SharedString {
+    SharedString::from(format!("rendered-code-{at}"))
+}
+
+fn copy_code_button(block: &Block, look: &Look) -> Option<AnyElement> {
     let t = look.theme;
+    let at = block.range.start;
+    let shown = look.code.filter(|_| code_of(&block.kind).is_some_and(|code| !code.is_empty()))?;
+    let state = shown.at(at).map_or(CopyState::Idle, |b| b.copy);
+    let has_caret = look.live.and_then(|live| live.caret).is_some_and(|caret| at <= caret && caret <= block.range.end);
+    let copy = Rc::clone(&shown.copy);
+    let block_fill = t.well.over(t.paper, t.well.a);
+    let idle_fill = t.pressed.over(block_fill, t.pressed.a);
+    let fills = copy_fills(t, state, (idle_fill, t.hover.over(idle_fill, t.hover.a)));
+    let button = copy_button(
+        t,
+        state,
+        CopyLook { id: format!("copy-code-{at}").into(), idle: COPY_BLOCK, icon_size: ICON_SM, keeps_width: false, said: copy_said(state, CODE_COPIED), fills },
+    )
+    .h(CONTROL_SM_H)
+    .px(S2)
+    .rounded(R_SM)
+    .font_family(FONT_SANS)
+    .text_size(T_XS)
+    .when(look.live.is_some(), |button| button.tooltip(crate::window::tip(key_text(COPY_BLOCK_TITLE, Os::CURRENT), t)))
+    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+        cx.stop_propagation();
+        copy(at, window, cx);
+    });
+    let place = div().debug_selector(move || format!("copy-code-place-{at}")).absolute().top(S2).right(S2);
+    let place = if has_caret || state != CopyState::Idle { place } else { place.invisible().group_hover(code_group(at), |style| style.visible()) };
+    Some(place.child(button).into_any_element())
+}
+
+fn lines_in_view(block: &Block, look: &Look) -> Option<AnyElement> {
+    let at = block.range.start;
+    let held = look.code.filter(|code| code.at(at).is_some_and(|b| b.in_parts))?.held.clone();
+    let count = code_of(&block.kind)?.matches('\n').count() + 1;
+    let measure = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+        let line = bounds.size.height / count as f32;
+        let view = window.content_mask().bounds;
+        let line_at = |y: Pixels| ((y - bounds.top()) / line).clamp(0.0, count as f32);
+        let seen = line_at(view.top()).floor() as usize..line_at(view.bottom()).ceil() as usize;
+        cx.defer(move |cx| held.update(cx, |code, cx| code.see_lines(at, seen, cx)));
+    };
+    Some(canvas(measure, |_, (), _, _| {}).absolute().top_0().left_0().size_full().into_any_element())
+}
+
+fn code_box(block: &Block, look: &Look, code: AnyElement) -> AnyElement {
+    let t = look.theme;
+    let at = block.range.start;
     div()
         .debug_selector(|| "rendered-code".into())
+        .group(code_group(at))
+        .relative()
         .w_full()
         .bg(t.well)
         .rounded(R_MD)
@@ -1089,28 +1177,33 @@ fn code_box(look: &Look) -> gpui_kit::Div {
         .font_features(source_features())
         .text_size(em(CODE_SIZE))
         .line_height(relative(CODE_LINE_HEIGHT))
+        .child(
+            div()
+                .id(("rendered-code", at))
+                .w_full()
+                .overflow_x_scroll()
+                .flex()
+                .flex_row()
+                .child(div().relative().flex_none().whitespace_nowrap().child(code).children(lines_in_view(block, look))),
+        )
+        .children(copy_code_button(block, look))
+        .into_any_element()
 }
 
-fn code_element(code: &str, at: usize, look: &Look) -> AnyElement {
-    code_box(look)
-        .child(
-            div().id(("rendered-code", at)).w_full().overflow_x_scroll().flex().flex_row().child(div().flex_none().whitespace_nowrap().child(SharedString::from(code.to_owned()))),
-        )
-        .into_any_element()
+pub fn code_runs(tints: &[Tinted], theme: &Theme) -> Vec<(Range<usize>, HighlightStyle)> {
+    let syntax = Syntax::of(theme);
+    tints.iter().map(|t| (t.range.clone(), syntax.tint(t.tint))).collect()
+}
+
+fn code_element(block: &Block, look: &Look) -> AnyElement {
+    let code = code_of(&block.kind).unwrap_or("").to_owned();
+    let runs = code_runs(look.tints_at(block.range.start), look.theme);
+    code_box(block, look, StyledText::new(code).with_highlights(runs).into_any_element())
 }
 
 fn live_code_element(block: &Block, look: &Look) -> AnyElement {
     let Some(live) = look.live else { return div().into_any_element() };
-    code_box(look)
-        .child(div().id(("rendered-code", block.range.start)).w_full().overflow_x_scroll().flex().flex_row().child(div().flex_none().whitespace_nowrap().child(live_element(
-            &block.range,
-            &[],
-            look,
-            live,
-            HighlightStyle::default(),
-            true,
-        ))))
-        .into_any_element()
+    code_box(block, look, live_element(&block.range, &[], look, live, HighlightStyle::default(), true))
 }
 
 fn task_box(checked: bool, t: &Theme) -> AnyElement {
@@ -1293,7 +1386,7 @@ impl RenderedNote {
     }
 
     pub fn look<'a>(&'a self, theme: &'static Theme, pictures: Option<&'a Pictures>, follow: Option<&'a FollowFn>) -> Look<'a> {
-        Look { theme, note: &self.text, unresolved: &self.unresolved, live: None, pictures, on_task: None, follow, math: None }
+        Look { theme, note: &self.text, unresolved: &self.unresolved, live: None, pictures, on_task: None, follow, math: None, code: None }
     }
 
     pub fn row(&self, ix: usize, theme: &'static Theme) -> AnyElement {
@@ -1340,7 +1433,18 @@ pub fn rendered_view(
     pictures: Option<Rc<Pictures>>,
     formulas: Option<Rc<Formulas>>,
     follow: Option<FollowFn>,
+    code: Entity<CodeBlocks>,
 ) -> AnyElement {
+    let copy: CopyCodeFn = {
+        let (note, code) = (Rc::clone(&note), code.clone());
+        Rc::new(move |at, _, cx| {
+            if let Some(text) = code_at(&note.blocks, at) {
+                code.update(cx, |code, cx| {
+                    code.copy(at, &text, cx);
+                });
+            }
+        })
+    };
     div()
         .debug_selector(|| "rendered-view".into())
         .size_full()
@@ -1356,7 +1460,10 @@ pub fn rendered_view(
                 if let (Some(formulas), Some(block)) = (&formulas, note.blocks.get(ix)) {
                     formulas.want_block(block, window, cx);
                 }
-                block_row(&note.blocks, &note.gaps, ix, &note.look(theme, pictures.as_deref(), follow.as_ref()).with_math(formulas.as_ref()))
+                let blocks = note.blocks.get(ix).map(|block| code.update(cx, |code, cx| code.blocks_in(block, None, cx))).unwrap_or_default();
+                let looked = CodeLook { blocks, copy: Rc::clone(&copy), held: code.clone() };
+                let look = note.look(theme, pictures.as_deref(), follow.as_ref()).with_math(formulas.as_ref()).with_code(Some(&looked));
+                block_row(&note.blocks, &note.gaps, ix, &look)
             })
             .size_full(),
         )

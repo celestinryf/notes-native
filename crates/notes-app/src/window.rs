@@ -758,6 +758,7 @@ impl NotesWindow {
             palette_open: self.palette.read(cx).is_open(),
             switches_view: self.note_view.read(cx).switches_view(),
             shows_source: self.note_view.read(cx).shows_markdown_source(),
+            code_at_caret: self.note_view.read(cx).has_code_at_caret(cx),
             folders,
             tags: sidebar.tags().iter().map(|tag| tag.tag.clone()).collect(),
             history_on: self.library.borrow().is_writable() && self.library_dialog.read(cx).status().is_some_and(|s| s.enabled && s.available != Some(false)),
@@ -804,6 +805,7 @@ impl NotesWindow {
             Act::Sync => self.sync_now(cx),
             Act::NoteHistory => self.open_note_history(window, cx),
             Act::Bot => self.toggle_bot(window, cx),
+            Act::CopyCode => self.note_view.update(cx, |view, cx| view.copy_code_at_caret(cx)),
             Act::KeepOut => {
                 if let Some(note) = self.current_note() {
                     self.set_keep_out(&note.id, !note.keep_out_of_history, true, cx);

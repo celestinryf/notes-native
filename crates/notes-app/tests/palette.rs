@@ -327,6 +327,7 @@ fn sample_facts() -> Facts {
         palette_open: false,
         switches_view: true,
         shows_source: false,
+        code_at_caret: false,
         folders: vec![
             FolderFact { id: "f-work".into(), name: "Work".into(), book: false },
             FolderFact { id: "f-proj".into(), name: "Project Atlas".into(), book: false },
@@ -419,6 +420,10 @@ fn the_registry_holds_each_command_once_in_notes_app_order() {
     assert!(commands(&kept).iter().any(|c| c.id == "historyKeepBtn" && c.title == "Record in history again"));
     let binary = Facts { note_history: false, keep_out: None, ..sample_facts() };
     assert!(!commands(&binary).iter().any(|c| c.id.starts_with("history")), "a trashed or binary note has neither");
+    assert!(!commands(&sample_facts()).iter().any(|c| c.id == "copy-code"), "copying a code block needs the caret in one");
+    let coding = Facts { code_at_caret: true, ..sample_facts() };
+    assert!(commands(&coding).iter().any(|c| c.act == Act::CopyCode && c.title == "Copy code block" && c.keys == "Ctrl+Shift+C"));
+    assert_eq!(keyed("c", Chord { secondary: true, shift: true, alt: false }), Some("copy-code"));
     assert_eq!(keyed("h", Chord { secondary: true, shift: true, alt: false }), Some("historyBtn"));
 }
 

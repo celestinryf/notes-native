@@ -27,6 +27,7 @@ use notes_core::source_edit::{self, Edit, front_matter_lines, position};
 use notes_core::store::{CONFLICT, NotePatch, Store, StoreError};
 use notes_core::text::{count_lines, count_words, derive_title, truncate};
 
+use crate::code_blocks::CodeBlocks;
 use crate::highlight::{Syntax, grammar_for, highlighter_factory};
 use crate::library::{OpenLibrary, SharedLibrary};
 use crate::live::{LiveEdited, LiveNote, LiveRequest};
@@ -419,6 +420,7 @@ pub struct NoteView {
     source_mode: Option<bool>,
     pictures: Rc<Pictures>,
     formulas: Rc<Formulas>,
+    code: Entity<CodeBlocks>,
     follow: FollowFn,
     _live_requests: Option<Subscription>,
     _live_caret: Option<Subscription>,
@@ -515,6 +517,7 @@ impl NoteView {
             source_mode: None,
             pictures: Rc::new(Pictures::default()),
             formulas: Rc::new(formulas_for(cx)),
+            code: cx.new(|_| CodeBlocks::default()),
             follow: {
                 let this = cx.weak_entity();
                 Rc::new(move |target, _: &mut Window, cx: &mut App| {
@@ -620,6 +623,20 @@ impl NoteView {
 
     pub fn formulas(&self) -> &Rc<Formulas> {
         &self.formulas
+    }
+
+    pub fn code_blocks(&self) -> &Entity<CodeBlocks> {
+        &self.code
+    }
+
+    pub fn has_code_at_caret(&self, cx: &App) -> bool {
+        self.live_note.as_ref().is_some_and(|live| live.read(cx).code_at_caret().is_some())
+    }
+
+    pub fn copy_code_at_caret(&self, cx: &mut Context<Self>) {
+        if let Some(live) = &self.live_note {
+            live.update(cx, |live, cx| live.copy_code_at_caret(cx));
+        }
     }
 
     pub fn rendered(&self) -> Option<&Rc<RenderedNote>> {
@@ -784,6 +801,7 @@ impl NoteView {
         self._live_caret = None;
         let context = note.as_deref().map(|n| self.picture_context(n)).unwrap_or_default();
         self.pictures.reset(context, Some(window), cx);
+        self.code.update(cx, |code, _| code.leave_note());
         let pending = note.as_ref().and_then(|n| self.pending.get(&n.id).cloned());
         let text = pending.clone().unwrap_or_else(|| note.as_ref().map_or_else(String::new, |n| n.body.clone()));
         self.rendered = None;
@@ -793,7 +811,8 @@ impl NoteView {
             let theme = self.theme;
             let pictures = self.pictures.clone();
             let formulas = self.formulas.clone();
-            let entity = cx.new(|cx| LiveNote::new(library, id, text.clone(), theme, cx).with_pictures(pictures).with_formulas(formulas));
+            let code = self.code.clone();
+            let entity = cx.new(|cx| LiveNote::new(library, id, text.clone(), theme, cx).with_pictures(pictures).with_formulas(formulas).with_code(code));
             self._live_note = Some(cx.subscribe(&entity, |this: &mut Self, _, _: &LiveEdited, cx| this.edited(cx)));
             self._live_requests = Some(cx.subscribe(&entity, |this: &mut Self, _, request: &LiveRequest, cx| match request {
                 LiveRequest::Picture(picture) => {
@@ -1433,7 +1452,8 @@ impl NoteView {
             return div().size_full().child(live).into_any_element();
         }
         if let Some(rendered) = self.rendered.clone() {
-            return rendered_view(rendered, self.rendered_list.clone(), t, Some(self.pictures.clone()), Some(self.formulas.clone()), Some(self.follow.clone()));
+            self.code.update(cx, |code, _| code.begin_frame());
+            return rendered_view(rendered, self.rendered_list.clone(), t, Some(self.pictures.clone()), Some(self.formulas.clone()), Some(self.follow.clone()), self.code.clone());
         }
         if self.shows_source {
             return div()
