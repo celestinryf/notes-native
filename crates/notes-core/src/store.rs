@@ -8,6 +8,7 @@ use icu_locale_core::Locale;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+use crate::dashboard::{Dashboards, Recent};
 use crate::disk::{Disk, KEPT_BEFORE_INFIX, RealDisk, Stamp, is_sharing_violation, temp_path};
 use crate::files::{FileKind, file_stamp, parse_file_stamp, safe_filename};
 use crate::front_matter::file_keeps_tags;
@@ -22,6 +23,7 @@ use crate::value::{finite, object_like};
 
 mod attachments;
 pub use attachments::InsertedPicture;
+mod dashboards;
 mod file_steps;
 mod linked;
 pub(crate) mod move_home;
@@ -30,6 +32,7 @@ mod removal_copies;
 mod scan;
 mod vaults;
 
+use dashboards::Kept;
 use file_steps::FileSteps;
 pub use linked::{FileRow, FileText, LinkOpts, NoFileText};
 pub use move_home::{MoveReport, Renamed, RenamedKind};
@@ -324,6 +327,9 @@ pub struct Store {
     unreadable: Option<Stamp>,
     unannounced: Vec<OutsideEdit>,
     content_changed: Option<ContentChanged>,
+    dashboards: Kept<Dashboards>,
+    recent: Kept<Recent>,
+    opened_whole: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -475,6 +481,9 @@ impl Store {
             unreadable: None,
             unannounced: Vec::new(),
             content_changed: None,
+            dashboards: Kept::default(),
+            recent: Kept::default(),
+            opened_whole: false,
         }
     }
 
@@ -595,6 +604,8 @@ impl Store {
         }
         repair_links(&mut library);
         self.library = library;
+        self.load_dashboards();
+        self.opened_whole = raw.is_some() && !self.recovered_from_backup;
         let version = doc.get("schemaVersion").and_then(finite).unwrap_or(1.0);
         if version > SCHEMA_VERSION as f64 && self.save_blocked.is_none() {
             self.save_blocked = Some(NEWER_FILE);
