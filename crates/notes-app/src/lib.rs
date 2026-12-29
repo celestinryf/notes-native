@@ -6,6 +6,7 @@ pub mod band;
 pub mod bot_panel;
 pub mod code_blocks;
 pub mod commands;
+pub mod confirm_dialog;
 pub mod control_host;
 pub mod copy_button;
 pub mod dashboard;

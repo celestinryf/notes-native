@@ -26,6 +26,8 @@ pub enum Act {
     Reveal,
     OpenFile,
     Trash,
+    Restore,
+    Destroy,
     Settings,
     Github,
     GithubSignOut,
@@ -84,6 +86,7 @@ pub struct Facts {
     pub note_changes: bool,
     pub note_file: bool,
     pub trash_label: String,
+    pub in_trash: bool,
     pub file_manager: &'static str,
     pub dashboard: Option<DashboardView>,
 }
@@ -129,7 +132,7 @@ fn other_sort(facts: &Facts, sort: DashboardSort) -> bool {
     facts.dashboard.is_some_and(|view| view.sort != sort)
 }
 
-pub const REGISTRY: [Entry; 38] = [
+pub const REGISTRY: [Entry; 40] = [
     Entry::One(Spec {
         id: "filter-list",
         group: "Go to",
@@ -309,6 +312,26 @@ pub const REGISTRY: [Entry; 38] = [
         title: |f| f.trash_label.clone(),
         ok: |f| f.note_changes,
         act: || Act::Trash,
+    }),
+    Entry::One(Spec {
+        id: "restoreBtn",
+        group: "This note",
+        icon: "icons/rotate-ccw.svg",
+        keys: "",
+        keywords: "",
+        title: |_| crate::note_menu::RESTORE_TITLE.to_owned(),
+        ok: |f| f.in_trash,
+        act: || Act::Restore,
+    }),
+    Entry::One(Spec {
+        id: "destroyBtn",
+        group: "This note",
+        icon: "icons/trash-2.svg",
+        keys: "",
+        keywords: "",
+        title: |_| crate::note_menu::DELETE_FOREVER.to_owned(),
+        ok: |f| f.in_trash,
+        act: || Act::Destroy,
     }),
     Entry::One(Spec {
         id: "sidebar",

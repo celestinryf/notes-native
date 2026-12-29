@@ -30,6 +30,7 @@ use crate::band::{
 };
 use crate::bot_panel::{self, BotPanel, BotPanelEvent};
 use crate::commands::{self, Act, Chord, Facts, FolderFact};
+use crate::confirm_dialog::ConfirmDialog;
 use crate::control_host::{Answer, Backup, HostCall, VERSION};
 use crate::dashboard::{DashboardPage, PageEvent};
 use crate::document_texts::{DocumentEvent, DocumentTexts};
@@ -42,14 +43,15 @@ use crate::library_dialog::{
 use crate::live::LiveRequest;
 use crate::menu::{Menu, MenuEvent, Place};
 use crate::note_history::{CANNOT_RESTORE, IN_TRASH, KEPT_OUT_TOAST, NOT_SAVED_YET, NoteHistory, NoteHistoryEvent, RECORDED_TOAST, UNDO};
-use crate::note_list::{NoteList, NoteMenu, OpenNote, Refreshed, ScopeToNote, key_text};
+use crate::note_list::{EmptyTrash, NoteList, NoteMenu, OpenNote, Refreshed, ScopeToNote, key_text};
+use crate::note_menu::{DELETE_FOREVER, RESTORE_TITLE};
 use crate::palette::{NoteItem, Palette, PaletteEvent};
 use crate::panes::{
     BUSY_RETRY, HIDE_LIST_LABEL, HIDE_LIST_TITLE, LEAVE_DELAY, PEEK_DELAY, Panes, Peek, RESIZER_TITLE, Resize, SidebarLayout, TOGGLE_LIST_LABEL, TOGGLE_LIST_TITLE,
     TOGGLE_SIDEBAR_LABEL, near_edge,
 };
 use crate::rendered::LinkTarget;
-use crate::settings_dialog::{SettingsDialog, SettingsEvent};
+use crate::settings_dialog::{DANGER_HOVER, SettingsDialog, SettingsEvent};
 use crate::sidebar::{self, OpenPalette, OpenSettings, Sidebar, View};
 use crate::system_settings::System;
 use crate::tabs::{Show, Tabs};
@@ -205,6 +207,7 @@ pub struct NotesWindow {
     github_dialog: Entity<GithubDialog>,
     bot_panel: Entity<BotPanel>,
     menu: Entity<Menu>,
+    confirm: Entity<ConfirmDialog>,
     menu_note: Option<String>,
     more_bounds: Option<Bounds<Pixels>>,
     more_wanted: bool,
@@ -249,6 +252,7 @@ pub struct NotesWindow {
     _chosen: Subscription,
     _refreshed: Subscription,
     _dashboard: Subscription,
+    _empty_trash: Subscription,
 }
 
 impl NotesWindow {
@@ -363,6 +367,8 @@ impl NotesWindow {
         let menu = cx.new(|cx| Menu::new(theme, cx));
         let menu_events = cx.subscribe_in(&menu, window, |this: &mut Self, _, event: &MenuEvent, window, cx| this.menu_event(event, window, cx));
         let note_menu = cx.subscribe_in(&note_list, window, |this: &mut Self, _, event: &NoteMenu, window, cx| this.open_note_menu(&event.id, Place::At(event.at), window, cx));
+        let confirm = cx.new(|cx| ConfirmDialog::new(theme, cx));
+        let empty_trash = cx.subscribe_in(&note_list, window, |this: &mut Self, _, _: &EmptyTrash, window, cx| this.ask_empty_trash(window, cx));
         let saved = cx.subscribe(&note_view, |this: &mut Self, _, _: &NoteSaved, cx| {
             this.note_list.update(cx, |list, cx| list.refresh(cx));
             cx.notify();
@@ -394,6 +400,7 @@ impl NotesWindow {
             bot_panel,
             note_history,
             menu,
+            confirm,
             menu_note: None,
             more_bounds: None,
             more_wanted: false,
@@ -438,6 +445,7 @@ impl NotesWindow {
             _chosen: chosen_view,
             _refreshed: refreshed,
             _dashboard: dashboard_events,
+            _empty_trash: empty_trash,
         };
         this.tabs_changed(window, cx);
         this.library_dialog.update(cx, |dialog, cx| {
@@ -657,6 +665,7 @@ impl NotesWindow {
             self.github_dialog.update(cx, |dialog, cx| dialog.set_theme(theme, cx));
             self.bot_panel.update(cx, |panel, cx| panel.set_theme(theme, cx));
             self.menu.update(cx, |menu, cx| menu.set_theme(theme, cx));
+            self.confirm.update(cx, |dialog, cx| dialog.set_theme(theme, cx));
             cx.notify();
         }
     }
@@ -766,7 +775,7 @@ impl NotesWindow {
         if self.menu.read(cx).is_open() {
             return;
         }
-        if self.note_history.read(cx).is_open() || self.library_dialog.read(cx).is_open() || self.settings_dialog.read(cx).is_open() || self.github_dialog.read(cx).is_open() {
+        if self.dialog_open(cx) {
             return;
         }
         if key == "tab" && chord.secondary && !chord.alt {
@@ -781,6 +790,14 @@ impl NotesWindow {
             return;
         }
         cx.stop_propagation();
+    }
+
+    fn dialog_open(&self, cx: &App) -> bool {
+        self.confirm.read(cx).is_open()
+            || self.note_history.read(cx).is_open()
+            || self.library_dialog.read(cx).is_open()
+            || self.settings_dialog.read(cx).is_open()
+            || self.github_dialog.read(cx).is_open()
     }
 
     pub fn facts(&self, window: &Window, cx: &App) -> Facts {
@@ -814,6 +831,7 @@ impl NotesWindow {
             note_changes: self.pinned_now(cx).is_some(),
             note_file: self.current_note(cx).is_some_and(|n| !n.is_trashed() && n.file_path.as_deref().is_some_and(|p| !p.is_empty())),
             trash_label: self.current_note(cx).map(|n| self.trash_label_of(&n)).unwrap_or_default(),
+            in_trash: self.trashed_now(cx),
             file_manager: crate::note_menu::file_manager_name(self.os),
             dashboard: self.dashboard.read(cx).is_open().then(|| self.dashboard.read(cx).view()),
         }
@@ -861,7 +879,7 @@ impl NotesWindow {
                     self.set_keep_out(&note.id, !note.keep_out_of_history, true, cx);
                 }
             }
-            Act::Pin | Act::Duplicate | Act::CopyName | Act::CopyPath | Act::Reveal | Act::OpenFile | Act::Trash => {
+            Act::Pin | Act::Duplicate | Act::CopyName | Act::CopyPath | Act::Reveal | Act::OpenFile | Act::Trash | Act::Restore | Act::Destroy => {
                 let Some(id) = self.current_id(cx).map(str::to_owned) else { return };
                 let action = match act {
                     Act::Pin => "pinBtn",
@@ -870,6 +888,8 @@ impl NotesWindow {
                     Act::CopyPath => "copyPathBtn",
                     Act::Reveal => "fileRevealBtn",
                     Act::OpenFile => "fileOpenBtn",
+                    Act::Restore => "restoreBtn",
+                    Act::Destroy => "destroyBtn",
                     _ => "deleteBtn",
                 };
                 self.note_action(action, &id, window, cx);
@@ -1020,6 +1040,7 @@ impl NotesWindow {
     fn control_sign_in(&mut self, reply: Answer, window: &mut Window, cx: &mut Context<Self>) {
         self.menu.update(cx, |menu, cx| menu.close(window, cx));
         self.palette.update(cx, |palette, cx| palette.close(false, window, cx));
+        self.confirm.update(cx, |dialog, cx| dialog.cancel(window, cx));
         self.note_history.update(cx, |dialog, cx| dialog.close(cx));
         let this = cx.entity().downgrade();
         window.defer(cx, move |window, cx| {
@@ -1501,8 +1522,7 @@ impl NotesWindow {
     }
 
     fn pane_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let dialog_open =
-            self.note_history.read(cx).is_open() || self.library_dialog.read(cx).is_open() || self.settings_dialog.read(cx).is_open() || self.github_dialog.read(cx).is_open();
+        let dialog_open = self.dialog_open(cx);
         if event.keystroke.key == "escape" && self.panes.peek().is_some() && !self.palette.read(cx).is_open() && !dialog_open {
             self.unpeek_sidebar(cx);
             cx.stop_propagation();
@@ -1836,7 +1856,51 @@ impl NotesWindow {
         let source = self.source_cell(cx).map(spaced);
         let star = self.star_cell(cx).map(spaced);
         let more = self.more_cell(cx).map(|more| div().flex_none().h_full().flex().flex_row().child(band_gap(S1, true)).child(more));
-        Some(div().flex_none().h_full().flex().flex_row().children(source).children(star).child(bot).children(more).child(band_gap(S2, true)))
+        let trash = self.trashed_now(cx).then(|| [self.restore_cell(cx), self.destroy_cell(cx)].map(spaced)).into_iter().flatten();
+        Some(div().flex_none().h_full().flex().flex_row().children(trash).children(source).children(star).child(bot).children(more).child(band_gap(S2, true)))
+    }
+
+    fn trash_cell(&self, id: &'static str, icon: &'static str, title: &'static str, danger: bool) -> Stateful<Div> {
+        let t = self.theme;
+        let (hover_fill, hover_fg) = if danger { (Color { a: t.danger.a * DANGER_HOVER, ..t.danger }, t.danger) } else { (t.hover, t.fg) };
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .role(Role::Button)
+            .aria_label(title)
+            .group(id)
+            .flex_none()
+            .w(BAND_BUTTON_W)
+            .h(BAND_CONTROL_H)
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(R_SM)
+            .text_color(t.fg_2)
+            .hover(move |style| style.bg(hover_fill).text_color(hover_fg))
+            .active(move |style| style.bg(t.pressed))
+            .child(svg().path(icon).size(TOGGLE_ICON).flex_none().text_color(t.fg_2).group_hover(id, move |style| style.text_color(hover_fg)))
+            .tooltip(tip(title, t))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+    }
+
+    fn restore_cell(&self, cx: &mut Context<Self>) -> AnyElement {
+        let cell = self.trash_cell("restore-button", "icons/rotate-ccw.svg", RESTORE_TITLE, false).on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            if let Some(id) = this.current_id(cx).map(str::to_owned) {
+                this.restore_note(&id, window, cx);
+            }
+        }));
+        band_slot(cell.test_support(), true).into_any_element()
+    }
+
+    fn destroy_cell(&self, cx: &mut Context<Self>) -> AnyElement {
+        let cell = self.trash_cell("destroy-button", "icons/trash-2.svg", DELETE_FOREVER, true).on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            if let Some(id) = this.current_id(cx).map(str::to_owned) {
+                this.ask_destroy(&id, window, cx);
+            }
+        }));
+        band_slot(cell.test_support(), true).into_any_element()
     }
 
     fn star_cell(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2276,7 +2340,7 @@ impl Render for NotesWindow {
             .capture_key_down(cx.listener(Self::tab_key))
             .capture_key_down(cx.listener(Self::pane_key))
             .on_action(cx.listener(|this, action: &RunCommand, window, cx| {
-                if this.github_dialog.read(cx).is_open() {
+                if this.github_dialog.read(cx).is_open() || this.confirm.read(cx).is_open() {
                     return;
                 }
                 if this.settings_dialog.read(cx).is_open() {
@@ -2365,6 +2429,7 @@ impl Render for NotesWindow {
             .child(self.settings_dialog.clone())
             .child(self.github_dialog.clone())
             .child(self.menu.clone())
+            .child(self.confirm.clone())
     }
 }
 
