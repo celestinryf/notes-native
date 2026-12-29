@@ -28,6 +28,7 @@ pub enum Act {
     Trash,
     Restore,
     Destroy,
+    SaveHtml,
     Settings,
     Github,
     GithubSignOut,
@@ -85,6 +86,7 @@ pub struct Facts {
     pub pinned: Option<bool>,
     pub note_changes: bool,
     pub note_file: bool,
+    pub shares_text: bool,
     pub trash_label: String,
     pub in_trash: bool,
     pub file_manager: &'static str,
@@ -132,7 +134,7 @@ fn other_sort(facts: &Facts, sort: DashboardSort) -> bool {
     facts.dashboard.is_some_and(|view| view.sort != sort)
 }
 
-pub const REGISTRY: [Entry; 40] = [
+pub const REGISTRY: [Entry; 41] = [
     Entry::One(Spec {
         id: "filter-list",
         group: "Go to",
@@ -332,6 +334,16 @@ pub const REGISTRY: [Entry; 40] = [
         title: |_| crate::note_menu::DELETE_FOREVER.to_owned(),
         ok: |f| f.in_trash,
         act: || Act::Destroy,
+    }),
+    Entry::One(Spec {
+        id: "share-html",
+        group: "Share",
+        icon: "icons/share-2.svg",
+        keys: "",
+        keywords: "",
+        title: |_| crate::note_menu::SAVE_AS_HTML.to_owned(),
+        ok: |f| f.shares_text,
+        act: || Act::SaveHtml,
     }),
     Entry::One(Spec {
         id: "sidebar",

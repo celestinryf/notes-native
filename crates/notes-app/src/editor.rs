@@ -1509,6 +1509,10 @@ impl NoteView {
         cx.notify();
     }
 
+    pub fn unsaved(&self, id: &str, cx: &App) -> Option<Draft> {
+        if self.dirty && self.note.as_ref().is_some_and(|n| n.id == id) { Some(self.draft_now(cx)) } else { self.pending.get(id).cloned() }
+    }
+
     pub fn has_unsaved(&self) -> bool {
         self.dirty || !self.pending.is_empty()
     }
