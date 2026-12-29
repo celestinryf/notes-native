@@ -33,6 +33,7 @@ mod reminders;
 mod removal_copies;
 mod scan;
 mod vaults;
+mod word_notes;
 
 use dashboards::Kept;
 use file_steps::FileSteps;
@@ -41,6 +42,7 @@ pub use move_home::{MoveReport, Renamed, RenamedKind};
 pub use related::{Related, RelatedItem};
 pub use scan::{ScanOpts, VaultScan};
 use vaults::ONLY_WITHIN_VAULT;
+pub use word_notes::{MarkdownCopy, ReadyCopy, WordCopy};
 
 pub const SCHEMA_VERSION: i64 = 2;
 pub const CONFLICT: &str = "ECONFLICT";
@@ -1248,17 +1250,21 @@ impl Store {
     }
 
     pub fn create(&mut self, data: NoteInput) -> StoreResult<Arc<Note>> {
+        self.create_after(self.file_steps(), data)
+    }
+
+    fn create_after(&mut self, files: FileSteps, data: NoteInput) -> StoreResult<Arc<Note>> {
         let folder = data.folder_id.as_deref().and_then(|id| self.get_folder(id)).cloned();
         if let Some(f) = folder.as_ref().filter(|f| f.vault_id.is_some() && !self.is_home(f.vault_id.as_deref())) {
-            return self.create_vault_note(&f.id, data);
+            return self.create_vault_note_after(files, &f.id, data);
         }
         if self.home_vault().is_some() && folder.as_ref().is_none_or(|f| self.is_home(f.vault_id.as_deref())) {
-            return self.create_home_note(data, folder.as_ref());
+            return self.create_home_note_after(files, data, folder.as_ref());
         }
         let folder_id = data.folder_id.clone().filter(|id| self.get_folder(id).is_some());
         let mut raw = note_fields(&data);
         raw.insert("folderId".to_owned(), json!(folder_id));
-        self.insert_file_note(self.file_steps(), raw)
+        self.insert_file_note(files, raw)
     }
 
     pub fn update(&mut self, id: &str, patch: NotePatch) -> StoreResult<Option<Arc<Note>>> {

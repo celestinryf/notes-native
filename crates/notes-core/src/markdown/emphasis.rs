@@ -23,7 +23,7 @@ fn is_space(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}')
 }
 
-fn is_punct(c: char) -> bool {
+pub(crate) fn is_punct(c: char) -> bool {
     let mut buf = [0; 4];
     c.is_ascii_punctuation() || js_regex!(r"^[\p{P}\p{S}]$", "u").is_match(c.encode_utf8(&mut buf))
 }

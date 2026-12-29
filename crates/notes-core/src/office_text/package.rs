@@ -77,9 +77,18 @@ impl<'a> Package<'a> {
         self.archive.index_for_name(name).map(|at| self.read_at(at)).transpose()
     }
 
-    fn read_at(&mut self, at: usize) -> OfficeResult<String> {
+    pub fn bytes(&mut self, name: &str) -> OfficeResult<Option<Vec<u8>>> {
+        self.archive.index_for_name(name).map(|at| self.bytes_at(at)).transpose()
+    }
+
+    fn bytes_at(&mut self, at: usize) -> OfficeResult<Vec<u8>> {
         let mut part = Vec::new();
         self.archive.by_index(at).map_err(part_error)?.take(MAX_UNPACKED).read_to_end(&mut part).map_err(OfficeError::damaged)?;
+        Ok(part)
+    }
+
+    fn read_at(&mut self, at: usize) -> OfficeResult<String> {
+        let part = self.bytes_at(at)?;
         let text = with_xmldom_line_ends(decoded(&part));
         self.limits.check(&text)?;
         Ok(text)

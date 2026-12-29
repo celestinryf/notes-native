@@ -11,6 +11,8 @@ use zip::{ZipArchive, ZipWriter};
 
 #[path = "office_text/hostile.rs"]
 mod hostile;
+#[path = "office_text/markdown.rs"]
+mod markdown;
 #[path = "support/office.rs"]
 mod office;
 #[path = "office_text/parity.rs"]

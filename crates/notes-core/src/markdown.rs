@@ -9,6 +9,7 @@ use markdown_it::MarkdownIt;
 
 use crate::front_matter::split_front_matter;
 
+pub(crate) use emphasis::is_punct;
 pub use rules::{is_spaced_image_path, spaced_image_dest};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
