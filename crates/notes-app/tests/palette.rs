@@ -343,7 +343,9 @@ fn sample_facts() -> Facts {
         pinned: Some(false),
         note_changes: true,
         note_file: false,
+        shares_text: true,
         trash_label: "Move to trash".into(),
+        in_trash: false,
         file_manager: "Explorer",
         dashboard: None,
     }
@@ -365,6 +367,7 @@ fn the_registry_holds_each_command_once_in_notes_app_order() {
             "pinBtn",
             "duplicateBtn",
             "deleteBtn",
+            "share-html",
             "sidebar",
             "list",
             "new-tab",

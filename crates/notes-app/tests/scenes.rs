@@ -58,6 +58,7 @@ mod scenes {
     use super::sample_png::{sample_png, write_sample_png};
     use notes_core::attachments::data_uri;
     use notes_core::bot::BotEvent;
+    use notes_core::crash::CrashFolder;
     use notes_core::dashboard::{CardSize, Layout};
     use notes_core::git::Git;
     use notes_core::github::{DryMode, GitHubSession};
@@ -94,6 +95,8 @@ mod scenes {
         SchemeCustom,
         Documents,
         Dashboard,
+        Trash,
+        FullTrash,
     }
 
     struct Shot {
@@ -191,7 +194,16 @@ mod scenes {
         Shot { name: "more-menu-vault-file", library: Library::Vault, size: FULL, scene: more_menu_vault_file, pointer: None, switch_view: false, hover: false },
         Shot { name: "list-row-menu", library: Library::Writable, size: FULL, scene: list_row_menu, pointer: None, switch_view: false, hover: false },
         Shot { name: "trashed-toast", library: Library::Vault, size: FULL, scene: trashed_toast, pointer: None, switch_view: false, hover: false },
+        Shot { name: "trash-note", library: Library::Trash, size: FULL, scene: trash_note, pointer: None, switch_view: false, hover: false },
+        Shot { name: "trash-empty", library: Library::Writable, size: FULL, scene: list_empty, pointer: None, switch_view: false, hover: false },
+        Shot { name: "trash-confirm", library: Library::FullTrash, size: FULL, scene: trash_confirm, pointer: None, switch_view: false, hover: false },
+        Shot { name: "trash-confirm-filtered", library: Library::FullTrash, size: FULL, scene: trash_confirm_filtered, pointer: None, switch_view: false, hover: false },
+        Shot { name: "crash-toast", library: Library::Writable, size: FULL, scene: crash_toast, pointer: None, switch_view: false, hover: false },
         Shot { name: "band-pinned", library: Library::Writable, size: FULL, scene: band_pinned, pointer: None, switch_view: false, hover: false },
+        Shot { name: "title-focused", library: Library::Writable, size: FULL, scene: title_focused, pointer: None, switch_view: false, hover: false },
+        Shot { name: "title-long", library: Library::Writable, size: FULL, scene: title_long, pointer: None, switch_view: false, hover: false },
+        Shot { name: "tags-focused", library: Library::Writable, size: FULL, scene: tags_focused, pointer: None, switch_view: false, hover: false },
+        Shot { name: "tags-empty", library: Library::Writable, size: FULL, scene: tags_empty, pointer: None, switch_view: false, hover: false },
     ];
 
     fn session_for(shot: &str) -> Arc<GitHubSession> {
@@ -252,6 +264,26 @@ mod scenes {
         if let Some(notes) = library["notes"].as_array_mut() {
             for note in notes.iter_mut().filter(|n| n["id"] == "n-groceries") {
                 note["body"] = json!(CODE_NOTE);
+            }
+        }
+        library
+    }
+
+    const TRASHED: [(&str, &str, &str); 4] = [
+        ("n-packing", "Old packing list", "Tent, stove, map."),
+        ("n-draft", "Newsletter draft", "Three stories and a photo of the new office."),
+        ("n-trail", "Trail packing", "Water, map, first aid."),
+        ("n-party", "Party plan", "Cake for twelve, candles, a playlist."),
+    ];
+
+    fn with_trash(now: i64, count: usize) -> Value {
+        let mut library = sample_library(now);
+        if let Some(notes) = library["notes"].as_array_mut() {
+            for (at, (id, title, body)) in (0_i64..).zip(&TRASHED[..count]) {
+                let when = now - at * 26 * 3_600_000;
+                notes.push(
+                    json!({ "id": id, "title": title, "body": body, "tags": [], "folderId": null, "pinned": false, "createdAt": when, "updatedAt": when, "trashedAt": when }),
+                );
             }
         }
         library
@@ -443,6 +475,28 @@ mod scenes {
         view.open_note("n-plan", false, window, cx);
     }
 
+    fn title_focused(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_q4_planning(view, window, cx);
+        window.activate_window();
+        view.note_view().update(cx, |note, cx| note.focus_title(window, cx));
+    }
+
+    fn title_long(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-ideas", false, window, cx);
+        let title = view.note_view().read(cx).title_field().clone();
+        title.update(cx, |field, cx| field.set_value("Ideas for the garden, the fence, the herb bed and what to plant before the first frost", window, cx));
+    }
+
+    fn tags_focused(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_q4_planning(view, window, cx);
+        window.activate_window();
+        view.note_view().update(cx, |note, cx| note.focus_tags(window, cx));
+    }
+
+    fn tags_empty(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-ideas", false, window, cx);
+    }
+
     fn more_menu(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         open_q4_planning(view, window, cx);
         view.toggle_more(window, cx);
@@ -461,6 +515,32 @@ mod scenes {
     fn trashed_toast(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         view.open_note("n-garden-ideas", false, window, cx);
         view.run_command("deleteBtn", window, cx);
+    }
+
+    fn trash_note(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.sidebar().update(cx, |sidebar, cx| sidebar.set_view(View::Trash, cx));
+        view.open_note("n-packing", false, window, cx);
+    }
+
+    fn trash_confirm(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        trash_note(view, window, cx);
+        cx.defer_in(window, |view, window, cx| view.ask_empty_trash(window, cx));
+    }
+
+    fn trash_confirm_filtered(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        trash_note(view, window, cx);
+        cx.defer_in(window, |view, window, cx| {
+            type_filter(view, "packing", window, cx);
+            cx.defer_in(window, |view, window, cx| view.ask_empty_trash(window, cx));
+        });
+    }
+
+    fn crash_toast(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_q4_planning(view, window, cx);
+        let crashes = CrashFolder::new(&data_dir(view));
+        crashes.save(SCENE_NOW, true, "crash").expect("the crash file is written");
+        window.activate_window();
+        view.tell_of_crash(crashes.unseen(), window, cx);
     }
 
     fn band_pinned(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
@@ -956,7 +1036,16 @@ mod scenes {
     fn is_writable(shot: &Shot) -> bool {
         matches!(
             shot.library,
-            Library::Spelling | Library::Source | Library::CodeBlocks | Library::Vault | Library::RemoteVault | Library::Writable | Library::History | Library::Documents
+            Library::Spelling
+                | Library::Source
+                | Library::CodeBlocks
+                | Library::Vault
+                | Library::RemoteVault
+                | Library::Writable
+                | Library::History
+                | Library::Trash
+                | Library::FullTrash
+                | Library::Documents
         )
     }
 
@@ -1097,6 +1186,10 @@ mod scenes {
         write(remote_vault.path(), &with_remote_vault(remote_vault.path(), SCENE_NOW));
         let history_root = tempfile::tempdir().expect("a scratch folder");
         let history = with_history(history_root.path(), SCENE_NOW);
+        let trash = tempfile::tempdir().expect("a scratch folder");
+        write(trash.path(), &with_trash(SCENE_NOW, 1));
+        let full_trash = tempfile::tempdir().expect("a scratch folder");
+        write(full_trash.path(), &with_trash(SCENE_NOW, TRASHED.len()));
         let scheme = tempfile::tempdir().expect("a scratch folder");
         write_sample_library(scheme.path(), SCENE_NOW).expect("the sample library is written");
         let custom = json!({ "colorScheme": "custom", "customColors": {
@@ -1125,6 +1218,8 @@ mod scenes {
                 Library::History => history.as_path(),
                 Library::SchemeCustom => scheme.path(),
                 Library::Documents => documents.path(),
+                Library::Trash => trash.path(),
+                Library::FullTrash => full_trash.path(),
             };
             let var = std::env::var_os(MEASURE_VAR);
             let selectors: &[&'static str] = if measuring(var.as_deref()) {

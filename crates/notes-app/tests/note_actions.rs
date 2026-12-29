@@ -99,7 +99,7 @@ fn ids(groups: &[Vec<MenuItem>]) -> Vec<Vec<&'static str>> {
 }
 
 fn note_facts() -> MenuFacts {
-    MenuFacts { trashed: false, writable: true, pinned: false, from_band: false, vault_id: None, file_path: None, history: true, keep_out: Some(false) }
+    MenuFacts { trashed: false, writable: true, pinned: false, from_band: false, vault_id: None, file_path: None, history: true, shares_text: true, keep_out: Some(false) }
 }
 
 #[test]
@@ -107,9 +107,14 @@ fn the_menu_follows_notes_apps_order_and_splits_into_groups() {
     let file = MenuFacts { vault_id: Some("v".into()), file_path: Some("/notes/Plan.md".into()), ..note_facts() };
     assert_eq!(
         ids(&menu_groups(&file, Os::Windows)),
-        vec![vec!["pinBtn", "historyBtn", "historyKeepBtn", "duplicateBtn", "copyNameBtn", "copyPathBtn"], vec!["fileRevealBtn", "fileOpenBtn"], vec!["deleteBtn"]]
+        vec![
+            vec!["pinBtn", "historyBtn", "historyKeepBtn", "duplicateBtn", "copyNameBtn", "copyPathBtn"],
+            vec!["fileRevealBtn", "fileOpenBtn"],
+            vec!["share-html"],
+            vec!["deleteBtn"]
+        ]
     );
-    assert_eq!(ids(&menu_groups(&note_facts(), Os::Windows)), vec![vec!["pinBtn", "historyBtn", "historyKeepBtn", "duplicateBtn"], vec!["deleteBtn"]]);
+    assert_eq!(ids(&menu_groups(&note_facts(), Os::Windows)), vec![vec!["pinBtn", "historyBtn", "historyKeepBtn", "duplicateBtn"], vec!["share-html"], vec!["deleteBtn"]]);
     let labels: Vec<String> = menu_groups(&file, Os::Windows).into_iter().flatten().map(|item| item.label).collect();
     assert_eq!(
         labels,
@@ -122,6 +127,7 @@ fn the_menu_follows_notes_apps_order_and_splits_into_groups() {
             "Copy path",
             "Show in Explorer",
             "Open in default app",
+            "Save as HTML…",
             "Move to Recycle Bin"
         ]
     );
@@ -150,9 +156,12 @@ fn only_the_trash_row_is_the_danger_row_and_shortcuts_follow_the_system() {
 #[test]
 fn rows_that_would_change_the_note_are_gone_in_the_trash_and_in_a_read_only_library() {
     let file = MenuFacts { vault_id: Some("v".into()), file_path: Some("/notes/Plan.md".into()), ..note_facts() };
-    assert!(menu_groups(&MenuFacts { trashed: true, history: false, keep_out: None, ..file.clone() }, Os::Windows).is_empty());
+    let trashed = MenuFacts { trashed: true, history: false, keep_out: None, ..file.clone() };
+    assert_eq!(ids(&menu_groups(&trashed, Os::Windows)), vec![vec!["restoreBtn"], vec!["destroyBtn"]], "a trashed row can only come back or go for good");
+    assert!(menu_groups(&MenuFacts { from_band: true, ..trashed.clone() }, Os::Windows).is_empty(), "the band has both as buttons, so it has no menu");
+    assert!(menu_groups(&MenuFacts { writable: false, ..trashed }, Os::Windows).is_empty());
     let read_only = ids(&menu_groups(&MenuFacts { writable: false, keep_out: None, ..file }, Os::Windows));
-    assert_eq!(read_only, vec![vec!["historyBtn", "copyNameBtn", "copyPathBtn"], vec!["fileRevealBtn", "fileOpenBtn"]]);
+    assert_eq!(read_only, vec![vec!["historyBtn", "copyNameBtn", "copyPathBtn"], vec!["fileRevealBtn", "fileOpenBtn"], vec!["share-html"]]);
 }
 
 #[test]
@@ -413,7 +422,7 @@ fn the_more_button_opens_the_menu_below_it_and_runs_a_row(cx: &mut TestAppContex
     assert_eq!(menu.top(), band.bottom() + px(4.0), "the menu opens 4 below the band, clear of its hairline");
     assert!(menu.top() >= button.bottom(), "the menu opens below the button");
     assert!((menu.right() - button.right()).abs() < px(1.0), "the menu lines up with the button's right edge");
-    assert_eq!(menu_ids(cx, &window), ["historyBtn", "historyKeepBtn", "duplicateBtn", "deleteBtn"]);
+    assert_eq!(menu_ids(cx, &window), ["historyBtn", "historyKeepBtn", "duplicateBtn", "share-html", "deleteBtn"]);
     assert!(cx.debug_bounds("menu-line-1").is_some(), "a hairline splits the groups");
     let before = window.read_with(cx, |w, _| w.library().store.library.notes.len());
     choose(cx, "duplicateBtn");
@@ -960,7 +969,7 @@ fn the_menu_stays_inside_a_small_window_at_the_right_and_bottom_edges(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn a_note_in_the_trash_has_no_star_or_menu_and_a_read_only_library_changes_nothing(cx: &mut TestAppContext) {
+fn a_note_in_the_trash_has_no_star_or_more_menu_and_a_read_only_library_changes_nothing(cx: &mut TestAppContext) {
     let f = Fixture::new(Kind::Home);
     let id = f.note("Plan", "Four beds.");
     let gone = f.note("Old", "Gone.");
@@ -973,7 +982,8 @@ fn a_note_in_the_trash_has_no_star_or_menu_and_a_read_only_library_changes_nothi
     assert!(cx.debug_bounds("pin-button").is_none());
     assert!(cx.debug_bounds("more-button").is_none());
     window.update_in(cx, |w, window, cx| w.open_note_menu(&gone, notes_app::menu::Place::At(gpui_kit::point(px(300.0), px(200.0))), window, cx));
-    assert!(!menu_open(cx, &window));
+    assert_eq!(menu_ids(cx, &window), ["restoreBtn", "destroyBtn"], "a right-click offers only the way back and the way out");
+    press(cx, "escape");
     window.update_in(cx, |w, window, cx| w.run_command("pinBtn", window, cx));
     window.update_in(cx, |w, window, cx| w.note_action("deleteBtn", &gone, window, cx));
     assert!(note(cx, &window, &gone).is_some_and(|n| !n.pinned && n.is_trashed()));

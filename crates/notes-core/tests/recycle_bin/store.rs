@@ -359,3 +359,20 @@ fn a_store_sends_nothing_to_a_bin_unless_it_is_given_one() {
     let trashed = store.trash(&n.id).expect("trash").expect("note");
     assert_eq!(file_of(&trashed), home.path().join(".trash").join("Plan.md"));
 }
+
+#[test]
+fn deleting_some_of_the_trash_empties_only_their_places_in_the_bin_and_a_failed_save_empties_none() {
+    let mut t = Setup::new();
+    let ids: Vec<String> = ["Alpha", "Beta"].iter().map(|title| t.note(title).id.clone()).collect();
+    for id in &ids {
+        t.store.trash(id).expect("trash");
+    }
+    let first = std::collections::HashSet::from([ids[0].clone()]);
+    t.bench.fail_writes(true);
+    t.store.destroy_trashed(&first).expect_err("the save fails");
+    assert_eq!(t.in_bin(), ["$I0.md", "$I1.md", "$R0.md", "$R1.md"]);
+    t.bench.fail_writes(false);
+    assert_eq!(t.store.destroy_trashed(&first).expect("destroy"), 1);
+    assert_eq!(t.in_bin(), ["$I1.md", "$R1.md"]);
+    assert!(t.get(&ids[1]).is_trashed());
+}

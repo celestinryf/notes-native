@@ -19,7 +19,7 @@ use notes_app::window::{CONTROL_READ_ONLY, CONTROL_UNSAVED, NotesWindow, agent_m
 use notes_core::control::{HAS_COMMITS, Limits, already_signed_in};
 use notes_core::control_client::{CliResult, run_cli};
 use notes_core::github::{DryMode, GITHUB_CANCELLED, GitHub, GitHubOptions, GitHubSession, Http, HttpRequest, HttpResponse, SignIn, TokenStore};
-use notes_core::store::{ScanOpts, Store};
+use notes_core::store::{NoteInput, ScanOpts, Store};
 use serde_json::{Value, json};
 
 const NOW: i64 = 1_797_724_800_000;
@@ -326,6 +326,29 @@ fn a_repository_with_commits_waits_for_a_yes_and_exits_4(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn notes_another_repository_brings_in_show_at_once_with_no_sync(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let work = f.root.path().join("work");
+    git(f.root.path(), &["clone", "-q", &f.remote.to_string_lossy(), &work.to_string_lossy()]);
+    std::fs::write(work.join("Remote.md"), "from the other computer\n").expect("a note");
+    git(&work, &["add", "-A"]);
+    git(&work, &["-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "-m", "first"]);
+    git(&work, &["push", "-q", "origin", "HEAD:main"]);
+    let mut o = start(cx, &f, f.writable(), Some("you"));
+    assert_eq!(o.ctl(&["history.remote.set", "--url", URL, "--confirmed"]).code, 0);
+    o.cx.run_until_parked();
+    assert_eq!(f.versions(), 3, "the first version, theirs and the merge are in the repository");
+    let remote = o.view.read_with(o.cx, |w, _| w.library().store.find_by_path(&f.home.join("Remote.md").to_string_lossy()).map(|n| n.body.clone()));
+    assert_eq!(remote.as_deref(), Some("from the other computer\n"), "the note is in the library before any sync");
+    let brought = "Brought in the changes to Remote from another computer.";
+    let announced = |o: &Opened<'_>| o.toasts.borrow().iter().filter(|shown| *shown == brought).count();
+    assert_eq!(announced(&o), 1);
+    o.toasts.borrow_mut().clear();
+    assert_eq!(o.answer(&["history.sync"])["problem"], Value::Null);
+    assert_eq!(announced(&o), 0, "the sync after it does not announce it again");
+}
+
+#[gpui_kit::test]
 fn a_sync_asked_right_after_the_remote_changes_or_while_one_runs_waits_and_then_runs(cx: &mut TestAppContext) {
     let f = Fixture::new();
     let mut o = start(cx, &f, f.writable(), Some("you"));
@@ -442,22 +465,32 @@ fn the_sign_in_dialog_makes_way_once_the_agent_sets_the_repository(cx: &mut Test
 #[gpui_kit::test]
 fn a_sign_in_closes_whatever_else_is_open_and_takes_the_keyboard(cx: &mut TestAppContext) {
     let f = Fixture::new();
-    let mut o = start(cx, &f, f.writable(), None);
+    let mut library = f.writable();
+    let old = library.store.create(NoteInput { title: Some("Old".to_owned()), ..NoteInput::default() }).expect("a note").id.clone();
+    if let Some(note) = library.store.library.notes.iter_mut().find(|n| n.id == old) {
+        Arc::make_mut(note).trashed_at = Some(NOW);
+    }
+    let mut o = start(cx, &f, library, None);
     let plan = o.view.read_with(o.cx, |w, _| w.library().store.find_by_path(&f.home.join("Plan.md").to_string_lossy()).map(|n| n.id.clone())).expect("the note");
     let sign_in = json!({ "started": true });
-    for open in ["menu", "history", "palette"] {
+    for open in ["menu", "history", "palette", "question"] {
         o.view.update_in(o.cx, |w, window, cx| {
             w.open_note(&plan, false, window, cx);
             match open {
                 "menu" => w.toggle_more(window, cx),
                 "history" => w.open_note_history(window, cx),
-                _ => w.open_palette(window, cx),
+                "palette" => w.open_palette(window, cx),
+                _ => {
+                    w.ask_destroy(&old, window, cx);
+                    assert!(w.confirm().read(cx).is_open());
+                }
             }
         });
         o.cx.run_until_parked();
         assert_eq!(o.answer(&["github.signIn.start"]), sign_in, "{open}");
         assert!(o.view.read_with(o.cx, |w, cx| !w.palette().read(cx).is_open() && !w.note_history().read(cx).is_open()), "{open}");
         assert!(o.cx.debug_bounds("menu").is_none(), "{open}");
+        assert!(o.view.read_with(o.cx, |w, cx| !w.confirm().read(cx).is_open() && w.library().store.get(&old).is_some()), "{open}: the question is cancelled and deletes nothing");
         o.cx.simulate_keystrokes("escape");
         assert!(!o.dialog_shows().0, "{open}: Escape reaches the dialog");
     }

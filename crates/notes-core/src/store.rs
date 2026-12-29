@@ -1458,7 +1458,7 @@ impl Store {
         derive_title(named, &note.body)
     }
 
-    fn conflict_title(&self, title: &str) -> String {
+    pub fn conflict_title(&self, title: &str) -> String {
         let stamp = crate::history::stamp_of(self.now());
         (1..)
             .map(|n: u64| {
@@ -1470,11 +1470,27 @@ impl Store {
     }
 
     pub fn keep_conflict_copy(&mut self, id: &str, text: &str) -> StoreResult<Option<Arc<Note>>> {
-        let Some(note) = self.get(id).cloned() else { return Ok(None) };
+        self.keep_typed_conflict_copy(id, text, None, None)
+    }
+
+    pub fn keep_typed_conflict_copy(&mut self, id: &str, text: &str, title: Option<&str>, tags: Option<&str>) -> StoreResult<Option<Arc<Note>>> {
+        let Some(mut note) = self.get(id).cloned().map(|n| (*n).clone()) else { return Ok(None) };
+        if let Some(title) = title {
+            note.title = title.to_owned();
+        }
+        note.body = text.to_owned();
         let folder = note.folder_id.as_deref().and_then(|fid| self.get_folder(fid)).cloned();
-        let title = self.conflict_title(&Self::conflict_source_title(&note));
-        let tags = if tags_in_file(&note) { Vec::new() } else { note.tags.clone() };
-        self.make_conflict_copy(&note, folder, title, tags, text).map(Some)
+        let name = self.conflict_title(&Self::conflict_source_title(&note));
+        let typed_tags = tags.map(|t| vaults::tag_list(Some(&Tags::from(t))));
+        if tags_in_file(&note) {
+            let text = match &typed_tags {
+                Some(wanted) => crate::front_matter::set_note_tags(text, wanted),
+                None => text.to_owned(),
+            };
+            return self.make_conflict_copy(&note, folder, name, Vec::new(), &text).map(Some);
+        }
+        let tags = typed_tags.unwrap_or_else(|| note.tags.clone());
+        self.make_conflict_copy(&note, folder, name, tags, text).map(Some)
     }
 
     fn make_conflict_copy(&mut self, note: &Note, folder: Option<Folder>, title: String, tags: Vec<String>, text: &str) -> StoreResult<Arc<Note>> {
@@ -1562,7 +1578,15 @@ impl Store {
     }
 
     pub fn empty_trash(&mut self) -> StoreResult<usize> {
-        let trashed: Vec<Arc<Note>> = self.library.notes.iter().filter(|n| n.is_trashed()).cloned().collect();
+        self.destroy_where(|_| true)
+    }
+
+    pub fn destroy_trashed(&mut self, ids: &HashSet<String>) -> StoreResult<usize> {
+        self.destroy_where(|n| ids.contains(&n.id))
+    }
+
+    fn destroy_where(&mut self, chosen: impl Fn(&Note) -> bool) -> StoreResult<usize> {
+        let trashed: Vec<Arc<Note>> = self.library.notes.iter().filter(|n| n.is_trashed() && chosen(n)).cloned().collect();
         if trashed.is_empty() {
             return Ok(0);
         }

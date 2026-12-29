@@ -172,6 +172,7 @@ type CheckCache = Cache<String, Answer<Option<String>>>;
 enum Job {
     Layout { tex: String, display: bool, reply: Sender<Result<String, Fault>> },
     Check { tex: String, reply: Sender<Result<Option<String>, Fault>> },
+    Html { tex: String, display: bool, reply: Sender<Result<String, Fault>> },
 }
 
 struct Cache<K, V> {
@@ -284,6 +285,20 @@ impl MathEngine {
         layout.map_err(|fault| fault.text())
     }
 
+    pub fn html(&self, tex: &str, display: bool) -> Result<String, String> {
+        let source = js::trim(tex);
+        if self.was_slow(source) {
+            return Err(TOO_SLOW.to_owned());
+        }
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let (reply, answer) = mpsc::channel();
+        let html = self.ask(Job::Html { tex: source.to_owned(), display, reply }, &answer);
+        if html == Err(Fault::Slow) {
+            locked(&self.checks).put(source.to_owned(), Err(Fault::Slow));
+        }
+        html.map_err(|fault| fault.text())
+    }
+
     pub fn message(&self, tex: &str) -> Option<String> {
         let source = js::trim(tex);
         if source.is_empty() {
@@ -393,6 +408,10 @@ impl Engine {
         self.run("layout", |f, options| f.call::<_, String>((tex, display, options)))
     }
 
+    fn html(&self, tex: &str, display: bool) -> Result<String, Fault> {
+        self.run("html", |f, options| f.call::<_, String>((tex, display, options)))
+    }
+
     fn check(&self, tex: &str) -> Result<Option<String>, Fault> {
         self.run("error", |f, options| f.call::<_, Option<String>>((tex, options)))
     }
@@ -407,6 +426,9 @@ fn serve(inbox: &Receiver<Job>, limits: Limits) {
             }
             Job::Check { tex, reply } => {
                 let _ = reply.send(engine.as_ref().map_err(Clone::clone).and_then(|e| e.check(&tex)));
+            }
+            Job::Html { tex, display, reply } => {
+                let _ = reply.send(engine.as_ref().map_err(Clone::clone).and_then(|e| e.html(&tex, display)));
             }
         }
     }
