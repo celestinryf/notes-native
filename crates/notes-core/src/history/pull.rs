@@ -450,7 +450,9 @@ fn write_copy(ctx: &PullContext<'_>, file: &Path, data: &[u8], stamp: &str) -> s
     let dir = file.parent().unwrap_or(ctx.tree);
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let copy = dir.join(conflict_name(&name, stamp, &mut |c| ctx.disk.exists(&dir.join(c)))?);
-    write_if_still(ctx.disk, &copy, data, None)?;
+    if !write_if_still(ctx.disk, &copy, data, None)? {
+        return Err(std::io::Error::other("could not write a conflict copy"));
+    }
     let rel = copy.strip_prefix(ctx.tree).unwrap_or(&copy);
     Ok(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
 }

@@ -5,6 +5,14 @@ use std::sync::{Arc, Mutex};
 
 use notes_core::disk::{Disk, Entry, EntryKind, RealDisk, Stamp};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Stamp,
+    WriteInPlace,
+}
+
+type Action = Box<dyn FnOnce() + Send>;
+
 #[derive(Default)]
 pub struct Faults {
     pub writes: AtomicBool,
@@ -23,11 +31,21 @@ pub struct Faults {
     pub refused_writes: Mutex<Option<(&'static str, usize)>>,
     pub refused_checks: Mutex<Option<&'static str>>,
     pub checks_before_one_fails: Mutex<Option<usize>>,
+    pub once_before: Mutex<Vec<(Step, &'static str, Action)>>,
+    pub ignores_capitals: AtomicBool,
 }
 
 pub struct FaultyDisk(pub Arc<Faults>);
 
 impl Faults {
+    fn act_before(&self, step: Step, file: &Path) {
+        let path = file.to_string_lossy();
+        let due: Vec<_> = self.once_before.lock().expect("faults").extract_if(.., |(at, part, _)| *at == step && path.contains(*part)).collect();
+        for (_, _, act) in due {
+            act();
+        }
+    }
+
     fn refuses(&self, to: &Path) -> bool {
         self.refused_moves.lock().expect("faults").is_some_and(|part| to.to_string_lossy().contains(part))
     }
@@ -120,6 +138,7 @@ impl Disk for FaultyDisk {
     }
 
     fn stamp(&self, file: &Path) -> Option<Stamp> {
+        self.0.act_before(Step::Stamp, file);
         RealDisk.stamp(file)
     }
 
@@ -160,6 +179,7 @@ impl Disk for FaultyDisk {
     }
 
     fn write_in_place(&self, file: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.0.act_before(Step::WriteInPlace, file);
         if self.0.partial_file_writes.swap(false, Ordering::SeqCst) {
             RealDisk.write_in_place(file, &bytes[..bytes.len() / 2])?;
             return Err(refused());
@@ -180,6 +200,9 @@ impl Disk for FaultyDisk {
     }
 
     fn same_entry(&self, a: &Path, b: &Path) -> bool {
+        if self.0.ignores_capitals.load(Ordering::SeqCst) && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase() {
+            return true;
+        }
         !self.0.unmatched_entries.load(Ordering::SeqCst) && RealDisk.same_entry(a, b)
     }
 }
