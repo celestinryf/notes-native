@@ -316,6 +316,22 @@ fn a_damaged_file_is_copied_aside_once_before_it_is_replaced() {
 }
 
 #[test]
+fn a_damaged_file_whose_copy_name_cannot_be_checked_is_not_replaced() {
+    let bench = school();
+    write(&bench, "dashboards.json", "{ damaged");
+    write(&bench, "recent.json", "[ damaged");
+    let mut store = bench.open();
+    *bench.faults.refused_checks.lock().expect("faults") = Some(".corrupt-");
+    assert_eq!(store.set_folder_pinned("work", true).expect_err("refused").code, "EPERM");
+    assert_eq!(store.note_opened("a").expect_err("refused").code, "EPERM");
+    *bench.faults.refused_checks.lock().expect("faults") = None;
+    let text = |name: &str| fs::read_to_string(bench.dir.path().join(name)).expect("the file");
+    assert_eq!((text("dashboards.json"), text("recent.json")), ("{ damaged".to_owned(), "[ damaged".to_owned()));
+    assert!(store.set_folder_pinned("work", true).expect("saved once the folder reads again"));
+    assert_eq!(set_aside(&bench, "dashboards.json"), ["{ damaged"]);
+}
+
+#[test]
 fn a_damaged_file_whose_replacement_fails_stays_as_it_was_with_no_copy_left() {
     let bench = school();
     write(&bench, "dashboards.json", "{ damaged");

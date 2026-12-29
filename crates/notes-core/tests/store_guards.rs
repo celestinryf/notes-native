@@ -57,6 +57,20 @@ fn a_journal_from_another_copy_that_cannot_be_set_aside_pauses_saving_so_it_is_n
     assert_eq!(titles_of(&store), ["kept"]);
 }
 
+#[test]
+fn a_journal_from_another_copy_whose_new_name_cannot_be_checked_pauses_saving_and_the_library_still_opens() {
+    let bench = Bench::new();
+    write_library(&bench, &library_doc(json!([{ "id": "n", "title": "kept" }])));
+    let foreign = "{\"journalId\":\"j\"}\n{\"change\":[{\"drop\":\"n\"}]}";
+    fs::write(bench.dir.path().join("notes.journal"), foreign).expect("journal");
+    *bench.faults.refused_checks.lock().expect("faults") = Some(".stale-");
+    let mut store = bench.open();
+    let refused = store.create(note("new")).expect_err("paused");
+    assert_eq!(refused.code, "ESAVEBLOCKED");
+    assert_eq!(fs::read_to_string(bench.dir.path().join("notes.journal")).expect("untouched"), foreign);
+    assert_eq!(titles_of(&store), ["kept"]);
+}
+
 fn titles_of(store: &Store) -> Vec<String> {
     store.library.notes.iter().map(|n| n.title.clone()).collect()
 }

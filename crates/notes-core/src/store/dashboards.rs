@@ -140,7 +140,7 @@ impl Store {
         let text = serde_json::to_string_pretty(&next.value).expect("the dashboard files serialize to JSON");
         let file = self.dir.join(name);
         self.disk.create_dir_all(&self.dir)?;
-        let aside = (next.on_disk == OnDisk::Damaged && self.disk.may_exist(&file)).then(|| self.unique_aside(&file, DAMAGED_INFIX));
+        let aside = (next.on_disk == OnDisk::Damaged && self.disk.may_exist(&file)).then(|| self.unique_aside(&file, DAMAGED_INFIX)).transpose()?;
         if let Some(aside) = &aside {
             self.disk.copy(&file, aside)?;
         }

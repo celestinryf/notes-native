@@ -409,6 +409,23 @@ fn an_outside_edit_that_cannot_be_kept_aside_fails_the_sync_and_changes_nothing(
 }
 
 #[test]
+fn an_outside_edit_whose_copy_name_cannot_be_checked_fails_the_sync_and_is_kept_aside_by_the_next_one() {
+    let bench = Bench::new();
+    let (mut store, a, _) = two_notes(&bench);
+    let doc = edit_outside(&store, |doc| {
+        doc.as_object_mut().expect("doc").remove("journalId");
+        row(doc, &a)["pinned"] = json!(true);
+    });
+    *bench.faults.refused_checks.lock().expect("faults") = Some(".outside-");
+    assert_eq!(store.sync_with_disk(false).expect_err("no name, no write").code, "EPERM");
+    assert!(!pinned(&store, &a));
+    assert_eq!(read_doc(&store), doc, "the outside file is not written over");
+    *bench.faults.refused_checks.lock().expect("faults") = None;
+    let kept: Value = serde_json::from_str(&fs::read_to_string(set_aside_file(&sync(&mut store))).expect("the copy")).expect("json");
+    assert_eq!(kept, doc);
+}
+
+#[test]
 fn a_second_outside_edit_while_writes_keep_failing_is_merged_against_the_first_not_the_old_base() {
     let bench = Bench::new();
     let (mut store, _, _) = two_notes(&bench);
