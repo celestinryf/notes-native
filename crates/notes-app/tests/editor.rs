@@ -151,7 +151,7 @@ fn one_open_note_shows_no_pills_and_a_second_tab_shows_both(cx: &mut TestAppCont
     assert!(first.size.width >= TAB_MIN && second.size.width >= TAB_MIN);
     assert_eq!(first.size.height, px(27.0));
     assert!(drawn(cx, "tab-add").is_some());
-    assert_eq!(window.read_with(cx, |w, _| (w.tab_title(0), w.tab_title(1))), (Some("Q4 planning".to_owned()), Some("Reading list".to_owned())));
+    assert_eq!(window.read_with(cx, |w, cx| (w.tab_title(0, cx), w.tab_title(1, cx))), (Some("Q4 planning".to_owned()), Some("Reading list".to_owned())));
 }
 
 #[gpui_kit::test]
@@ -177,7 +177,7 @@ fn the_tab_keys_do_what_the_model_says(cx: &mut TestAppContext) {
     assert_eq!(tabs(cx, &window), (vec![Some("n-plan".to_owned()), None], 1));
     assert_eq!(shown(cx, &window), None);
     assert!(drawn(cx, "editor-empty").is_some());
-    assert_eq!(window.read_with(cx, |w, _| w.tab_title(1)), Some(NEW_TAB.to_owned()));
+    assert_eq!(window.read_with(cx, |w, cx| w.tab_title(1, cx)), Some(NEW_TAB.to_owned()));
     keys(cx, "secondary-t");
     assert_eq!(tabs(cx, &window).0.len(), 2, "no second empty tab while this one is empty");
     keys(cx, "secondary-tab");
@@ -260,8 +260,9 @@ fn the_note_view_shows_the_crumb_title_tags_body_and_status(cx: &mut TestAppCont
     let title = bounds(cx, "note-title");
     let tags = bounds(cx, "note-tags");
     let body_box = bounds(cx, "note-body");
-    assert!(crumb_box.bottom() <= title.top() && title.bottom() <= tags.top() && tags.bottom() <= body_box.top());
-    assert!(near(title.size.height, 36.0), "30px Fraunces at line height 1.2");
+    let descender_room = px(1.0);
+    assert!(crumb_box.bottom() <= title.top() && title.bottom() - descender_room <= tags.top() && tags.bottom() <= body_box.top());
+    assert!(near(title.size.height - descender_room, 36.0), "30px Fraunces at line height 1.2, plus a pixel the field keeps for descenders");
     assert_eq!(tags.size.height, px(28.0));
     let line = bounds(cx, "status-line");
     assert_eq!(line.size.height, px(28.0));
@@ -440,7 +441,7 @@ fn a_narrow_editor_drops_the_character_count_and_shrinks_the_title(cx: &mut Test
     click(cx, "row-p:n-plan");
     assert!(drawn(cx, "status-characters").is_none(), "under 600px the characters go");
     assert!(drawn(cx, "status-count").is_some() && drawn(cx, "status-when").is_some());
-    assert!(near(bounds(cx, "note-title").size.height, 28.8), "24px at line height 1.2");
+    assert!(near(bounds(cx, "note-title").size.height - px(1.0), 28.8), "24px at line height 1.2, plus a pixel for descenders");
     let editor = bounds(cx, "editor");
     let crumb = bounds(cx, "note-crumb");
     assert_eq!(crumb.left() + px(8.0), editor.left() + px(16.0), "the column pads 16px when narrow");
