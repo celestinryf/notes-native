@@ -11,6 +11,7 @@ use notes_app::window::NotesWindow;
 use notes_core::model::Note;
 use notes_core::store::{NoteInput, Store};
 use proptest::prop_oneof;
+use proptest::strategy::Just;
 use proptest::strategy::{Strategy, ValueTree};
 use proptest::test_runner::{Config, RngSeed, TestRunner};
 use serde_json::json;
@@ -284,8 +285,8 @@ fn capitals_long_titles_and_emoji_are_saved_as_typed(cx: &mut TestAppContext) {
     wait(cx, SAVE_PAUSE);
     assert_eq!(note_of(cx, &window, &plan).title, "PLAN");
     assert_eq!(name_of(&file_of(cx, &window, &plan)), "PLAN.md");
-    let long = "word ".repeat(60).trim_end().to_owned();
-    assert_eq!(long.chars().count(), 299);
+    let long = format!("{}x", "word ".repeat(60).trim_end());
+    assert_eq!(long.chars().count(), 300);
     replace_title(cx, &view, &long);
     wait(cx, SAVE_PAUSE);
     assert_eq!(title_field(cx, &view), note_of(cx, &window, &plan).title);
@@ -393,6 +394,21 @@ fn leaving_the_tags_field_saves_at_once(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn clicking_away_from_the_tags_field_saves_at_once(cx: &mut TestAppContext) {
+    let f = Fixture::new(Kind::Library);
+    let plan = f.note("Plan", "flights");
+    let (cx, window) = window_on(cx, f.opened());
+    let view = open_note(cx, &window, &plan);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    replace_tags(cx, &view, "travel");
+    let title = cx.debug_bounds("note-title").expect("the title");
+    cx.simulate_click(title.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(note_of(cx, &window, &plan).tags, vec!["travel".to_owned()], "saved before the pause");
+}
+
+#[gpui_kit::test]
 fn a_rename_the_disk_refuses_keeps_the_old_file_and_the_typed_title(cx: &mut TestAppContext) {
     let f = Fixture::new(Kind::Home);
     let plan = f.note("Plan", "Plan\nflights");
@@ -455,7 +471,11 @@ fn a_trashed_locked_or_read_only_note_takes_no_title_or_tags(cx: &mut TestAppCon
         type_text(cx, "zz");
         focus_tags(cx, &view);
         type_text(cx, "zz");
-        assert_eq!((title_field(cx, &view), tags_field(cx, &view)), before);
+        assert_eq!(
+            (title_field(cx, &view), tags_field(cx, &view)),
+            before,
+            "notes-app lets a locked note's title change; the ticket keeps both fields read only, since a locked note's file must not be renamed while its text is sealed"
+        );
     }
 }
 
@@ -470,6 +490,96 @@ fn a_read_only_library_takes_no_title_or_tags(cx: &mut TestAppContext) {
     focus_tags(cx, &view);
     type_text(cx, "zz");
     assert_eq!((title_field(cx, &view), tags_field(cx, &view)), ("Plan".to_owned(), String::new()));
+}
+
+#[gpui_kit::test]
+fn a_pasted_line_break_becomes_a_space_and_the_title_still_saves(cx: &mut TestAppContext) {
+    let f = Fixture::new(Kind::Library);
+    let plan = f.note("Plan", "flights");
+    let (cx, window) = window_on(cx, f.opened());
+    let view = open_note(cx, &window, &plan);
+    focus_title(cx, &view);
+    let key = secondary(cx);
+    keys(cx, &format!("{key}-a"));
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("Trip\nto Lisbon".to_owned()));
+    keys(cx, &format!("{key}-v"));
+    assert_eq!(title_field(cx, &view), "Trip to Lisbon");
+    type_text(cx, "!");
+    assert_eq!(title_field(cx, &view), "Trip to Lisbon!", "the caret stays at the end");
+    wait(cx, SAVE_PAUSE);
+    assert_eq!(note_of(cx, &window, &plan).title, "Trip to Lisbon!");
+    focus_title(cx, &view);
+    keys(cx, "shift-enter");
+    assert_eq!(title_field(cx, &view), "Trip to Lisbon!", "Shift+Enter adds no line either");
+}
+
+#[gpui_kit::test]
+fn a_title_saved_under_another_name_never_reaches_the_next_note(cx: &mut TestAppContext) {
+    let f = Fixture::new(Kind::Home);
+    let taken = f.vault_note("Taken", "x");
+    let plan = f.vault_note("Plan", "y");
+    let (cx, window) = window_on(cx, f.opened());
+    let view = open_note(cx, &window, &plan);
+    replace_title(cx, &view, "Taken");
+    open_note(cx, &window, &taken);
+    assert_eq!(title_field(cx, &view), "Taken", "the other note keeps its own title");
+    assert_ne!(note_of(cx, &window, &plan).title, "Taken");
+    assert_eq!(note_of(cx, &window, &taken).title, "Taken");
+}
+
+#[gpui_kit::test]
+fn tags_typed_and_then_body_typing_at_once_keep_both(cx: &mut TestAppContext) {
+    let f = Fixture::new(Kind::Home);
+    let plan = f.note("Plan", "Plan\nflights");
+    let (cx, window) = window_on(cx, f.opened());
+    let view = open_note(cx, &window, &plan);
+    replace_tags(cx, &view, "travel");
+    assert!(body(cx, &view).starts_with("---\ntags:"), "the tags go into the front matter at once: {}", body(cx, &view));
+    type_in_body(cx, &view, " and a car");
+    wait(cx, SAVE_PAUSE);
+    let note = note_of(cx, &window, &plan);
+    assert_eq!(note.tags, vec!["travel".to_owned()]);
+    assert!(note.body.ends_with("Plan\nflights and a car"), "{}", note.body);
+    assert_eq!(tags_field(cx, &view), "travel");
+}
+
+#[gpui_kit::test]
+fn a_waiting_body_reopens_with_the_tags_of_its_front_matter(cx: &mut TestAppContext) {
+    let f = Fixture::new(Kind::Home);
+    let plan = f.note("Plan", "---\ntags: [a]\n---\nflights");
+    let other = f.note("Other", "x");
+    let (cx, window) = window_on(cx, f.opened());
+    let view = open_note(cx, &window, &plan);
+    f.faults.file_writes.store(true, Ordering::SeqCst);
+    let live = view.read_with(cx, |v, _| v.live_note().cloned()).expect("the note opens to edit");
+    live.update(cx, |live, cx| {
+        let at = live.text().find(']').expect("the tag list");
+        live.set_selection(at..at, cx);
+        live.type_text(", b", cx);
+    });
+    wait(cx, SAVE_PAUSE);
+    open_note(cx, &window, &other);
+    open_note(cx, &window, &plan);
+    assert_eq!(tags_field(cx, &view), "a, b", "the field agrees with the waiting body");
+    f.faults.file_writes.store(false, Ordering::SeqCst);
+    wait(cx, SAVE_RETRY);
+    assert_eq!(note_of(cx, &window, &plan).tags, vec!["a".to_owned(), "b".to_owned()]);
+}
+
+#[gpui_kit::test]
+fn shift_tab_in_the_title_stays_in_the_title(cx: &mut TestAppContext) {
+    let f = Fixture::new(Kind::Library);
+    let plan = f.note("Plan", "flights");
+    let (cx, window) = window_on(cx, f.opened());
+    let view = open_note(cx, &window, &plan);
+    focus_title(cx, &view);
+    keys(cx, "shift-tab");
+    let title = view.read_with(cx, |v, cx| gpui_kit::Focusable::focus_handle(v.title_field().read(cx), cx));
+    assert!(
+        cx.update(|window, _| title.is_focused(window)),
+        "notes-app's browser moves Shift+Tab to the control before the title; the port has no such focus order, so the title keeps focus and the key types nothing"
+    );
+    assert_eq!(title_field(cx, &view), "Plan");
 }
 
 #[gpui_kit::test]
@@ -558,12 +668,39 @@ fn a_disk_conflict_keeps_the_typed_title_and_tags_in_the_copy(cx: &mut TestAppCo
     assert_eq!(title_field(cx, &view), "Plan", "the field shows the note as it is on disk");
 }
 
+#[gpui_kit::test]
+fn a_second_conflict_moves_the_newer_title_and_tags_into_the_same_copy(cx: &mut TestAppContext) {
+    let f = Fixture::new(Kind::Home);
+    let plan = f.note("Plan", "Plan\nflights");
+    let (cx, window) = window_on(cx, f.opened());
+    let view = open_note(cx, &window, &plan);
+    let path = file_of(cx, &window, &plan);
+    type_in_body(cx, &view, " and a car");
+    replace_title(cx, &view, "Trip");
+    std::fs::write(&path, "Plan\nhotel booked by phone").expect("their edit");
+    let file = std::fs::OpenOptions::new().write(true).open(&path).expect("open");
+    file.set_modified(SystemTime::now() + Duration::from_secs(5)).expect("a newer time");
+    f.faults.byte_reads.store(true, Ordering::SeqCst);
+    wait(cx, SAVE_PAUSE);
+    replace_title(cx, &view, "Voyage");
+    replace_tags(cx, &view, "travel");
+    wait(cx, SAVE_PAUSE);
+    f.faults.byte_reads.store(false, Ordering::SeqCst);
+    wait(cx, SAVE_RETRY);
+    let copies: Vec<Arc<Note>> = window.read_with(cx, |w, _| w.library().store.library.notes.iter().filter(|n| n.title.contains("(conflict ")).cloned().collect());
+    assert_eq!(copies.len(), 1, "{:?}", copies.iter().map(|n| n.title.clone()).collect::<Vec<_>>());
+    assert!(copies[0].title.starts_with("Voyage (conflict "), "{}", copies[0].title);
+    assert_eq!(copies[0].tags, vec!["travel".to_owned()]);
+    assert!(copies[0].body.ends_with("Plan\nflights and a car"));
+}
+
 #[derive(Debug, Clone)]
 enum Step {
     Title(String),
     Tags(String),
     Body(String),
     Wait(u64),
+    Switch,
 }
 
 fn steps() -> impl Strategy<Value = Vec<Step>> {
@@ -573,6 +710,7 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
         proptest::collection::vec(word.clone(), 0..3).prop_map(|w| Step::Tags(w.join(", "))),
         word.prop_map(|w| Step::Body(format!(" {w}"))),
         (0u64..600).prop_map(Step::Wait),
+        Just(Step::Switch),
     ];
     proptest::collection::vec(step, 1..10)
 }
@@ -580,7 +718,11 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
 #[gpui_kit::test]
 fn whatever_the_edits_and_their_timing_the_disk_ends_up_as_the_fields_show(cx: &mut TestAppContext) {
     let f = Fixture::new(Kind::Home);
-    let ids: Vec<String> = (0..24).map(|i| f.note(&format!("Note {i}"), &format!("Note {i}\nbody"))).collect();
+    f.note("Taken", "Taken\nx");
+    let other = f.note("Other", "Other\nx");
+    let ids: Vec<String> = (0..24)
+        .map(|i| if i % 2 == 0 { f.note(&format!("Note {i}"), &format!("Note {i}\nbody")) } else { f.note(&format!("Note {i}"), &format!("---\ntags: [t{i}]\n---\nNote {i}")) })
+        .collect();
     let (cx, window) = window_on(cx, f.opened());
     let mut runner = TestRunner::new(Config { rng_seed: RngSeed::Fixed(0x2026_1229), failure_persistence: None, ..Config::default() });
     for id in &ids {
@@ -592,6 +734,10 @@ fn whatever_the_edits_and_their_timing_the_disk_ends_up_as_the_fields_show(cx: &
                 Step::Tags(text) => replace_tags(cx, &view, text),
                 Step::Body(text) => type_in_body(cx, &view, text),
                 Step::Wait(ms) => wait(cx, Duration::from_millis(*ms)),
+                Step::Switch => {
+                    open_note(cx, &window, &other);
+                    open_note(cx, &window, id);
+                }
             }
         }
         view.update(cx, |v, cx| v.flush(cx));

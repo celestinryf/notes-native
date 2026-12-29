@@ -702,10 +702,7 @@ impl NotesWindow {
     pub fn tab_title(&self, i: usize, cx: &App) -> Option<String> {
         let tab = self.tabs.ids().get(i)?;
         Some(match tab.as_deref().and_then(|id| self.library.borrow().store.get(id).cloned()) {
-            Some(note) => {
-                let typed = self.note_view.read(cx).typed_title(&note.id, cx);
-                derive_title(typed.as_deref().unwrap_or(&note.title), &note.body)
-            }
+            Some(note) => self.note_view.read(cx).shown_title(&note.id, cx).unwrap_or_else(|| derive_title(&note.title, &note.body)),
             None => NEW_TAB.to_owned(),
         })
     }

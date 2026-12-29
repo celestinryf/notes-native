@@ -1458,7 +1458,7 @@ impl Store {
         derive_title(named, &note.body)
     }
 
-    fn conflict_title(&self, title: &str) -> String {
+    pub fn conflict_title(&self, title: &str) -> String {
         let stamp = crate::history::stamp_of(self.now());
         (1..)
             .map(|n: u64| {
@@ -1478,6 +1478,7 @@ impl Store {
         if let Some(title) = title {
             note.title = title.to_owned();
         }
+        note.body = text.to_owned();
         let folder = note.folder_id.as_deref().and_then(|fid| self.get_folder(fid)).cloned();
         let name = self.conflict_title(&Self::conflict_source_title(&note));
         let typed_tags = tags.map(|t| vaults::tag_list(Some(&Tags::from(t))));
