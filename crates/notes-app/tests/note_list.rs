@@ -54,6 +54,11 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
     cx.run_until_parked();
 }
 
+fn press(cx: &mut VisualTestContext, keys: &str) {
+    cx.simulate_keystrokes(keys);
+    cx.run_until_parked();
+}
+
 fn keys(list: &Entity<NoteList>, cx: &mut VisualTestContext) -> Vec<String> {
     list.read_with(cx, |l, _| l.rows().iter().map(|r| r.key.clone()).collect())
 }
@@ -492,6 +497,32 @@ fn the_sort_dropdown_works_from_the_keyboard(cx: &mut TestAppContext) {
     assert!(list.read_with(cx, |l, _| l.sort_menu_open()), "space on the focused trigger opens it");
     cx.simulate_keystrokes("up up up up enter");
     assert_eq!(list.read_with(cx, |l, _| l.sort()), SortKey::Updated, "up stops at the first sort");
+}
+
+#[gpui_kit::test]
+fn choosing_a_sort_with_enter_keeps_the_keyboard_on_the_sort_button(cx: &mut TestAppContext) {
+    let (cx, window, _dir) = open(cx, sample_library(NOW));
+    let list = note_list(cx, &window);
+    click(cx, "sort-trigger");
+    press(cx, "down enter");
+    assert_eq!(list.read_with(cx, |l, _| (l.sort(), l.sort_menu_open())), (SortKey::Created, false));
+    press(cx, if cfg!(target_os = "macos") { "cmd-p" } else { "ctrl-p" });
+    assert!(window.read_with(cx, |w, cx| w.palette().read(cx).is_open()), "the shortcuts work");
+    press(cx, "escape");
+    press(cx, "enter");
+    assert!(list.read_with(cx, |l, _| l.sort_menu_open()), "Enter opens the menu again without a click");
+    press(cx, "down space");
+    assert_eq!(list.read_with(cx, |l, _| (l.sort(), l.sort_menu_open())), (SortKey::Title, false), "Space chooses as Enter does");
+    press(cx, "up");
+    assert!(list.read_with(cx, |l, _| l.sort_menu_open()), "an arrow opens it too");
+    press(cx, "enter");
+    assert_eq!(list.read_with(cx, |l, _| (l.sort(), l.sort_menu_open())), (SortKey::Title, false), "choosing the same sort changes nothing");
+    press(cx, "space");
+    assert!(list.read_with(cx, |l, _| l.sort_menu_open()), "and keeps the keyboard");
+    click(cx, "sort-option-Newest");
+    assert_eq!(list.read_with(cx, |l, _| (l.sort(), l.sort_menu_open())), (SortKey::Created, false));
+    press(cx, "enter");
+    assert!(list.read_with(cx, |l, _| l.sort_menu_open()), "a click on a sort keeps the keyboard too");
 }
 
 #[gpui_kit::test]

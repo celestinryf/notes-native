@@ -14,6 +14,7 @@ use notes_core::history::views::{HistoryVersion, note_versions};
 use notes_core::text::truncate;
 use notes_core::text_diff::{DiffKind, DiffSegment, FoldedSegment, diff_counts, diff_summary, diff_text, fold_unchanged};
 
+use crate::dropdown::focus_after_choice;
 use crate::library::SharedLibrary;
 use crate::library_dialog::{ACTIVE_WHEN, BUTTON_PAD, DISABLED, ITEM_PAD, LAYOUT_H, LAYOUT_SHARE, LIST_W, SharedHistory, WIDTH};
 use crate::note_list::MENU_LINE;
@@ -423,7 +424,7 @@ impl NoteHistory {
             self.set_compare(*compare, cx);
         }
         self.set_menu_open(false, cx);
-        self.menu.trigger.focus(window, cx);
+        focus_after_choice(&self.menu.trigger, window, cx);
     }
 
     pub fn restore(&mut self, cx: &mut Context<Self>) {

@@ -21,6 +21,7 @@ use serde_json::{Map, Value, json};
 
 use crate::background::Background;
 use crate::band::Os;
+use crate::dropdown::focus_after_choice;
 use crate::library::SharedLibrary;
 use crate::note_list::key_text;
 use crate::system_settings::{HAS_LOGIN_ITEM, HAS_ON_TOP, System};
@@ -828,7 +829,7 @@ impl SettingsDialog {
         self.theme_open = false;
         self.set_draft("theme", json!(theme), cx);
         self.sync_controls(window, cx);
-        self.theme_trigger.focus(window, cx);
+        focus_after_choice(&self.theme_trigger, window, cx);
     }
 
     fn set_theme_open(&mut self, open: bool, cx: &mut Context<Self>) {

@@ -4,7 +4,7 @@ use gpui_kit::base::actions::{SelectDown, SelectUp};
 use gpui_kit::base::{POPUP_PRIORITY, Select};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, Bounds, ClickEvent, Context, EventEmitter, FocusHandle, FontWeight, MouseDownEvent, Pixels, Render, Role, SharedString, TestSupportExt as _,
+    Anchor, AnyElement, App, Bounds, ClickEvent, Context, EventEmitter, FocusHandle, FontWeight, MouseDownEvent, Pixels, Render, Role, SharedString, TestSupportExt as _,
     Transformation, Window, anchored, canvas, deferred, div, radians, relative, svg,
 };
 
@@ -15,6 +15,11 @@ use crate::theme::{CONTROL_H, FOCUS_RING, FONT_SANS, HAIRLINE, ICON, MENU_MAX_H,
 pub struct Picked(pub usize);
 
 impl EventEmitter<Picked> for Dropdown {}
+
+pub fn focus_after_choice(trigger: &FocusHandle, window: &Window, cx: &mut App) {
+    let trigger = trigger.clone();
+    window.defer(cx, move |window, cx| trigger.focus(window, cx));
+}
 
 pub struct Dropdown {
     theme: &'static Theme,
@@ -80,8 +85,7 @@ impl Dropdown {
 
     fn pick(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.set_open(false, cx);
-        let trigger = self.trigger.clone();
-        window.defer(cx, move |window, cx| trigger.focus(window, cx));
+        focus_after_choice(&self.trigger, window, cx);
         if at < self.options.len() {
             cx.emit(Picked(at));
         }
