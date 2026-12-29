@@ -344,6 +344,7 @@ fn sample_facts() -> Facts {
         note_changes: true,
         note_file: false,
         trash_label: "Move to trash".into(),
+        in_trash: false,
         file_manager: "Explorer",
         dashboard: None,
     }

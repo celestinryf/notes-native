@@ -21,7 +21,9 @@ use notes_core::store::{FolderNode, ListOpts, ListRow, OutlineRow, TreeOutline};
 
 use crate::band::Os;
 use crate::library::SharedLibrary;
+use crate::note_menu::EMPTY_TRASH;
 use crate::note_rows::{Away, Guide, RowKind, TreeRow, TreeState, away_mark, build};
+use crate::settings_dialog::{ButtonKind, button_look};
 use crate::sidebar::{BODY_LINE_HEIGHT, CHEVRON_BOX, CHEVRON_ICON, FOCUS_RING, GUIDE_INSET, GUIDE_W, INDENT, View, guide_color};
 use crate::theme::{CONTROL_H, Color, R_MD, R_SM, R_XS, S1, S2, S3, S4, S5, S6, T_MD, T_SM, T_XS, Theme};
 use crate::window::tip;
@@ -219,6 +221,9 @@ pub struct ScopeToNote;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Refreshed;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmptyTrash;
+
 struct SortMenu {
     open: bool,
     cursor: usize,
@@ -270,6 +275,7 @@ impl EventEmitter<OpenNote> for NoteList {}
 impl EventEmitter<NoteMenu> for NoteList {}
 impl EventEmitter<ScopeToNote> for NoteList {}
 impl EventEmitter<Refreshed> for NoteList {}
+impl EventEmitter<EmptyTrash> for NoteList {}
 
 impl NoteList {
     pub fn new(library: SharedLibrary, theme: &'static Theme, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -442,7 +448,17 @@ impl NoteList {
         if self.tree_mode() {
             return library.store.page(&self.opts(), None, &[], 0).ids.into_iter().next();
         }
-        self.card_ids.iter().find(|id| library.store.get(id).is_some_and(|note| !note.is_trashed())).cloned()
+        let trashed = self.view == View::Trash;
+        self.card_ids.iter().find(|id| library.store.get(id).is_some_and(|note| note.is_trashed() == trashed)).cloned()
+    }
+
+    pub fn listed(&mut self, cx: &mut Context<Self>) -> Vec<String> {
+        self.apply_query(cx);
+        self.library.borrow().store.page(&self.opts(), None, &[], 0).ids
+    }
+
+    pub fn empties_trash(&self) -> bool {
+        self.view == View::Trash && !self.is_empty() && self.library.borrow().is_writable()
     }
 
     pub fn filter_field(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1378,6 +1394,13 @@ impl NoteList {
                     .flex()
                     .items_center()
                     .gap(S1)
+                    .when(self.empties_trash(), |actions| {
+                        actions.child(
+                            button_look(t, "empty-trash".into(), EMPTY_TRASH, ButtonKind::Danger, true)
+                                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(EmptyTrash)))
+                                .test_support(),
+                        )
+                    })
                     .when(self.mode_switch_shown(), |actions| {
                         actions.child(
                             div()
