@@ -2,6 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::capitals::{self, Spellings, index_removal, respell_entry, settled_name};
 use crate::disk::{Disk, Stamp};
 use crate::git::{AUTHOR, Git, GitCode, GitRun, RunOptions};
 use crate::js::js_regex;
@@ -136,7 +137,7 @@ pub fn parse_diff_tree(out: &str) -> Vec<TreeChange> {
     changes
 }
 
-fn parse_ls_tree(out: &str) -> Vec<TreeChange> {
+pub(crate) fn parse_ls_tree(out: &str) -> Vec<TreeChange> {
     out.split('\0')
         .filter_map(|line| js_regex!(r"^(\d+) blob ([0-9a-f]+)\t([\s\S]+)$").captures(line))
         .map(|m| TreeChange { path: m[3].to_owned(), old_oid: None, new_oid: Some(m[2].to_owned()), mode: m[1].to_owned() })
@@ -183,7 +184,7 @@ fn resolve_conflicts(ctx: &PullContext<'_>, merged_tree: &str, entries: &[StageE
     let mut copies: Vec<String> = Vec::new();
     for (rel, Sides { ours, theirs }) in &sides {
         let Some(keep) = ours.as_ref().or(theirs.as_ref()) else {
-            lines.push(format!("0 {}\t{rel}", "0".repeat(40)));
+            lines.push(index_removal(rel));
             continue;
         };
         lines.push(format!("{} {} 0\t{rel}", keep.mode, keep.oid));
@@ -202,21 +203,7 @@ fn resolve_conflicts(ctx: &PullContext<'_>, merged_tree: &str, entries: &[StageE
 
 fn edited_tree(ctx: &PullContext<'_>, tree: &str, lines: &[String]) -> Option<String> {
     let index = ctx.git_dir.join("notes-sync-index");
-    let index_text = index.to_string_lossy().into_owned();
-    let env = [("GIT_INDEX_FILE", index_text.as_str())];
-    let input: String = lines.iter().map(|l| format!("{l}\0")).collect();
-    let edited = (|| {
-        if !ctx.run(&["read-tree", tree], Some(LIST_TIMEOUT), None, &env).ok() {
-            return None;
-        }
-        if !ctx.run(&["update-index", "-z", "--index-info"], Some(LIST_TIMEOUT), Some(&input), &env).ok() {
-            return None;
-        }
-        let written = ctx.run(&["write-tree"], Some(LIST_TIMEOUT), None, &env);
-        written.ok().then(|| written.stdout.trim().to_owned())
-    })();
-    let _ = std::fs::remove_file(&index);
-    edited
+    capitals::edited_tree(&|args, input, env| ctx.run(args, Some(LIST_TIMEOUT), input, env), &index, tree, lines)
 }
 
 fn files_of(ctx: &PullContext<'_>, tree: &str) -> Option<Vec<TreeChange>> {
@@ -228,7 +215,7 @@ fn files_of(ctx: &PullContext<'_>, tree: &str) -> Option<Vec<TreeChange>> {
 struct Names {
     files: HashSet<String>,
     notes: HashMap<String, Vec<String>>,
-    folders: HashMap<String, BTreeSet<String>>,
+    folders: Spellings,
 }
 
 impl Names {
@@ -236,25 +223,15 @@ impl Names {
         let mut names = Self::default();
         for file in files {
             let parts: Vec<&str> = file.path.split('/').collect();
-            for depth in 1..parts.len() {
-                names.folders.entry(parts[..depth].join("/").to_lowercase()).or_default().insert(parts[depth - 1].to_owned());
-            }
+            names.folders.add(&parts[..parts.len() - 1]);
             names.notes.entry(file.path.to_lowercase()).or_default().extend(file.new_oid.clone());
             names.files.insert(file.path.clone());
         }
         names
     }
 
-    fn folder(&self, key: &str) -> Option<&String> {
-        self.folders.get(key).and_then(BTreeSet::first)
-    }
-
     fn only_text(&self, key: &str) -> Option<&String> {
         self.notes.get(key).filter(|texts| texts.len() == 1).map(|texts| &texts[0])
-    }
-
-    fn has_both(&self, key: &str) -> bool {
-        self.folders.get(key).is_some_and(|spellings| spellings.len() > 1)
     }
 }
 
@@ -270,26 +247,15 @@ struct Sided {
 }
 
 impl Sided {
-    fn folder_name<'a>(&'a self, key: &str, name: &'a str) -> &'a str {
-        if self.ours.has_both(key) || self.theirs.has_both(key) {
-            return name;
-        }
-        match (self.ours.folder(key), self.theirs.folder(key)) {
-            (Some(ours), Some(theirs)) if self.base.folder(key) == Some(ours) => theirs,
-            (Some(ours), _) => ours,
-            (None, Some(theirs)) => theirs,
-            (None, None) => name,
-        }
-    }
-
     fn settled_path(&self, ctx: &PullContext<'_>, path: &str) -> String {
         let parts: Vec<&str> = path.split('/').collect();
         let mut settled = String::new();
         let mut parents_match = true;
         for (i, name) in parts[..parts.len() - 1].iter().enumerate() {
             let key = parts[..=i].join("/").to_lowercase();
-            let wanted = self.folder_name(&key, name);
-            parents_match &= self.base.folders.get(&key).is_some_and(|spellings| spellings.len() == 1) && !self.ours.has_both(&key) && !self.theirs.has_both(&key);
+            let (ours, theirs, base) = (&self.ours.folders, &self.theirs.folders, &self.base.folders);
+            let wanted = settled_name(ours, theirs, base, &key, name);
+            parents_match &= base.has_one(&key) && !ours.has_both(&key) && !theirs.has_both(&key);
             let same = parents_match || ctx.disk.same_entry(&ctx.abs(&format!("{settled}{name}")), &ctx.abs(&format!("{settled}{wanted}")));
             settled += if same { wanted } else { name };
             settled.push('/');
@@ -356,7 +322,7 @@ fn settle_spellings(ctx: &PullContext<'_>, merged_tree: &str, mut copies: Vec<St
         if !is_double && settled[i] == file.path {
             continue;
         }
-        removed.push(format!("0 {}\t{}", "0".repeat(40), file.path));
+        removed.push(index_removal(&file.path));
         if !is_double {
             added.push(format!("{} {} 0\t{}", file.mode, file.new_oid.as_deref().ok_or_else(unsettled)?, settled[i]));
             continue;
@@ -471,28 +437,13 @@ fn respell_folders(ctx: &PullContext<'_>, changes: &[&TreeChange]) -> std::io::R
         let mut parent = ctx.tree.to_path_buf();
         for name in folder.split('/') {
             let wanted = parent.join(name);
-            if settled.insert(wanted.clone()) {
-                respell_folder(ctx.disk, &parent, name)?;
+            if settled.insert(wanted.clone()) && ctx.disk.is_dir(&wanted) {
+                respell_entry(ctx.disk, &parent, name)?;
             }
             parent = wanted;
         }
     }
     Ok(())
-}
-
-fn respell_folder(disk: &dyn Disk, parent: &Path, name: &str) -> std::io::Result<()> {
-    let wanted = parent.join(name);
-    if !disk.is_dir(&wanted) {
-        return Ok(());
-    }
-    let entries = disk.entries(parent)?;
-    if entries.iter().any(|e| e.name == name) {
-        return Ok(());
-    }
-    match entries.iter().map(|e| parent.join(&e.name)).find(|on_disk| disk.same_entry(on_disk, &wanted)) {
-        Some(on_disk) => disk.rename(&on_disk, &wanted),
-        None => Ok(()),
-    }
 }
 
 fn write_copy(ctx: &PullContext<'_>, file: &Path, data: &[u8], stamp: &str) -> std::io::Result<String> {
