@@ -1,15 +1,18 @@
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, mpsc};
 
 use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+use notes_app::control_host::HostCall;
 use notes_app::library::{OpenLibrary, open};
 use notes_app::library_dialog::{
     GithubSource, HistoryLook, LibraryDialog, NO_GIT_SENTENCE, NOTHING_NEW, OFF_SENTENCE, ONE_COPY, READ_ONLY_NOTE, REFRESH_EVERY, SAVED, SIGN_IN_STOPPED, SYNC_NOW, TRY_AGAIN,
     changed_summary, day_label, history_look, kept_typing_notice, pulled_notice, remote_env, remote_name, status_sentence,
 };
+use notes_app::note_list::ListMode;
 use notes_app::window::NotesWindow;
 use notes_core::dates::Dates;
 use notes_core::git::Git;
@@ -30,6 +33,7 @@ use libraries::{open_at, write};
 const NOW: i64 = 1_797_724_800_000;
 const HOUR: i64 = 3_600_000;
 const DAY: i64 = 24 * HOUR;
+const PRIMARY: &str = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
 
 fn dates() -> Dates {
     Dates::new(&"en-US".parse().expect("a locale"), jiff::tz::TimeZone::UTC)
@@ -648,8 +652,12 @@ fn push_elsewhere(root: &Path, remote: &Path, name: &str, text: &str) {
     if !other.exists() {
         git(root, &["clone", "-q", &remote.to_string_lossy(), &other.to_string_lossy()], None);
     }
-    git(&other, &["pull", "-q", "origin", "main"], None);
-    std::fs::write(other.join(name), text).expect("write");
+    if on_remote(remote).is_some() {
+        git(&other, &["pull", "-q", "origin", "main"], None);
+    }
+    let file = other.join(name);
+    std::fs::create_dir_all(file.parent().expect("a folder")).expect("mkdir");
+    std::fs::write(file, text).expect("write");
     git(&other, &["add", "-A"], None);
     git(&other, &["-c", "user.name=Other", "-c", "user.email=other@localhost", "commit", "-q", "-m", "elsewhere"], None);
     git(&other, &["push", "-q", "origin", "HEAD:main"], None);
@@ -730,6 +738,224 @@ fn a_pull_shows_in_the_open_note_unless_it_has_typing_which_is_kept_with_a_warni
     assert!(shown(cx).is_some_and(|t| t.contains('!')), "the typing stays on screen");
     assert_eq!(toast(cx, &window), Some(kept_typing_notice("Plan")));
     assert_eq!(toast_action(cx, &window).as_deref(), Some("Details"));
+}
+
+fn toasts(cx: &mut VisualTestContext, window: &Entity<NotesWindow>) -> Rc<RefCell<Vec<String>>> {
+    let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+    let record = Rc::clone(&seen);
+    let toast = window.read_with(cx, |w, _| w.toast().clone());
+    cx.update(|_, cx| cx.observe(&toast, move |toast, cx| record.borrow_mut().extend(toast.read(cx).message().map(str::to_owned))).detach());
+    seen
+}
+
+fn listed(cx: &mut VisualTestContext, window: &Entity<NotesWindow>) -> Vec<String> {
+    let mut titles: Vec<String> = window.read_with(cx, |w, cx| {
+        let library = w.library();
+        w.note_list().read(cx).card_ids().iter().filter_map(|id| library.store.get(id).map(|n| n.title.clone())).collect()
+    });
+    titles.sort();
+    titles
+}
+
+fn as_cards(cx: &mut VisualTestContext, window: &Entity<NotesWindow>) {
+    window.update(cx, |w, cx| w.note_list().update(cx, |list, cx| list.set_mode(ListMode::Cards, cx)));
+}
+
+fn press(cx: &mut VisualTestContext, selector: &'static str) {
+    let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is drawn")).center();
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn save_settings(cx: &mut VisualTestContext, section: &'static str, change: &'static str) {
+    cx.simulate_keystrokes(&format!("{PRIMARY}-,"));
+    cx.run_until_parked();
+    press(cx, section);
+    press(cx, change);
+    press(cx, "settings-save");
+}
+
+fn switch_to(cx: &mut VisualTestContext, window: &Entity<NotesWindow>, remote: &str) {
+    let (send, answer) = mpsc::channel();
+    window.update_in(cx, |w, window, cx| w.control_call(HostCall::SetRemote(remote.to_owned(), send), window, cx));
+    assert_eq!(answer.try_recv(), Ok(Ok(())));
+}
+
+fn move_to_a_repository_with_a_newer_plan<'a>(cx: &'a mut TestAppContext, f: &Fixture, typed: &str) -> (&'a mut VisualTestContext, Entity<NotesWindow>) {
+    let root = f.data.parent().expect("a parent").to_path_buf();
+    let remote = bare(&root);
+    f.sync_with(&remote.to_string_lossy());
+    f.put("Plan.md", "plan\n");
+    f.rescan();
+    let (cx, window) = window_on(cx, f.writable());
+    as_cards(cx, &window);
+    window.update(cx, |w, cx| w.sync_now(cx));
+    cx.run_until_parked();
+    let plan = window.read_with(cx, |w, _| w.library().store.find_by_path(&f.home.join("Plan.md").to_string_lossy()).map(|n| n.id.clone())).expect("the note");
+    window.update_in(cx, |w, window, cx| w.open_note(&plan, false, window, cx));
+    cx.run_until_parked();
+    let moved = root.join("moved.git");
+    git(&root, &["clone", "-q", "--bare", &remote.to_string_lossy(), &moved.to_string_lossy()], None);
+    push_elsewhere(&root, &moved, "Trips/Lisbon.md", "pack the tent\n");
+    push_elsewhere(&root, &moved, "Plan.md", "plan from the other computer\n");
+    f.put("Ideas.md", "ideas\n");
+    if !typed.is_empty() {
+        let live = window.read_with(cx, |w, cx| w.note_view().read(cx).live_note().cloned()).expect("the note is open");
+        live.update(cx, |live, cx| live.type_text(typed, cx));
+    }
+    switch_to(cx, &window, &moved.to_string_lossy());
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(f.home.join("Trips").join("Lisbon.md")).ok().as_deref(), Some("pack the tent\n"), "the change of repository brought the note in");
+    (cx, window)
+}
+
+fn text_on_screen(cx: &mut VisualTestContext, window: &Entity<NotesWindow>) -> String {
+    window.read_with(cx, |w, cx| w.note_view().read(cx).live_note().map(|l| l.read(cx).text().to_owned())).expect("the note is open")
+}
+
+#[gpui_kit::test]
+fn notes_another_repository_brings_in_show_in_the_list_and_the_open_note_with_no_sync(cx: &mut TestAppContext) {
+    let f = Fixture::new(true);
+    let (cx, window) = move_to_a_repository_with_a_newer_plan(cx, &f, "");
+    assert_eq!(listed(cx, &window), ["Ideas", "Lisbon", "Plan"]);
+    assert_eq!(text_on_screen(cx, &window), "plan from the other computer\n");
+    let trips = window.read_with(cx, |w, _| w.library().store.folder_tree().into_iter().find(|folder| folder.name == "Trips").map(|folder| folder.id)).expect("the folder");
+    let sidebar = window.read_with(cx, |w, _| w.sidebar().clone());
+    assert_eq!(sidebar.read_with(cx, |s, _| (s.counts().all, s.tree().find(&trips).is_some())), (3, true), "the sidebar counts the note and has its folder");
+    assert_eq!(toast(cx, &window).as_deref(), Some("Brought in the changes to Plan and Lisbon from another computer."));
+}
+
+#[gpui_kit::test]
+fn typing_is_kept_with_a_warning_when_another_repository_changes_the_open_note(cx: &mut TestAppContext) {
+    let f = Fixture::new(true);
+    let (cx, window) = move_to_a_repository_with_a_newer_plan(cx, &f, "!");
+    assert_eq!(listed(cx, &window), ["Ideas", "Lisbon", "Plan"]);
+    assert!(text_on_screen(cx, &window).contains('!'), "the typing stays on screen");
+    assert_eq!(toast(cx, &window), Some(kept_typing_notice("Plan")));
+    assert_eq!(toast_action(cx, &window).as_deref(), Some("Details"));
+    assert!(window.update(cx, |w, cx| w.note_view().update(cx, |view, cx| view.flush(cx))));
+    assert!(std::fs::read_to_string(f.home.join("Plan.md")).is_ok_and(|text| text.contains('!')), "the typing is saved");
+    let kept = Command::new("git").args(["show", "HEAD:Plan.md"]).current_dir(f.data.join("history")).output().expect("git runs");
+    assert_eq!(String::from_utf8_lossy(&kept.stdout), "plan from the other computer\n", "and the other text is in history, as the warning says");
+}
+
+#[gpui_kit::test]
+fn history_turned_on_in_settings_shows_the_conflict_copy_it_makes_and_says_so(cx: &mut TestAppContext) {
+    let f = Fixture::new(false);
+    let root = f.data.parent().expect("a parent").to_path_buf();
+    let remote = bare(&root);
+    f.sync_with(&remote.to_string_lossy());
+    f.put("Plan.md", "plan\n");
+    f.rescan();
+    push_elsewhere(&root, &remote, "Plan.md", "plan from the other computer\n");
+    let (cx, window) = window_on(cx, f.writable());
+    as_cards(cx, &window);
+    save_settings(cx, "nav-set-history", "git-enabled");
+    assert_eq!(on_remote(&remote).as_deref(), Some("3"), "both first versions and the merge are in the repository");
+    let titles = listed(cx, &window);
+    assert!(titles.len() == 2 && titles[0].starts_with("Plan") && titles[1].starts_with("Plan (conflict "), "{titles:?}");
+    assert_eq!(toast(cx, &window).as_deref(), Some(ONE_COPY));
+    assert_eq!(toast_action(cx, &window).as_deref(), Some("Show"));
+}
+
+#[gpui_kit::test]
+fn settings_saved_with_the_same_repository_commit_and_announce_nothing(cx: &mut TestAppContext) {
+    let f = Fixture::new(true);
+    let root = f.data.parent().expect("a parent").to_path_buf();
+    let remote = bare(&root);
+    f.sync_with(&remote.to_string_lossy());
+    f.put("Plan.md", "plan\n");
+    f.rescan();
+    let (cx, window) = window_on(cx, f.writable());
+    window.update(cx, |w, cx| w.sync_now(cx));
+    cx.run_until_parked();
+    push_elsewhere(&root, &remote, "Trip notes.md", "pack the tent\n");
+    f.put("Ideas.md", "ideas\n");
+    let seen = toasts(cx, &window);
+    save_settings(cx, "nav-set-appearance", "scheme-forest");
+    assert_eq!(window.read_with(cx, |w, _| w.library().store.settings().color_scheme.clone()), "forest");
+    assert_eq!(on_remote(&remote).as_deref(), Some("2"), "nothing is sent");
+    assert!(!f.home.join("Trip notes.md").exists(), "and nothing comes in");
+    assert!(!seen.borrow().iter().any(|message| message.starts_with("Brought in")), "{:?}", seen.borrow());
+}
+
+#[gpui_kit::test]
+fn a_repository_that_cannot_be_reached_marks_the_sidebar_and_brings_nothing_in(cx: &mut TestAppContext) {
+    let f = Fixture::new(false);
+    f.sync_with(&f.data.parent().expect("a parent").join("no-such-remote.git").to_string_lossy());
+    f.put("Plan.md", "plan\n");
+    f.rescan();
+    let (cx, window) = window_on(cx, f.writable());
+    let seen = toasts(cx, &window);
+    save_settings(cx, "nav-set-history", "git-enabled");
+    assert_eq!(look(cx, &window), Some(shown("cloud-alert", "Sync failed", true)));
+    assert!(!seen.borrow().iter().any(|message| message.starts_with("Brought in")), "{:?}", seen.borrow());
+}
+
+#[gpui_kit::test]
+fn a_sign_in_refused_while_history_is_turned_on_is_said_once(cx: &mut TestAppContext) {
+    let f = Fixture::new(false);
+    f.sync_with("https://github.com/you/notes.git");
+    f.put("Plan.md", "plan\n");
+    f.rescan();
+    let repo = f.data.join("history");
+    std::fs::create_dir_all(&repo).expect("mkdir");
+    git(&repo, &["init", "-q", "-b", "main"], None);
+    github::point_github_at(&repo, github::refusing_github());
+    let api = Arc::new(github::RefusingApi::default());
+    let session = github::session(Some("you"), Arc::clone(&api), DryMode::Off);
+    let (cx, window) = window_with(cx, f.writable(), Arc::clone(&session));
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let seen = toasts(cx, &window);
+    save_settings(cx, "nav-set-history", "git-enabled");
+    assert_eq!(api.asked.load(Ordering::SeqCst), 1);
+    assert_eq!(session.status().rejected_login.as_deref(), Some("you"));
+    assert_eq!(look(cx, &window).map(|l| l.label), Some("Sign in to sync".to_owned()));
+    let stopped = |seen: &Rc<RefCell<Vec<String>>>| seen.borrow().iter().filter(|message| *message == SIGN_IN_STOPPED).count();
+    assert_eq!(stopped(&seen), 1);
+    assert_eq!(toast_action(cx, &window).as_deref(), Some("Sign in"));
+    seen.borrow_mut().clear();
+    window.update(cx, |w, cx| w.sync_in_background(0, cx));
+    cx.run_until_parked();
+    assert_eq!(stopped(&seen), 0, "the next background sync does not say it again");
+}
+
+#[gpui_kit::test]
+fn a_refused_sign_in_is_said_once_when_the_repository_changes_twice_in_a_row(cx: &mut TestAppContext) {
+    let f = Fixture::new(true);
+    f.put("Plan.md", "plan\n");
+    f.rescan();
+    let session = github::session(Some("you"), Arc::new(github::RefusingApi::default()), DryMode::Off);
+    let (cx, window) = window_with(cx, f.writable(), session);
+    github::point_github_at(&f.data.join("history"), github::refusing_github());
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let seen = toasts(cx, &window);
+    switch_to(cx, &window, "https://github.com/you/notes.git");
+    switch_to(cx, &window, "https://github.com/you/other.git");
+    cx.run_until_parked();
+    assert_eq!(seen.borrow().iter().filter(|message| *message == SIGN_IN_STOPPED).count(), 1);
+}
+
+#[gpui_kit::test]
+fn an_agents_sync_that_waited_for_the_change_of_repository_leaves_the_conflict_notice_up(cx: &mut TestAppContext) {
+    let f = Fixture::new(true);
+    let root = f.data.parent().expect("a parent").to_path_buf();
+    let remote = bare(&root);
+    f.put("Plan.md", "plan\n");
+    f.rescan();
+    push_elsewhere(&root, &remote, "Plan.md", "plan from the other computer\n");
+    let (cx, window) = window_on(cx, f.writable());
+    switch_to(cx, &window, &remote.to_string_lossy());
+    let (send, answer) = mpsc::channel();
+    window.update_in(cx, |w, window, cx| w.control_call(HostCall::Sync(send), window, cx));
+    assert_eq!(answer.try_recv(), Err(mpsc::TryRecvError::Empty), "the sync waits");
+    cx.run_until_parked();
+    assert_eq!(answer.try_recv(), Ok(Ok(())), "and then runs");
+    assert_eq!(on_remote(&remote).as_deref(), Some("3"), "both first versions and the merge are in the repository");
+    assert_eq!(toast(cx, &window).as_deref(), Some(ONE_COPY));
+    assert_eq!(toast_action(cx, &window).as_deref(), Some("Show"));
 }
 
 #[gpui_kit::test]
