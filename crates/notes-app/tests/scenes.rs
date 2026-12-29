@@ -340,7 +340,6 @@ mod scenes {
         scene_git(&root, &["commit", "-q", "-m", "garden"]);
         scene_git(&root, &["remote", "add", "origin", GARDEN_REMOTE]);
         library["vaults"][0]["remote"] = json!(GARDEN_REMOTE);
-        library["vaults"][0]["autoSync"] = json!(true);
         library
     }
 
@@ -841,6 +840,8 @@ mod scenes {
 
     fn settings_vaults(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         settings(view, window, cx);
+        let panel = view.settings_dialog().read(cx).vault_panel().clone();
+        panel.update(cx, |panel, cx| panel.toggle_auto("v-garden", cx));
         view.settings_dialog().update(cx, |dialog, cx| dialog.jump_to(4, window, cx));
     }
 

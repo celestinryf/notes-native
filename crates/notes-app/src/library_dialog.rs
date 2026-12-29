@@ -9,8 +9,8 @@ use std::time::Duration;
 use gpui_kit::base::{Dialog, DialogPopup};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight, Global, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Render, Role, SharedString,
-    Stateful, Task, TestSupportExt as _, Window, div, relative, svg,
+    AnyElement, App, BackgroundExecutor, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight, Global, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Render, Role,
+    SharedString, Stateful, Task, TestSupportExt as _, Window, div, relative, svg,
 };
 use notes_core::dates::{DateStyle, Dates};
 use notes_core::git::{Git, RemoteRefs};
@@ -93,6 +93,15 @@ pub fn version_wake(due: Option<i64>, now: i64) -> VersionWake {
         None => VersionWake::Idle,
         Some(until) if until > now => VersionWake::Sleep { until, wait: Duration::from_millis(u64::try_from(until - now).unwrap_or(0)) },
         Some(_) => VersionWake::Save,
+    }
+}
+
+pub async fn within_quit_limit(executor: BackgroundExecutor, mut done: impl FnMut() -> bool) {
+    for _ in 0..QUIT_WAIT.as_millis().div_ceil(QUIT_POLL.as_millis()) {
+        if done() {
+            return;
+        }
+        executor.timer(QUIT_POLL).await;
     }
 }
 
@@ -1127,14 +1136,7 @@ impl LibraryDialog {
             })
             .ok()?;
         let executor = cx.background_executor().clone();
-        Some(cx.spawn(async move |_, _| {
-            for _ in 0..QUIT_WAIT.as_millis().div_ceil(QUIT_POLL.as_millis()) {
-                if !matches!(finished.try_recv(), Err(TryRecvError::Empty)) {
-                    return;
-                }
-                executor.timer(QUIT_POLL).await;
-            }
-        }))
+        Some(cx.spawn(async move |_, _| within_quit_limit(executor, || !matches!(finished.try_recv(), Err(TryRecvError::Empty))).await))
     }
 
     pub fn save_now(&mut self, cx: &mut Context<Self>) {

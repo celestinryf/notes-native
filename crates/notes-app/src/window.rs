@@ -58,6 +58,7 @@ use crate::theme::{
     TIP_MAX_W, Theme,
 };
 use crate::toast::{Action, Toast};
+use crate::vault_sync::{VaultSync, VaultSyncEvent};
 
 mod dashboards;
 mod note_actions;
@@ -201,6 +202,7 @@ pub struct NotesWindow {
     library_dialog: Entity<LibraryDialog>,
     documents: Entity<DocumentTexts>,
     note_history: Entity<NoteHistory>,
+    vault_sync: Entity<VaultSync>,
     settings_dialog: Entity<SettingsDialog>,
     github_dialog: Entity<GithubDialog>,
     bot_panel: Entity<BotPanel>,
@@ -240,6 +242,7 @@ pub struct NotesWindow {
     _history: Subscription,
     _activation: Subscription,
     _note_history: Subscription,
+    _vaults: Subscription,
     _settings: Subscription,
     _settings_click: Subscription,
     _github: Subscription,
@@ -323,7 +326,12 @@ impl NotesWindow {
             this.sync_in_background(SYNC_ON_SHOW_MS, cx);
             this.read_documents(cx);
         });
-        let settings_dialog = cx.new(|cx| SettingsDialog::new(library.clone(), theme, window, cx));
+        let vault_sync = cx.new(|cx| VaultSync::new(library.clone(), note_view.downgrade(), cx));
+        let vault_events = cx.subscribe_in(&vault_sync, window, |this: &mut Self, _, event: &VaultSyncEvent, window, cx| match event {
+            VaultSyncEvent::Changed => this.reload_notes(window, cx),
+            VaultSyncEvent::NotSaved(error) => this.show_toast(error.clone(), None, cx),
+        });
+        let settings_dialog = cx.new(|cx| SettingsDialog::new(library.clone(), vault_sync.clone(), theme, window, cx));
         let settings_events = cx.subscribe_in(&settings_dialog, window, |this: &mut Self, _, event: &SettingsEvent, window, cx| this.settings_event(event, window, cx));
         let settings_click = cx.subscribe_in(&sidebar, window, |this: &mut Self, _, _: &OpenSettings, window, cx| this.open_settings(window, cx));
         let session = library_dialog.read(cx).history().github().clone();
@@ -364,6 +372,7 @@ impl NotesWindow {
         let menu_events = cx.subscribe_in(&menu, window, |this: &mut Self, _, event: &MenuEvent, window, cx| this.menu_event(event, window, cx));
         let note_menu = cx.subscribe_in(&note_list, window, |this: &mut Self, _, event: &NoteMenu, window, cx| this.open_note_menu(&event.id, Place::At(event.at), window, cx));
         let saved = cx.subscribe(&note_view, |this: &mut Self, _, _: &NoteSaved, cx| {
+            this.vault_sync.update(cx, |sync, cx| sync.typing_saved(cx));
             this.note_list.update(cx, |list, cx| list.refresh(cx));
             cx.notify();
         });
@@ -389,6 +398,7 @@ impl NotesWindow {
             toast,
             library_dialog,
             documents,
+            vault_sync,
             settings_dialog,
             github_dialog,
             bot_panel,
@@ -429,6 +439,7 @@ impl NotesWindow {
             _history: history_click,
             _activation: activation,
             _note_history: history_events,
+            _vaults: vault_events,
             _settings: settings_events,
             _settings_click: settings_click,
             _github: github_events,
@@ -447,6 +458,7 @@ impl NotesWindow {
         this.apply_system(window, cx);
         this.refresh_github_status(cx);
         this.read_documents(cx);
+        this.vault_sync.update(cx, |sync, cx| sync.start(cx));
         this
     }
 
@@ -492,6 +504,10 @@ impl NotesWindow {
         self.appearance = appearance;
         self.settings_dialog.update(cx, |dialog, cx| dialog.set_appearance(appearance, cx));
         self.refresh_theme(cx);
+    }
+
+    pub fn vault_sync(&self) -> &Entity<VaultSync> {
+        &self.vault_sync
     }
 
     pub fn settings_dialog(&self) -> &Entity<SettingsDialog> {
@@ -905,8 +921,10 @@ impl NotesWindow {
                 self.bot_panel.update(cx, |panel, cx| panel.run(tab.as_deref(), cx));
             }
             BotPanelEvent::Finished { vault_id } => {
-                if vault_id.is_some() {
+                if let Some(id) = vault_id {
                     self.library_dialog.update(cx, |dialog, cx| dialog.notes_changed(cx));
+                    let now = self.library.borrow().store.now();
+                    self.vault_sync.update(cx, |sync, cx| sync.notes_changed(std::slice::from_ref(id), now, cx));
                 }
                 let library = self.library.clone();
                 self.sidebar.update(cx, |sidebar, cx| sidebar.reload(&library.borrow().store, cx));
@@ -1110,6 +1128,7 @@ impl NotesWindow {
                 None
             }
             QuitStep::SaveVersion => self.library_dialog.update(cx, |dialog, cx| dialog.version_on_quit(cx)),
+            QuitStep::SyncVaults => self.vault_sync.update(cx, |sync, cx| sync.sync_on_quit(cx)),
         }
     }
 

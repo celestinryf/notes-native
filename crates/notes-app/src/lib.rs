@@ -46,5 +46,6 @@ pub mod toast;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod tray;
 pub mod vault_settings;
+pub mod vault_sync;
 pub mod vaults;
 pub mod window;

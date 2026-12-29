@@ -240,9 +240,11 @@ impl Store {
         let Some(view) = view.or_else(|| read_vault_tree(disk, &vault.path, &known)) else { return Ok(Some(VaultScan::unavailable())) };
         let mut next = self.library.clone();
         let result = self.apply_scan(&mut next, &vault, view, opts.allow_removals);
-        self.change(move |lib, _| {
-            *lib = next;
-            result
+        self.reading_disk(|store| {
+            store.change(move |lib, _| {
+                *lib = next;
+                result
+            })
         })
         .map(Some)
     }

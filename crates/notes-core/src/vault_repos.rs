@@ -274,10 +274,14 @@ impl VaultRepos {
         let vault = library.vault(id)?;
         self.refresh_repo_status(library, id);
         if let Err(err) = library.rescan(id) {
-            self.set(id, |s| s.last_error = Some(format!("scan: {err}")));
+            self.scan_failed(id, &err);
         }
         self.schedule_pull(library, id, now);
         (pull && !vault.remote.is_empty() && vault.auto_sync).then(|| self.sync(library, id, "startup", now))
+    }
+
+    pub fn scan_failed(&self, id: &str, error: &str) {
+        self.set(id, |s| s.last_error = Some(format!("scan: {error}")));
     }
 
     pub fn close(&self, id: &str) {
@@ -318,15 +322,26 @@ impl VaultRepos {
     }
 
     pub fn run_due(&self, library: &dyn VaultLibrary, now: i64) -> Vec<(String, DueSync, SyncResult)> {
-        let mut ran = Vec::new();
-        for (id, due) in self.take_due(now) {
-            if due == DueSync::Interval {
-                self.schedule_pull(library, &id, now);
-            }
-            let result = self.sync(library, &id, due.reason(), now);
-            ran.push((id, due, result));
+        let due = self.begin_due(library, now);
+        due.into_iter()
+            .map(|(id, due)| {
+                let result = self.sync(library, &id, due.reason(), now);
+                (id, due, result)
+            })
+            .collect()
+    }
+
+    pub fn begin_due(&self, library: &dyn VaultLibrary, now: i64) -> Vec<(String, DueSync)> {
+        let due = self.take_due(now);
+        for (id, _) in due.iter().filter(|(_, due)| *due == DueSync::Interval) {
+            self.schedule_pull(library, id, now);
         }
-        ran
+        due
+    }
+
+    pub fn change_waits(&self, library: &dyn VaultLibrary) -> bool {
+        let timers = locked(&self.timers);
+        library.vaults().iter().any(|v| v.auto_sync && timers.get(&v.id).is_some_and(|t| t.commit.is_some()))
     }
 
     fn take_due(&self, now: i64) -> Vec<(String, DueSync)> {

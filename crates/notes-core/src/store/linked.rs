@@ -145,7 +145,7 @@ impl Store {
         if note.body == text.body && note.file_mtime == Some(text.mtime) && note.file_kind.as_deref() == Some(kind) {
             return Ok(false);
         }
-        self.replace_note(index, move |n, _| {
+        self.reread_note(index, move |n, _| {
             n.body = text.body;
             n.file_mtime = Some(text.mtime);
             n.file_kind = Some(kind.to_owned());
@@ -250,7 +250,7 @@ impl Store {
             body = read;
         }
         let changed = rekind || body != note.body || kind != Some(FileKind::Text);
-        self.replace_note(index, move |n, _| {
+        self.reread_note(index, move |n, _| {
             n.body = body;
             n.file_mtime = mtime;
             n.file_kind = kind.map(|k| k.name().to_owned());
@@ -261,7 +261,7 @@ impl Store {
 
     fn leave_text_to_notes_app(&mut self, index: usize, rekind: bool, kind: Option<FileKind>) -> StoreResult<(bool, bool)> {
         if rekind {
-            self.replace_note(index, move |n, _| {
+            self.reread_note(index, move |n, _| {
                 n.file_mtime = None;
                 n.file_kind = kind.map(|k| k.name().to_owned());
             })?;

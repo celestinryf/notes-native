@@ -491,8 +491,8 @@ fn a_read_only_library_arms_nothing_and_quits_at_once(cx: &mut TestAppContext) {
 }
 
 #[test]
-fn the_quit_steps_save_the_typed_text_before_the_version() {
-    assert_eq!(QUIT_STEPS, [QuitStep::SaveTyping, QuitStep::SaveVersion]);
+fn the_quit_steps_save_the_typed_text_before_the_version_and_the_vaults() {
+    assert_eq!(QUIT_STEPS, [QuitStep::SaveTyping, QuitStep::SaveVersion, QuitStep::SyncVaults]);
 }
 
 #[test]

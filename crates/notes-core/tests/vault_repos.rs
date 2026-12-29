@@ -542,6 +542,28 @@ fn timers_say_when_the_next_commit_or_pull_is_due_and_run_what_is_due() {
     assert_eq!((status.is_repo, status.dirty, status.syncing, status.last_sync_at, status.last_error), (true, false, false, Some(T0), None));
 }
 
+#[test]
+fn what_is_due_is_handed_over_once_and_a_waiting_change_is_seen_only_with_auto_sync_on() {
+    let p = pair();
+    let vm = repos();
+    p.store.lock().expect("store").update_vault(&p.a, &json!({ "autoSync": true, "syncMinutes": 7 })).expect("updated");
+    assert!(!vm.change_waits(&p.store));
+    vm.schedule_pull(&p.store, &p.a, T0);
+    assert!(!vm.change_waits(&p.store), "a pull is no change");
+    vm.note_changed(&p.store, &p.a, T0);
+    assert!(vm.change_waits(&p.store));
+    p.store.lock().expect("store").update_vault(&p.a, &json!({ "autoSync": false })).expect("updated");
+    assert!(!vm.change_waits(&p.store), "flush_all skips it too");
+    p.store.lock().expect("store").update_vault(&p.a, &json!({ "autoSync": true })).expect("updated");
+    let minutes = 7 * 60 * 1000;
+    assert_eq!(vm.begin_due(&p.store, T0 + minutes), vec![(p.a.clone(), DueSync::Change), (p.a.clone(), DueSync::Interval)]);
+    assert_eq!(vm.begin_due(&p.store, T0 + minutes), Vec::new());
+    assert_eq!(vm.next_due(), Some(T0 + 2 * minutes), "the next pull is set as the interval starts");
+    assert!(!vm.change_waits(&p.store));
+    vm.scan_failed(&p.a, "no room");
+    assert_eq!(vm.status_of(&p.a).last_error.as_deref(), Some("scan: no room"));
+}
+
 fn put(dir: &Path, rel: &str, text: &str) {
     let file = dir.join(rel);
     fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");

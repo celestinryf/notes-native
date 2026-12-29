@@ -1,5 +1,4 @@
 use std::ops::Range;
-use std::sync::Arc;
 
 use gpui_kit::base::actions::{SelectDown, SelectUp};
 use gpui_kit::base::input::{Input, InputEditorStyle, InputEvent, InputState};
@@ -16,7 +15,6 @@ use notes_core::github::{GithubStatus, account_sentence, github_button_label};
 use notes_core::model::{ColorSeed, Settings, sanitize_settings};
 use notes_core::search::tokenize;
 use notes_core::themes::{self, BUILT_IN, CUSTOM, SCHEMES};
-use notes_core::vault_repos::{VaultRepos, VaultReposOptions};
 use serde_json::{Map, Value, json};
 
 use crate::background::Background;
@@ -29,6 +27,7 @@ use crate::theme::{
     SETTINGS_NAV_W, SETTINGS_W, T_LG, T_MD, T_SM, T_XS, Theme, css_color,
 };
 use crate::vault_settings::{CloneDialog, CloneEvent, VaultEvent, VaultPanel};
+use crate::vault_sync::VaultSync;
 use crate::vaults::cloned_toast;
 use crate::window::FLOAT_LINE;
 
@@ -495,7 +494,7 @@ pub struct SettingsDialog {
 }
 
 impl SettingsDialog {
-    pub fn new(library: SharedLibrary, theme: &'static Theme, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(library: SharedLibrary, vault_sync: Entity<VaultSync>, theme: &'static Theme, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let saved = library.borrow().store.settings().clone();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(SEARCH_PLACEHOLDER));
         let search_events = cx.subscribe(&search, |this: &mut Self, _, event: &InputEvent, cx| {
@@ -526,9 +525,8 @@ impl SettingsDialog {
                 this.set_draft("editorWidth", json!(value.round() as i64), cx);
             }
         });
-        let repos = Arc::new(VaultRepos::new(VaultReposOptions::default()));
-        let vaults = cx.new(|_| VaultPanel::new(library.clone(), Arc::clone(&repos), theme));
-        let clone = cx.new(|cx| CloneDialog::new(library.clone(), repos, theme, window, cx));
+        let vaults = cx.new(|cx| VaultPanel::new(library.clone(), vault_sync.clone(), theme, window, cx));
+        let clone = cx.new(|cx| CloneDialog::new(library.clone(), vault_sync, theme, window, cx));
         let vault_events = cx.subscribe_in(&vaults, window, Self::vault_event);
         let clone_events = cx.subscribe_in(&clone, window, Self::clone_event);
         let dialog = Self {

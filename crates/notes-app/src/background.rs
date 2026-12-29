@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui_kit::{AnyWindowHandle, App, Global, WeakEntity, Window, actions};
+use gpui_kit::{AnyWindowHandle, App, Global, Task, WeakEntity, Window, actions};
 
 use notes_core::model::Settings;
 
@@ -98,9 +98,10 @@ pub enum Quitting {
 pub enum QuitStep {
     SaveTyping,
     SaveVersion,
+    SyncVaults,
 }
 
-pub const QUIT_STEPS: [QuitStep; 2] = [QuitStep::SaveTyping, QuitStep::SaveVersion];
+pub const QUIT_STEPS: [QuitStep; 3] = [QuitStep::SaveTyping, QuitStep::SaveVersion, QuitStep::SyncVaults];
 
 pub fn close_action(hides_on_close: bool, quitting: bool) -> CloseAction {
     if hides_on_close && !quitting { CloseAction::Hide } else { CloseAction::Close }
@@ -298,22 +299,22 @@ impl Background {
         }
         this.quitting = Quitting::Waiting;
         let view = this.view.clone();
-        Self::run_quit_steps(view, &QUIT_STEPS, cx);
+        let waits: Vec<Task<()>> =
+            QUIT_STEPS.iter().filter_map(|step| view.as_ref().and_then(|view| view.update(cx, |view, cx| view.quit_step(*step, cx)).ok().flatten())).collect();
+        if waits.is_empty() {
+            Self::finish_quit(cx);
+            return;
+        }
+        cx.spawn(async move |cx| {
+            for wait in waits {
+                wait.await;
+            }
+            cx.update(Self::finish_quit);
+        })
+        .detach();
     }
 
-    fn run_quit_steps(view: Option<WeakEntity<NotesWindow>>, steps: &'static [QuitStep], cx: &mut App) {
-        for (i, step) in steps.iter().enumerate() {
-            let waits = view.as_ref().and_then(|view| view.update(cx, |view, cx| view.quit_step(*step, cx)).ok().flatten());
-            if let Some(waits) = waits {
-                let rest = &steps[i + 1..];
-                cx.spawn(async move |cx| {
-                    waits.await;
-                    cx.update(|cx| Self::run_quit_steps(view, rest, cx));
-                })
-                .detach();
-                return;
-            }
-        }
+    fn finish_quit(cx: &mut App) {
         if let Some(this) = Self::state(cx) {
             this.quitting = Quitting::Done;
         }

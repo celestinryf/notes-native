@@ -156,6 +156,8 @@ pub fn sync_toast(result: &SyncResult) -> String {
     }
 }
 
+pub const RESCAN_WAITS: &str = "Could not rescan: a note in this vault has text that is not saved yet.";
+
 pub fn rescan_toast(scan: &VaultScan) -> String {
     format!("Rescanned: +{} changed {} removed {}", scan.added, scan.updated, scan.removed)
 }

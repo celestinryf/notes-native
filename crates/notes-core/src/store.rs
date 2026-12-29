@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -305,6 +305,8 @@ pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 pub type ContentChanged = Arc<dyn Fn(i64) + Send + Sync>;
 
+pub type VaultsChanged = Arc<dyn Fn(&[String], i64) + Send + Sync>;
+
 fn system_clock() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
@@ -332,6 +334,7 @@ pub struct Store {
     unreadable: Option<Stamp>,
     unannounced: Vec<OutsideEdit>,
     content_changed: Option<ContentChanged>,
+    vaults_changed: Option<VaultsChanged>,
     dashboards: Kept<Dashboards>,
     recent: Kept<Recent>,
     opened_whole: bool,
@@ -451,6 +454,24 @@ impl Change {
     }
 }
 
+fn vaults_between(before: &Library, after: &Library) -> Vec<String> {
+    let mut old: HashMap<&str, &Arc<Note>> = before.notes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let mut touched: BTreeSet<&str> = BTreeSet::new();
+    for n in &after.notes {
+        let had = old.remove(n.id.as_str());
+        if had.is_none_or(|o| !Arc::ptr_eq(o, n) && **o != **n) {
+            touched.extend(n.vault_id.as_deref());
+            touched.extend(had.and_then(|o| o.vault_id.as_deref()));
+        }
+    }
+    touched.extend(old.values().filter_map(|n| n.vault_id.as_deref()));
+    if before.folders != after.folders {
+        let dirs: HashMap<&str, Option<&str>> = after.folders.iter().map(|f| (f.id.as_str(), f.dir_path.as_deref())).collect();
+        touched.extend(before.folders.iter().filter(|f| dirs.get(f.id.as_str()) != Some(&f.dir_path.as_deref())).filter_map(|f| f.vault_id.as_deref()));
+    }
+    touched.into_iter().map(str::to_owned).collect()
+}
+
 pub(crate) fn row_body(n: &Note) -> &str {
     if n.lock.is_some() { "" } else { n.body.as_str() }
 }
@@ -486,6 +507,7 @@ impl Store {
             unreadable: None,
             unannounced: Vec::new(),
             content_changed: None,
+            vaults_changed: None,
             dashboards: Kept::default(),
             recent: Kept::default(),
             opened_whole: false,
@@ -533,6 +555,25 @@ impl Store {
 
     pub fn on_content_changed(&mut self, hook: ContentChanged) {
         self.content_changed = Some(hook);
+    }
+
+    pub fn on_vaults_changed(&mut self, hook: VaultsChanged) {
+        self.vaults_changed = Some(hook);
+    }
+
+    fn vaults_changed(&self, before: &Library, now: i64) {
+        let Some(hook) = &self.vaults_changed else { return };
+        let ids = vaults_between(before, &self.library);
+        if !ids.is_empty() {
+            hook(&ids, now);
+        }
+    }
+
+    fn reading_disk<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+        let hook = self.vaults_changed.take();
+        let result = read(self);
+        self.vaults_changed = hook;
+        result
     }
 
     fn content_changed(&self, now: i64) {
@@ -1216,6 +1257,7 @@ impl Store {
         if change.as_ref().is_none_or(Change::touches_content) {
             self.content_changed(now);
         }
+        self.vaults_changed(&before, now);
         Ok(result)
     }
 
@@ -1399,6 +1441,10 @@ impl Store {
             lib.notes[index] = Arc::clone(&note);
             note
         })
+    }
+
+    fn reread_note(&mut self, index: usize, edit: impl FnOnce(&mut Note, i64)) -> StoreResult<Arc<Note>> {
+        self.reading_disk(|store| store.replace_note(index, edit))
     }
 
     pub fn toggle_pin(&mut self, id: &str) -> StoreResult<Option<Arc<Note>>> {

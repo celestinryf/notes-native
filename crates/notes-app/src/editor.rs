@@ -1166,6 +1166,11 @@ impl NoteView {
         !failed
     }
 
+    pub fn unsaved_notes(&self) -> Vec<String> {
+        let shown = self.note.as_ref().filter(|_| self.dirty).map(|n| n.id.clone());
+        shown.into_iter().chain(self.pending.keys().cloned()).collect()
+    }
+
     pub fn has_unsaved(&self) -> bool {
         self.dirty || !self.pending.is_empty()
     }

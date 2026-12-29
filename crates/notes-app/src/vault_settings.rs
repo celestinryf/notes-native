@@ -18,8 +18,9 @@ use serde_json::json;
 use crate::library::SharedLibrary;
 use crate::settings_dialog::{ButtonKind, CHECK_GAP, button_look, check_box};
 use crate::theme::{self, CONTROL_H, Color, DIALOG_MD_W, FIELD_MAX_W, FONT_DISPLAY, FONT_MONO, R_MD, R_SM, S1, S2, S3, S4, S5, S6, T_LG, T_MD, T_SM, T_XS, Theme};
+use crate::vault_sync::VaultSync;
 use crate::vaults::{
-    Applied, Asked, CANCEL, CLONING, NEED_DEST, NEED_URL, NO_VAULTS, REMOTE_FOLDER, REMOTE_REPO, REMOVE, REMOVE_ASK, REMOVED, SYNCING, Snapshot, added_toast, apply, clone_dest,
+    CANCEL, CLONING, NEED_DEST, NEED_URL, NO_VAULTS, REMOTE_FOLDER, REMOTE_REPO, REMOVE, REMOVE_ASK, REMOVED, RESCAN_WAITS, SYNCING, added_toast, apply, clone_dest,
     describe_status, rescan_toast, status_is_error, sync_toast, system_documents_dir, taken_text,
 };
 use crate::window::FLOAT_LINE;
@@ -65,11 +66,14 @@ impl EventEmitter<VaultEvent> for VaultPanel {}
 pub struct VaultPanel {
     theme: &'static Theme,
     library: SharedLibrary,
+    sync: Entity<VaultSync>,
     repos: Arc<VaultRepos>,
+    running: HashSet<String>,
     dates: Rc<Dates>,
     remotes: HashMap<String, Entity<InputState>>,
     watches: HashMap<String, Subscription>,
     syncing: HashSet<String>,
+    _sync: Subscription,
 }
 
 fn editor_style(t: &'static Theme) -> InputEditorStyle {
@@ -105,8 +109,25 @@ fn field_box(theme: &'static Theme, focused: bool) -> Div {
 }
 
 impl VaultPanel {
-    pub fn new(library: SharedLibrary, repos: Arc<VaultRepos>, theme: &'static Theme) -> Self {
-        Self { theme, library, repos, dates: Rc::new(Dates::system()), remotes: HashMap::new(), watches: HashMap::new(), syncing: HashSet::new() }
+    pub fn new(library: SharedLibrary, sync: Entity<VaultSync>, theme: &'static Theme, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let watch = cx.observe_in(&sync, window, |this: &mut Self, sync, window, cx| {
+            this.running = sync.read(cx).running().keys().cloned().collect();
+            this.sync_inputs(window, cx);
+            cx.notify();
+        });
+        let repos = Arc::clone(sync.read(cx).repos());
+        Self {
+            theme,
+            library,
+            sync,
+            repos,
+            running: HashSet::new(),
+            dates: Rc::new(Dates::system()),
+            remotes: HashMap::new(),
+            watches: HashMap::new(),
+            syncing: HashSet::new(),
+            _sync: watch,
+        }
     }
 
     pub fn set_theme(&mut self, theme: &'static Theme, cx: &mut Context<Self>) {
@@ -139,12 +160,9 @@ impl VaultPanel {
         self.library.borrow().store.now()
     }
 
-    fn snapshot(&self) -> Arc<Snapshot> {
-        Arc::new(Snapshot::of(&self.library.borrow().store))
-    }
-
     pub fn status_of(&self, id: &str) -> VaultStatus {
-        self.repos.status_of(id)
+        let status = self.repos.status_of(id);
+        VaultStatus { syncing: status.syncing || self.running.contains(id), ..status }
     }
 
     pub fn status_line(&self, id: &str) -> String {
@@ -159,24 +177,13 @@ impl VaultPanel {
         self.remotes.get(id)
     }
 
-    fn take(&mut self, asked: &Asked, cx: &mut Context<Self>) -> Applied {
-        if !self.writable() {
-            return Applied::default();
-        }
-        let applied = apply(&mut self.library.borrow_mut().store, asked);
-        applied.unwrap_or_else(|error| {
-            cx.emit(VaultEvent::Toast(error));
-            Applied::default()
-        })
-    }
-
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_inputs(window, cx);
         let ids: Vec<String> = self.vaults().into_iter().map(|v| v.id).collect();
         if ids.is_empty() {
             return;
         }
-        let (repos, snap) = (Arc::clone(&self.repos), self.snapshot());
+        let (repos, snap) = (Arc::clone(&self.repos), self.sync.read(cx).snapshot());
         let task = cx.background_executor().spawn(async move {
             for id in &ids {
                 repos.refresh_repo_status(&*snap, id);
@@ -186,9 +193,7 @@ impl VaultPanel {
         cx.spawn_in(window, async move |this, cx| {
             let asked = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.take(&asked, cx).changed() {
-                    cx.emit(VaultEvent::Changed);
-                }
+                this.sync.update(cx, |sync, cx| sync.take(&asked, cx));
                 this.sync_inputs(window, cx);
                 cx.notify();
             });
@@ -265,16 +270,18 @@ impl VaultPanel {
             cx.emit(VaultEvent::Toast(err.message));
             return;
         }
-        let (repos, snap, now, owned) = (Arc::clone(&self.repos), self.snapshot(), self.now(), id.to_owned());
+        let (repos, snap, owned) = (Arc::clone(&self.repos), self.sync.read(cx).snapshot(), id.to_owned());
         let task = cx.background_executor().spawn(async move {
             let made = repos.init_repo(&*snap, &owned, Some(&wanted));
-            repos.schedule_pull(&*snap, &owned, now);
-            (made, snap.asked())
+            (made, snap.asked(), owned)
         });
         cx.spawn_in(window, async move |this, cx| {
-            let (made, asked) = task.await;
+            let (made, asked, id) = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.take(&asked, cx);
+                this.sync.update(cx, |sync, cx| {
+                    sync.take(&asked, cx);
+                    sync.set_next_pull(&id, cx);
+                });
                 if let Err(error) = made {
                     cx.emit(VaultEvent::Toast(error));
                 }
@@ -293,7 +300,7 @@ impl VaultPanel {
         }
         let saved = self.library.borrow_mut().store.update_vault(id, &json!({ "autoSync": !vault.auto_sync }));
         match saved {
-            Ok(_) => self.repos.schedule_pull(&*self.snapshot(), id, self.now()),
+            Ok(_) => self.sync.update(cx, |sync, cx| sync.set_next_pull(id, cx)),
             Err(err) => cx.emit(VaultEvent::Toast(err.message)),
         }
         cx.notify();
@@ -305,18 +312,13 @@ impl VaultPanel {
         }
         cx.emit(VaultEvent::Toast(SYNCING.to_owned()));
         cx.notify();
-        let (repos, snap, now, owned) = (Arc::clone(&self.repos), self.snapshot(), self.now(), id.to_owned());
-        let task = cx.background_executor().spawn(async move {
-            let result = repos.sync(&*snap, &owned, "manual", now);
-            (result, snap.asked(), owned)
-        });
+        let task = self.sync.update(cx, |sync, cx| sync.sync(id, "manual", cx));
+        let id = id.to_owned();
         cx.spawn_in(window, async move |this, cx| {
-            let (result, asked, id) = task.await;
+            let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.syncing.remove(&id);
-                this.take(&asked, cx);
                 cx.emit(VaultEvent::Toast(sync_toast(&result)));
-                cx.emit(VaultEvent::Changed);
                 this.sync_inputs(window, cx);
                 cx.notify();
             });
@@ -328,7 +330,12 @@ impl VaultPanel {
         if !self.writable() {
             return;
         }
-        let scanned = self.library.borrow_mut().store.scan_vault(id, &notes_core::store::ScanOpts::default());
+        if self.sync.update(cx, |sync, cx| sync.vaults_with_unsaved_text(cx)).contains(id) {
+            cx.emit(VaultEvent::Toast(RESCAN_WAITS.to_owned()));
+            return;
+        }
+        let opts = notes_core::store::ScanOpts { allow_removals: !self.status_of(id).syncing, ..notes_core::store::ScanOpts::default() };
+        let scanned = self.library.borrow_mut().store.scan_vault(id, &opts);
         match scanned {
             Ok(Some(scan)) => {
                 cx.emit(VaultEvent::Toast(rescan_toast(&scan)));
@@ -399,15 +406,11 @@ impl VaultPanel {
                 return;
             }
         };
-        let (repos, snap, now, id) = (Arc::clone(&self.repos), self.snapshot(), self.now(), vault.id.clone());
-        let task = cx.background_executor().spawn(async move {
-            repos.open(&*snap, &id, true, now);
-            (repos.status_of(&id), snap.asked())
-        });
+        let task = self.sync.update(cx, |sync, cx| sync.open(&vault.id, cx));
         cx.spawn_in(window, async move |this, cx| {
-            let (status, asked) = task.await;
+            task.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.take(&asked, cx);
+                let status = this.repos.status_of(&vault.id);
                 this.sync_inputs(window, cx);
                 cx.emit(VaultEvent::Changed);
                 let root = this.library.borrow().store.vault_root_folder(&vault.id).map(|f| f.id.clone());
@@ -424,7 +427,7 @@ impl VaultPanel {
     fn item(&self, at: usize, vault: &Vault, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let writable = self.writable();
-        let status = self.repos.status_of(&vault.id);
+        let status = self.status_of(&vault.id);
         let error = status_is_error(&status);
         let syncing = self.syncing.contains(&vault.id);
         let input = self.remotes.get(&vault.id).cloned();
@@ -590,7 +593,7 @@ impl EventEmitter<CloneEvent> for CloneDialog {}
 pub struct CloneDialog {
     theme: &'static Theme,
     library: SharedLibrary,
-    repos: Arc<VaultRepos>,
+    sync: Entity<VaultSync>,
     focus: FocusHandle,
     url: Entity<InputState>,
     name: Entity<InputState>,
@@ -603,7 +606,7 @@ pub struct CloneDialog {
 }
 
 impl CloneDialog {
-    pub fn new(library: SharedLibrary, repos: Arc<VaultRepos>, theme: &'static Theme, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(library: SharedLibrary, sync: Entity<VaultSync>, theme: &'static Theme, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let url = cx.new(|cx| InputState::new(window, cx).placeholder(URL_PLACEHOLDER));
         let name = cx.new(|cx| InputState::new(window, cx).placeholder(NAME_PLACEHOLDER));
         let submit = |this: &mut Self, _: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>| {
@@ -613,7 +616,7 @@ impl CloneDialog {
         };
         let inputs = [cx.subscribe_in(&url, window, submit), cx.subscribe_in(&name, window, submit)];
         let dialog =
-            Self { theme, library, repos, focus: cx.focus_handle(), url, name, dest: String::new(), error: String::new(), busy: false, open: false, opened: 0, _inputs: inputs };
+            Self { theme, library, sync, focus: cx.focus_handle(), url, name, dest: String::new(), error: String::new(), busy: false, open: false, opened: 0, _inputs: inputs };
         dialog.style_inputs(cx);
         dialog
     }
@@ -726,7 +729,7 @@ impl CloneDialog {
         self.error = CLONING.to_owned();
         cx.notify();
         let pending = Pending { opened: self.opened, url, name: safe, target };
-        let repos = Arc::clone(&self.repos);
+        let repos = Arc::clone(self.sync.read(cx).repos());
         let (from, into) = (pending.url.clone(), pending.target.clone());
         let task = cx.background_executor().spawn(async move { VaultRepos::clone(&repos, &from, &into) });
         cx.spawn_in(window, async move |this, cx| {
@@ -765,8 +768,8 @@ impl CloneDialog {
             }
         };
         let opened = *opened;
-        let (repos, snap, now, id, remote) =
-            (Arc::clone(&self.repos), Arc::new(Snapshot::of(&self.library.borrow().store)), self.library.borrow().store.now(), vault.id.clone(), url.clone());
+        let sync = self.sync.read(cx);
+        let (repos, snap, now, id, remote) = (Arc::clone(sync.repos()), sync.snapshot(), self.library.borrow().store.now(), vault.id.clone(), url.clone());
         let task = cx.background_executor().spawn(async move {
             let _ = repos.init_repo(&*snap, &id, Some(&remote));
             repos.open(&*snap, &id, false, now);
@@ -776,6 +779,7 @@ impl CloneDialog {
             let asked = task.await;
             let _ = this.update(cx, |this, cx| {
                 let error = apply(&mut this.library.borrow_mut().store, &asked).err();
+                this.sync.update(cx, |sync, cx| sync.set_next_pull(&vault.id, cx));
                 let current = opened == this.opened;
                 let folder = this.library.borrow().store.vault_root_folder(&vault.id).map(|f| f.id.clone()).filter(|_| current);
                 if current {

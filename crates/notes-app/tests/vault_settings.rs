@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -24,6 +23,11 @@ use notes_core::vault_repos::{CONFLICTING_CHANGES, NOT_A_URL, SyncResult, VaultL
 use proptest::prelude::*;
 use serde_json::json;
 
+#[path = "support/git_remote.rs"]
+mod git_remote;
+
+use git_remote::{clone_of, commit_all, git, seeded_remote, temp};
+
 const NOW: i64 = 1_797_724_800_000;
 const PRIMARY: &str = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
 
@@ -35,50 +39,6 @@ impl Registrar for NoKeys {
     fn register(&mut self, _: &str) -> bool {
         true
     }
-}
-
-fn temp() -> tempfile::TempDir {
-    tempfile::Builder::new().prefix("notes-vault-settings-").tempdir().expect("a scratch folder")
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").args(args).current_dir(dir).output().expect("git runs");
-    assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8_lossy(&out.stdout).trim().to_owned()
-}
-
-fn as_user(dir: &Path, args: &[&str]) {
-    let all: Vec<&str> = ["-c", "user.name=t", "-c", "user.email=t@t"].iter().copied().chain(args.iter().copied()).collect();
-    git(dir, &all);
-}
-
-fn commit_all(dir: &Path, message: &str) {
-    as_user(dir, &["add", "-A"]);
-    as_user(dir, &["commit", "-q", "-m", message]);
-}
-
-fn bare() -> tempfile::TempDir {
-    let dir = temp();
-    git(dir.path(), &["init", "-q", "--bare", "-b", "main", "."]);
-    dir
-}
-
-fn clone_of(bare: &Path) -> (tempfile::TempDir, PathBuf) {
-    let holder = temp();
-    git(holder.path(), &["clone", "-q", &bare.to_string_lossy(), "v"]);
-    let dir = holder.path().join("v");
-    git(&dir, &["symbolic-ref", "HEAD", "refs/heads/main"]);
-    git(&dir, &["config", "core.autocrlf", "false"]);
-    (holder, dir)
-}
-
-fn seeded_remote() -> tempfile::TempDir {
-    let remote = bare();
-    let (_seed, dir) = clone_of(remote.path());
-    fs::write(dir.join("Start.md"), "start\n").expect("write");
-    commit_all(&dir, "init");
-    git(&dir, &["push", "-q", "-u", "origin", "main"]);
-    remote
 }
 
 fn library_json() -> serde_json::Value {
@@ -417,9 +377,9 @@ fn removing_a_vault_asks_first_and_keeps_the_files(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn rescan_reads_new_changed_and_removed_files_and_reports_the_counts(cx: &mut TestAppContext) {
     let folder = temp();
+    let mut o = start(cx, false, &[(folder.path(), "")]);
     fs::write(folder.path().join("Old.md"), "old\n").expect("write");
     fs::write(folder.path().join("Gone.md"), "gone\n").expect("write");
-    let mut o = start(cx, false, &[(folder.path(), "")]);
     open_vaults(&mut o);
     click(&mut o, "vault-rescan-0");
     assert_eq!(toast(&mut o), Some("Rescanned: +2 changed 0 removed 0".to_owned()));
