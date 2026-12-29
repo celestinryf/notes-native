@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use notes_app::args::{Launch, parse};
+use notes_app::args::{CrashTest, Launch, USAGE, crash_test, opens_the_app, parse};
 
 fn args(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| (*s).to_owned()).collect()
@@ -70,4 +70,25 @@ fn dir_and_sample_together_are_refused_in_either_order() {
 #[test]
 fn the_usage_line_names_sample() {
     assert!(notes_app::args::USAGE.contains("--sample"));
+}
+
+#[test]
+fn the_crash_test_flags_come_first_and_stay_out_of_the_usage_text() {
+    let given = args(&["--crash-test", "--dir", "/tmp/notes"]);
+    assert_eq!(crash_test(&given), Some((CrashTest::Main, &given[1..])));
+    let given = args(&["--crash-test-in-background"]);
+    assert_eq!(crash_test(&given), Some((CrashTest::Background, &given[1..])));
+    assert_eq!(crash_test(&args(&["--dir", "--crash-test"])), None);
+    assert_eq!(crash_test(&[]), None);
+    assert!(!USAGE.contains("crash"));
+}
+
+#[test]
+fn a_command_and_an_installer_run_do_not_count_as_opening_the_app() {
+    for opens in [&[][..], &["--hidden"], &["--dir", "/tmp/ctl"], &["--unknown"]] {
+        assert!(opens_the_app(&args(opens)), "{opens:?}");
+    }
+    for other in [&["ctl", "ping"][..], &["--veloapp-install", "0.1.0"], &["--veloapp-uninstall", "0.1.0"]] {
+        assert!(!opens_the_app(&args(other)), "{other:?}");
+    }
 }

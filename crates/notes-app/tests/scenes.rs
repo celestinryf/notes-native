@@ -58,6 +58,7 @@ mod scenes {
     use super::sample_png::{sample_png, write_sample_png};
     use notes_core::attachments::data_uri;
     use notes_core::bot::BotEvent;
+    use notes_core::crash::CrashFolder;
     use notes_core::dashboard::{CardSize, Layout};
     use notes_core::git::Git;
     use notes_core::github::{DryMode, GitHubSession};
@@ -197,6 +198,7 @@ mod scenes {
         Shot { name: "trash-empty", library: Library::Writable, size: FULL, scene: list_empty, pointer: None, switch_view: false, hover: false },
         Shot { name: "trash-confirm", library: Library::FullTrash, size: FULL, scene: trash_confirm, pointer: None, switch_view: false, hover: false },
         Shot { name: "trash-confirm-filtered", library: Library::FullTrash, size: FULL, scene: trash_confirm_filtered, pointer: None, switch_view: false, hover: false },
+        Shot { name: "crash-toast", library: Library::Writable, size: FULL, scene: crash_toast, pointer: None, switch_view: false, hover: false },
         Shot { name: "band-pinned", library: Library::Writable, size: FULL, scene: band_pinned, pointer: None, switch_view: false, hover: false },
         Shot { name: "title-focused", library: Library::Writable, size: FULL, scene: title_focused, pointer: None, switch_view: false, hover: false },
         Shot { name: "title-long", library: Library::Writable, size: FULL, scene: title_long, pointer: None, switch_view: false, hover: false },
@@ -531,6 +533,14 @@ mod scenes {
             type_filter(view, "packing", window, cx);
             cx.defer_in(window, |view, window, cx| view.ask_empty_trash(window, cx));
         });
+    }
+
+    fn crash_toast(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        open_q4_planning(view, window, cx);
+        let crashes = CrashFolder::new(&data_dir(view));
+        crashes.save(SCENE_NOW, true, "crash").expect("the crash file is written");
+        window.activate_window();
+        view.tell_of_crash(crashes.unseen(), window, cx);
     }
 
     fn band_pinned(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
