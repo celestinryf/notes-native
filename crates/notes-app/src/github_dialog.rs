@@ -9,10 +9,12 @@ use gpui_kit::{
     Anchor, AnyElement, App, Bounds, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable as _, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels,
     Render, Role, SharedString, Subscription, TestSupportExt as _, Window, anchored, canvas, deferred, div, relative, svg,
 };
+use notes_core::control::already_signed_in;
 use notes_core::github::{CodeShown, GITHUB_CANCELLED, GitHubSession, GithubStatus, Refusal, Repo, repo_name_problem};
 use serde_json::json;
 
 use crate::band::Os;
+use crate::control_host::{Answer, answer_all};
 use crate::copy_button::{COPY_ICON, Clipboard, CopyFace, CopyLook, CopyState, Copying, copy_button, copy_fills, copy_said};
 use crate::library::SharedLibrary;
 use crate::settings_dialog::{READ_ONLY_NOTE, localize};
@@ -144,6 +146,7 @@ pub struct GithubDialog {
     opened: u64,
     status: Option<GithubStatus>,
     copying: Copying,
+    asked: Vec<Answer>,
     _name: Subscription,
 }
 
@@ -178,6 +181,7 @@ impl GithubDialog {
             opened: 0,
             status: None,
             copying: Copying::default(),
+            asked: Vec::new(),
             _name: name_events,
         };
         dialog.style_input(cx);
@@ -330,6 +334,7 @@ impl GithubDialog {
             self.session.cancel_sign_in();
         }
         self.opened += 1;
+        self.answer_asked(&Err(GITHUB_CANCELLED.to_owned()));
         self.busy = None;
         self.error.clear();
         self.menu_open = false;
@@ -432,6 +437,37 @@ impl GithubDialog {
         .detach();
     }
 
+    fn answer_asked(&mut self, result: &Result<(), String>) {
+        answer_all(std::mem::take(&mut self.asked), result);
+    }
+
+    pub fn repo_set_elsewhere(&mut self, cx: &mut Context<Self>) {
+        if self.step == Step::Repo && self.busy.is_none() {
+            self.close(cx);
+        }
+    }
+
+    pub fn sign_in_for(&mut self, answer: Answer, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open || self.step == Step::Repo {
+            self.open(window, cx);
+        }
+        match self.step {
+            Step::Code => {
+                let _ = answer.send(Ok(()));
+            }
+            Step::Repo => {
+                let login = self.status.as_ref().and_then(|s| s.login.clone()).unwrap_or_default();
+                let _ = answer.send(Err(already_signed_in(&login)));
+            }
+            Step::SignedOut => {
+                self.asked.push(answer);
+                if self.busy.is_none() {
+                    self.sign_in(window, cx);
+                }
+            }
+        }
+    }
+
     fn code_ready(&mut self, opened: u64, result: Result<CodeShown, String>, window: &mut Window, cx: &mut Context<Self>) {
         if opened != self.opened {
             if result.is_ok() {
@@ -440,6 +476,7 @@ impl GithubDialog {
             return;
         }
         self.busy = None;
+        self.answer_asked(&result.as_ref().map(|_| ()).map_err(Clone::clone));
         match result {
             Err(error) => self.show_signed_out(&error, cx),
             Ok(code) => {
@@ -641,6 +678,7 @@ impl GithubDialog {
             return;
         }
         self.opened += 1;
+        self.answer_asked(&Err(GITHUB_CANCELLED.to_owned()));
         if self.step == Step::Code {
             self.session.cancel_sign_in();
         }

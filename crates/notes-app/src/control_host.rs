@@ -5,10 +5,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui_kit::{AnyWindowHandle, App, Global, Task, WeakEntity};
-use notes_core::control::{ControlHost, ControlServer, Limits, NO_CONTROL_VAR, NoteRow, Outcome, StartOptions, start_control};
+use notes_core::control::{ControlHost, ControlServer, HistoryNow, Limits, NO_CONTROL_VAR, News, NoteRow, Outcome, StartOptions, start_control};
+use notes_core::git::RemoteRefs;
+use notes_core::github::GitHubSession;
+use notes_core::history::HistoryState;
 use serde_json::Value;
 
-use crate::window::NotesWindow;
+use crate::library_dialog::SharedHistory;
+use crate::window::{CONTROL_READ_ONLY, NotesWindow};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const POLL: Duration = Duration::from_millis(100);
@@ -16,12 +20,33 @@ pub const CLOSING: &str = "Notes is closing.";
 pub const NO_UPDATE: &str = "This version of Notes does not update itself. Install the new version by hand.";
 pub const NO_RESTART: &str = "This version of Notes does not restart itself. Quit it and start it again.";
 
+pub type Answer = mpsc::Sender<Result<(), String>>;
+
+pub fn answer_all(answers: Vec<Answer>, result: &Result<(), String>) {
+    for answer in answers {
+        let _ = answer.send(result.clone());
+    }
+}
+
+pub struct Backup {
+    pub history: SharedHistory,
+    pub enabled: bool,
+    pub remote: String,
+    pub writable: bool,
+    pub syncing: bool,
+    pub shown: Option<HistoryState>,
+}
+
 pub enum HostCall {
     Status(mpsc::Sender<Value>),
     Notes(mpsc::Sender<Vec<NoteRow>>),
-    KeepOut(String, bool, mpsc::Sender<Result<(), String>>),
+    KeepOut(String, bool, Answer),
     Remote(mpsc::Sender<String>),
-    SetRemote(String, mpsc::Sender<Result<(), String>>),
+    SetRemote(String, Answer),
+    Backup(mpsc::Sender<Backup>),
+    SignIn(Answer),
+    Sync(Answer),
+    Tell(News),
 }
 
 pub struct AppHost {
@@ -33,6 +58,10 @@ impl AppHost {
         let (reply, answer) = mpsc::channel();
         self.calls.lock().unwrap_or_else(PoisonError::into_inner).send(call(reply)).ok()?;
         answer.recv().ok()
+    }
+
+    fn backup(&self) -> Result<Backup, String> {
+        self.ask(HostCall::Backup).ok_or_else(|| CLOSING.to_owned())
     }
 }
 
@@ -63,6 +92,37 @@ impl ControlHost for AppHost {
 
     fn restart(&self) -> Outcome {
         Outcome { ok: false, error: Some(NO_RESTART.to_owned()), restarting: false }
+    }
+
+    fn github(&self) -> Result<Arc<GitHubSession>, String> {
+        self.backup().map(|backup| Arc::clone(backup.history.github()))
+    }
+
+    fn start_sign_in(&self) -> Result<(), String> {
+        self.ask(HostCall::SignIn).unwrap_or_else(|| Err(CLOSING.to_owned()))
+    }
+
+    fn look_at_remote(&self, url: &str) -> Result<RemoteRefs, String> {
+        self.backup()?.history.look_at(url)
+    }
+
+    fn history(&self) -> Result<HistoryNow, String> {
+        let Backup { history, enabled, remote, syncing, shown, .. } = self.backup()?;
+        let now = history.try_lock().map(|history| history.status());
+        let state = now.or(shown).unwrap_or_else(|| history.lock().status());
+        Ok(HistoryNow { enabled, remote, head: history.head(), state, syncing })
+    }
+
+    fn sync(&self) -> Result<(), String> {
+        self.ask(HostCall::Sync).unwrap_or_else(|| Err(CLOSING.to_owned()))
+    }
+
+    fn can_change(&self) -> Result<(), String> {
+        if self.backup()?.writable { Ok(()) } else { Err(CONTROL_READ_ONLY.to_owned()) }
+    }
+
+    fn tell(&self, news: News) {
+        let _ = self.calls.lock().unwrap_or_else(PoisonError::into_inner).send(HostCall::Tell(news));
     }
 }
 

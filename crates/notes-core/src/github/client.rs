@@ -38,6 +38,19 @@ pub struct Repo {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedRepo {
+    pub repo: Repo,
+    pub private: bool,
+    pub empty: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepoList {
+    pub repos: Vec<ListedRepo>,
+    pub more: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
     pub error: String,
     pub rejected: bool,
@@ -48,7 +61,7 @@ impl Refusal {
         Self { error: error.into(), rejected: false }
     }
 
-    fn rejected() -> Self {
+    pub(super) fn rejected() -> Self {
         Self { error: REJECTED.to_owned(), rejected: true }
     }
 }
@@ -107,6 +120,11 @@ fn parse_repo(v: &Value) -> Option<Repo> {
     let Value::Object(r) = v else { return None };
     let (name, full_name, clone_url) = (str_of(r, "name"), str_of(r, "full_name"), str_of(r, "clone_url"));
     (!name.is_empty() && !full_name.is_empty() && !clone_url.is_empty()).then(|| Repo { name, full_name, clone_url, from_notes: str_of(r, "description") == MADE_BY_NOTES })
+}
+
+fn parse_listed(v: &Value) -> Option<ListedRepo> {
+    let flag = |key: &str| v.get(key).and_then(Value::as_bool);
+    Some(ListedRepo { repo: parse_repo(v)?, private: flag("private") == Some(true), empty: v.get("size").and_then(Value::as_u64) == Some(0) })
 }
 
 fn api_message(body: Option<&Map<String, Value>>, fallback: String) -> String {
@@ -259,10 +277,11 @@ impl GitHub {
         Ok(login)
     }
 
-    pub fn private_repos(&self, token: &str) -> Result<Vec<Repo>, Refusal> {
+    fn owned_repos(&self, token: &str, visibility: &str) -> Result<(Vec<Value>, bool), Refusal> {
         let mut repos = Vec::new();
+        let mut more = true;
         for page in 1..=REPO_PAGES {
-            let path = format!("/user/repos?affiliation=owner&visibility=private&sort=pushed&per_page=100&page={page}");
+            let path = format!("/user/repos?affiliation=owner&visibility={visibility}&sort=pushed&per_page=100&page={page}");
             let Some(r) = self.api(token, "GET", &path, None) else { return Err(Refusal::plain(UNREACHABLE)) };
             if r.status == 401 {
                 return Err(Refusal::rejected());
@@ -271,20 +290,33 @@ impl GitHub {
                 (200, Ok(Value::Array(list))) => list,
                 _ => return Err(Refusal::plain(api_message(parse_object(&r.text).as_ref(), format!("GitHub did not list the repositories ({}).", r.status)))),
             };
-            repos.extend(list.iter().filter_map(parse_repo));
-            if list.len() < PAGE_SIZE {
+            more = list.len() >= PAGE_SIZE;
+            repos.extend(list);
+            if !more {
                 break;
             }
         }
-        Ok(repos)
+        Ok((repos, more))
+    }
+
+    pub fn private_repos(&self, token: &str) -> Result<Vec<Repo>, Refusal> {
+        self.owned_repos(token, "private").map(|(repos, _)| repos.iter().filter_map(parse_repo).collect())
+    }
+
+    pub fn all_repos(&self, token: &str) -> Result<RepoList, Refusal> {
+        self.owned_repos(token, "all").map(|(repos, more)| RepoList { repos: repos.iter().filter_map(parse_listed).collect(), more })
     }
 
     pub fn create_private_repo(&self, token: &str, name: &str) -> Result<Repo, Refusal> {
+        self.create_repo(token, name, true).map(|made| made.repo)
+    }
+
+    pub fn create_repo(&self, token: &str, name: &str, private: bool) -> Result<ListedRepo, Refusal> {
         let problem = repo_name_problem(name);
         if !problem.is_empty() {
             return Err(Refusal::plain(problem));
         }
-        let body = serde_json::to_string(&NewRepo { name, private: true, auto_init: false, description: MADE_BY_NOTES }).unwrap_or_default();
+        let body = serde_json::to_string(&NewRepo { name, private, auto_init: false, description: MADE_BY_NOTES }).unwrap_or_default();
         let Some(r) = self.api(token, "POST", "/user/repos", Some(body)) else { return Err(Refusal::plain(UNREACHABLE)) };
         if r.status == 401 {
             return Err(Refusal::rejected());
@@ -293,7 +325,7 @@ impl GitHub {
         if r.status == 422 && crate::js::js_regex!(r"already exists", "i").is_match(&r.text) {
             return Err(Refusal::plain(format!("You already have a repository called {name}. Pick it from the list or choose another name.")));
         }
-        let repo = if r.status == 201 { body.as_ref().and_then(|b| parse_repo(&Value::Object(b.clone()))) } else { None };
+        let repo = if r.status == 201 { body.as_ref().and_then(|b| parse_listed(&Value::Object(b.clone()))) } else { None };
         repo.ok_or_else(|| Refusal::plain(api_message(body.as_ref(), format!("GitHub did not create the repository ({}).", r.status))))
     }
 }

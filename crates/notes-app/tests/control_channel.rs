@@ -8,8 +8,10 @@ use notes_app::args;
 use notes_app::control_host::{self, Control, NO_RESTART, NO_UPDATE, VERSION};
 use notes_app::library::{OpenLibrary, open};
 use notes_app::window::{AGENT_CLEARED_REMOTE, CONTROL_READ_ONLY, NotesWindow};
-use notes_core::control::{CONTROL_FILE, Limits};
+use notes_core::control::{CONTROL_FILE, HistoryNow, Limits, News};
 use notes_core::control_client::{CliResult, run_cli};
+use notes_core::git::RemoteRefs;
+use notes_core::github::GitHubSession;
 use notes_core::store::Store;
 use serde_json::{Value, json};
 
@@ -110,7 +112,7 @@ fn history_keep_out_changes_the_note_and_history_remote_set_saves_the_remote_and
     let kept = answer(&ctl(cx, dir.path(), &["history.keepOut", "--title", "Groceries", "--on", "true"]));
     assert_eq!(kept, json!({ "id": "n2", "title": "Groceries", "keepOutOfHistory": true }));
     assert!(view.read_with(cx, |w, _| w.library().store.get("n2").is_some_and(|n| n.keep_out_of_history)));
-    let set = answer(&ctl(cx, dir.path(), &["history.remote.set", "--url", "https://github.com/someone/notes"]));
+    let set = answer(&ctl(cx, dir.path(), &["history.remote.set", "--url", "https://github.com/someone/notes", "--confirmed", "true"]));
     assert_eq!(set, json!({ "remote": "https://github.com/someone/notes.git" }));
     assert_eq!(view.read_with(cx, |w, _| w.library().store.settings().git_remote.clone()), "https://github.com/someone/notes.git");
     assert_eq!(
@@ -143,6 +145,8 @@ fn a_read_only_library_refuses_changes_through_the_channel(cx: &mut TestAppConte
     assert!(view.read_with(cx, |w, _| w.library().store.get("n1").is_some_and(|n| !n.keep_out_of_history)));
 }
 
+const NOT_HERE: &str = "not part of this test";
+
 struct PingHost;
 
 impl notes_core::control::ControlHost for PingHost {
@@ -173,6 +177,32 @@ impl notes_core::control::ControlHost for PingHost {
     fn restart(&self) -> notes_core::control::Outcome {
         notes_core::control::Outcome { ok: false, error: None, restarting: false }
     }
+
+    fn github(&self) -> Result<Arc<GitHubSession>, String> {
+        Err(NOT_HERE.to_owned())
+    }
+
+    fn start_sign_in(&self) -> Result<(), String> {
+        Err(NOT_HERE.to_owned())
+    }
+
+    fn look_at_remote(&self, _: &str) -> Result<RemoteRefs, String> {
+        Ok(RemoteRefs::default())
+    }
+
+    fn history(&self) -> Result<HistoryNow, String> {
+        Err(NOT_HERE.to_owned())
+    }
+
+    fn sync(&self) -> Result<(), String> {
+        Err(NOT_HERE.to_owned())
+    }
+
+    fn can_change(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn tell(&self, _: News) {}
 }
 
 #[test]
