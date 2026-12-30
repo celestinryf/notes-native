@@ -506,6 +506,7 @@ mod scenes {
 
     fn text_note_misspelled(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         view.open_note("n-packing-txt", false, window, cx);
+        view.note_view().update(cx, |note, cx| note.focus_body(window, cx));
     }
 
     fn open_q4_planning(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {

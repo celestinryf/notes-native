@@ -68,6 +68,7 @@ pub const EMPTY_SUB: &str = "Pick a note from the list, or start a new one.";
 pub const NO_FOLDER: &str = "No folder";
 pub const TITLE_PLACEHOLDER: &str = "Untitled";
 pub const VIEWER_ONLY_SWITCH: &str = "This file is shown as it is; it has no Markdown view to switch to.";
+pub const PLAIN_PLACEHOLDER: &str = "Plain text.";
 pub const PLAIN_TEXT_SWITCH: &str = "This is a plain-text file, so it is edited as the text it is.";
 pub const SHOW_SOURCE: &str = "Show Markdown source";
 pub const SHOW_RENDERED: &str = "Back to the rendered view";
@@ -984,6 +985,7 @@ impl NoteView {
             self.body.update(cx, |body, cx| {
                 body.set_value(text.clone(), window, cx);
                 body.set_readonly(!editable, cx);
+                body.set_placeholder(if editable { PLAIN_PLACEHOLDER } else { "" }, window, cx);
             });
             self.source.update(cx, |source, cx| {
                 source.set_readonly(true, cx);

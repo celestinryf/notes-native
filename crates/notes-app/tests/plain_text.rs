@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 use gpui_kit::base::input::TextareaState;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use notes_app::background::QuitStep;
-use notes_app::editor::{NoteView, SAVE_PAUSE, SAVE_RETRY, SaveState};
+use notes_app::editor::{NoteView, PLAIN_PLACEHOLDER, SAVE_PAUSE, SAVE_RETRY, SaveState};
 use notes_app::library::{OpenLibrary, open, open_read_only};
 use notes_app::window::NotesWindow;
 use notes_core::model::Note;
@@ -321,7 +321,8 @@ fn a_file_marked_read_only_on_disk_keeps_the_text_and_says_why(cx: &mut TestAppC
     let (id, path) = f.linked("locked.txt", b"milk\n");
     let (cx, window) = window_on(cx, f.opened());
     let (view, body) = open_text(cx, &window, &id);
-    let mut marked = std::fs::metadata(&path).expect("the file").permissions();
+    let original = std::fs::metadata(&path).expect("the file").permissions();
+    let mut marked = original.clone();
     marked.set_readonly(true);
     std::fs::set_permissions(&path, marked).expect("marked read only");
     let ignores_the_mark = std::fs::OpenOptions::new().append(true).open(&path).is_ok();
@@ -334,12 +335,7 @@ fn a_file_marked_read_only_on_disk_keeps_the_text_and_says_why(cx: &mut TestAppC
     assert!(view.read_with(cx, |v, _| v.has_unsaved()));
     assert_eq!(shown(cx, &body), "milk!\n");
     assert_eq!(bytes(&path), b"milk\n");
-    let mut writable = std::fs::metadata(&path).expect("the file").permissions();
-    #[cfg(unix)]
-    std::os::unix::fs::PermissionsExt::set_mode(&mut writable, 0o644);
-    #[cfg(not(unix))]
-    writable.set_readonly(false);
-    std::fs::set_permissions(&path, writable).expect("the mark is taken off");
+    std::fs::set_permissions(&path, original).expect("the mark is taken off");
     f.faults.file_writes.store(false, Ordering::SeqCst);
     wait(cx, SAVE_RETRY);
     assert_eq!(bytes(&path), b"milk!\n", "once the file can be written the retry saves it");
@@ -422,6 +418,7 @@ fn a_failed_save_waits_while_another_note_is_open_and_comes_back_with_its_text(c
 fn tab_and_enter_work_on_lists_as_in_notes_app(cx: &mut TestAppContext) {
     let f = Fixture::new();
     let (id, path) = f.linked("todo.txt", b"- milk");
+    let (tea, tea_path) = f.linked("tea.txt", b" - tea\tgreen");
     let (cx, window) = window_on(cx, f.opened());
     let (view, body) = open_text(cx, &window, &id);
     body.update(cx, |body, cx| body.set_selected_range(6..6, cx));
@@ -436,8 +433,32 @@ fn tab_and_enter_work_on_lists_as_in_notes_app(cx: &mut TestAppContext) {
     assert_eq!(shown(cx, &body), "- milk\n  - eggs", "Tab puts two spaces");
     keys(cx, "shift-tab");
     assert_eq!(shown(cx, &body), "- milk\n- eggs", "Shift+Tab takes them back");
+    body.update(cx, |body, cx| body.set_selected_range(9..13, cx));
+    cx.run_until_parked();
+    keys(cx, "tab");
+    assert_eq!(shown(cx, &body), "- milk\n-   ", "Tab puts two spaces in place of the selection");
     saves(cx, &view);
-    assert_eq!(bytes(&path), b"- milk\n- eggs");
+    assert_eq!(bytes(&path), b"- milk\n-   ");
+    let (view, body) = open_text(cx, &window, &tea);
+    body.update(cx, |body, cx| body.set_selected_range(3..3, cx));
+    cx.run_until_parked();
+    keys(cx, "shift-tab");
+    assert_eq!(shown(cx, &body), "- tea\tgreen", "Shift+Tab takes a one-space indent back");
+    saves(cx, &view);
+    assert_eq!(bytes(&tea_path), b"- tea\tgreen");
+}
+
+#[gpui_kit::test]
+fn an_empty_text_file_shows_notes_apps_hint_only_while_it_can_be_written(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let (empty, _) = f.linked("empty.txt", b"");
+    let (table, _) = f.linked("prices.csv", b"");
+    let (cx, window) = window_on(cx, f.opened());
+    let (_, body) = open_text(cx, &window, &empty);
+    assert_eq!(body.read_with(cx, |b, _| b.presentation().placeholder().to_string()), PLAIN_PLACEHOLDER);
+    assert_eq!(PLAIN_PLACEHOLDER, "Plain text.");
+    let (_, body) = open_text(cx, &window, &table);
+    assert_eq!(body.read_with(cx, |b, _| b.presentation().placeholder().to_string()), "", "a table takes no writing");
 }
 
 #[gpui_kit::test]
