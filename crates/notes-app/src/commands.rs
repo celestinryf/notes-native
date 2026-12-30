@@ -6,6 +6,7 @@ use crate::sidebar::View;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Act {
+    LinkFiles,
     FilterList,
     Sidebar,
     List,
@@ -132,7 +133,17 @@ fn other_sort(facts: &Facts, sort: DashboardSort) -> bool {
     facts.dashboard.is_some_and(|view| view.sort != sort)
 }
 
-pub const REGISTRY: [Entry; 40] = [
+pub const REGISTRY: [Entry; 41] = [
+    Entry::One(Spec {
+        id: "open-file",
+        group: "Create",
+        icon: "icons/folder-open.svg",
+        keys: "Ctrl+O",
+        keywords: "markdown pdf word docx txt html",
+        title: |_| menu_label("open-file"),
+        ok: |f| f.writable,
+        act: || Act::LinkFiles,
+    }),
     Entry::One(Spec {
         id: "filter-list",
         group: "Go to",

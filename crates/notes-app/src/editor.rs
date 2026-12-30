@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,7 +19,7 @@ use icu_decimal::input::Decimal;
 use icu_locale_core::Locale;
 use notes_core::attachments::{NOT_A_PICTURE, NOT_BACKED_UP, NOT_SHOWN_IN_NOTE, PictureSource, TOO_LARGE_FOR_NOTE, is_picture_file};
 use notes_core::dates::Dates;
-use notes_core::files::{FileKind, FileRef, ext_of, is_plain_text_file, is_table_file, is_viewer_only_file};
+use notes_core::files::{FileKind, FileRef, ext_of, is_linked_file, is_plain_text_file, is_table_file, is_viewer_only_file};
 use notes_core::front_matter::{file_keeps_tags, note_tags, set_note_tags};
 use notes_core::js;
 use notes_core::link_dialog::NOTE_SCHEME;
@@ -33,15 +34,16 @@ use crate::highlight::{Syntax, grammar_for, highlighter_factory};
 use crate::library::{OpenLibrary, SharedLibrary};
 use crate::live::{LiveEdited, LiveNote, LiveRequest};
 use crate::math_view::{Formulas, formulas_for};
-use crate::note_list::SCROLL_GUTTER;
+use crate::note_list::{FILE_MARK_PAD, SCROLL_GUTTER};
 use crate::note_rows::away_mark;
+use crate::open_files::{NO_VIEW_YET, OPEN_IN_DEFAULT_APP};
 use crate::pictures::{PictureContext, Pictures, clipboard_picture};
 use crate::related::{RelatedEvent, RelatedPanel};
 use crate::rendered::{FollowFn, LinkTarget, RenderedNote, rendered_list, rendered_view};
 use crate::spelling::{CHECK_BUDGET, Prose, Spelling, words_for};
 use crate::theme::{
-    COLUMN_PAD_MAX, CONTROL_H, Color, EMPTY_STATE_W, FONT_DISPLAY, FONT_MONO, FONT_SANS, HAIRLINE, ICON, ICON_TEXT_INSET, Mode, NARROW_EDITOR_W, S1, S2, S3, S4, S5, S7, T_LG,
-    T_NARROW_TITLE, T_NOTE, T_SM, T_SOURCE, T_XL, T_XS, Theme,
+    COLUMN_PAD_MAX, CONTROL_H, Color, EMPTY_STATE_W, FONT_DISPLAY, FONT_MONO, FONT_SANS, HAIRLINE, ICON, ICON_TEXT_INSET, Mode, NARROW_EDITOR_W, R_MD, R_SM, R_XS, S1, S2, S3, S4,
+    S5, S7, T_LG, T_NARROW_TITLE, T_NOTE, T_SM, T_SOURCE, T_XL, T_XS, Theme,
 };
 
 pub const EDITOR_FONT: Pixels = T_NOTE;
@@ -360,8 +362,22 @@ pub fn picture_error_text(err: &StoreError) -> String {
     if [TOO_LARGE_FOR_NOTE, NOT_SHOWN_IN_NOTE, NOT_A_PICTURE].contains(&err.message.as_str()) { err.message.clone() } else { format!("{PICTURE_FAILED}{}", err.message) }
 }
 
-fn has_picture(paths: &ExternalPaths) -> bool {
-    paths.paths().iter().any(|p| is_picture_file(p))
+fn has_no_view(note: &Note) -> bool {
+    note.file_path.as_deref().is_some_and(|p| !p.is_empty()) && note.file_kind.as_deref() != Some(FileKind::Text.name()) && js::trim(&note.body).is_empty()
+}
+
+pub fn file_kind_badge(path: &str, kind: Option<&str>) -> String {
+    let known = kind.and_then(FileKind::from_name);
+    let file = FileRef { path: Some(path), kind: known };
+    match known {
+        Some(FileKind::Docx | FileKind::Sheet | FileKind::Image) => ext_of(path).to_uppercase(),
+        Some(FileKind::Text) if !is_plain_text_file(file) => "Markdown".to_owned(),
+        Some(FileKind::Text) if is_table_file(file) => ext_of(path).to_uppercase(),
+        Some(FileKind::Text) if notes_core::files::is_web_link_file(file) => "Web page".to_owned(),
+        Some(FileKind::Text) => language_for(&ext_of(path)).name.to_owned(),
+        Some(other) => other.name().to_uppercase(),
+        None => kind.unwrap_or("file").to_uppercase(),
+    }
 }
 
 pub fn save_error_text(message: &str) -> String {
@@ -463,6 +479,7 @@ pub struct NoteView {
     source: Entity<EditorState>,
     front: TextDecorationCollection,
     shows_source: bool,
+    banner: Option<String>,
     rendered: Option<Rc<RenderedNote>>,
     rendered_list: ListState,
     live_note: Option<Entity<LiveNote>>,
@@ -593,6 +610,7 @@ impl NoteView {
             source,
             front,
             shows_source: false,
+            banner: None,
             rendered: None,
             rendered_list: rendered_list(),
             live_note: None,
@@ -806,7 +824,7 @@ impl NoteView {
                 selection.start.min(selection.end)..selection.start.max(selection.end)
             }
             None if self.shows_source => self.source.read(cx).selected_range(),
-            None => 0..0,
+            None => self.body.read(cx).selected_range(),
         }
     }
 
@@ -893,6 +911,7 @@ impl NoteView {
             return;
         }
         self.flush(cx);
+        self.banner = None;
         self.save_timer = None;
         self.dirty = false;
         self.save = SaveState::Saved;
@@ -1139,6 +1158,7 @@ impl NoteView {
     fn reshow(&mut self, now: &Arc<Note>, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self.live_note.as_ref().is_some_and(|live| gpui_kit::Focusable::focus_handle(live.read(cx), cx).contains_focused(window, cx));
         let selection = self.selection(cx);
+        let scroll = if self.shows_source { self.source.read(cx).scroll_y_f64() } else { self.body.read(cx).scroll_y_f64() };
         self.note = None;
         self.show(Some(&now.id), window, cx);
         if let Some(live) = &self.live_note {
@@ -1147,7 +1167,15 @@ impl NoteView {
                 live.scroll_to_caret();
             });
         } else if self.shows_source {
-            self.source.update(cx, |source, cx| source.set_selected_range(selection.clone(), cx));
+            self.source.update(cx, |source, cx| {
+                source.set_selected_range(selection.clone(), cx);
+                source.set_scroll_y_f64(scroll, cx);
+            });
+        } else if self.rendered.is_none() {
+            self.body.update(cx, |body, cx| {
+                body.set_selected_range(selection.clone(), cx);
+                body.set_scroll_y_f64(scroll, cx);
+            });
         }
         if focused {
             self.focus_body(window, cx);
@@ -1626,13 +1654,133 @@ impl NoteView {
         cx.stop_propagation();
     }
 
-    fn drop_pictures(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+    fn drop_files(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        let takes_pictures = self.editable && (self.live_note.is_some() || self.shows_markdown_source());
+        let (pictures, others): (Vec<PathBuf>, Vec<PathBuf>) = paths.paths().iter().cloned().partition(|p| takes_pictures && is_picture_file(p));
         let mut at = self.live_note.as_ref().and_then(|live| live.read(cx).index_at(window.mouse_position()));
-        for path in paths.paths().iter().filter(|p| is_picture_file(p)) {
-            if !self.insert_picture(PictureSource::File(path.clone()), at.take(), window, cx) {
+        for path in pictures {
+            if !self.insert_picture(PictureSource::File(path), at.take(), window, cx) {
                 break;
             }
         }
+        if !others.is_empty() {
+            cx.emit(LiveRequest::OpenFiles(others));
+        }
+    }
+
+    pub fn set_banner(&mut self, banner: Option<String>, cx: &mut Context<Self>) {
+        if self.banner != banner {
+            self.banner = banner;
+            cx.notify();
+        }
+    }
+
+    pub fn banner(&self) -> Option<&str> {
+        self.banner.as_deref()
+    }
+
+    pub fn shows_no_view(&self) -> bool {
+        self.live_note.is_none() && self.rendered.is_none() && self.note.as_deref().is_some_and(has_no_view)
+    }
+
+    fn file_row(&self, note: &Note) -> Option<AnyElement> {
+        let path = note.file_path.clone().filter(|_| is_linked_file(note.vault_id.as_deref(), note.file_path.as_deref()))?;
+        let t = self.theme;
+        let badge = file_kind_badge(&path, note.file_kind.as_deref());
+        Some(
+            div()
+                .debug_selector(|| "file-row".into())
+                .flex()
+                .items_center()
+                .gap(S1)
+                .mb(S2)
+                .py(S1)
+                .pl(S2)
+                .pr(S1)
+                .rounded(R_MD)
+                .bg(t.well)
+                .text_size(T_SM)
+                .child(
+                    div()
+                        .debug_selector(|| "file-kind".into())
+                        .flex_none()
+                        .px(FILE_MARK_PAD)
+                        .rounded(R_XS)
+                        .bg(t.well)
+                        .text_size(T_XS)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.fg_2)
+                        .child(badge),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "file-path".into())
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis_start()
+                        .font_family(FONT_MONO)
+                        .text_size(T_XS)
+                        .text_color(t.fg_3)
+                        .child(path),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn banner_element(&self) -> Option<AnyElement> {
+        let banner = self.banner.clone()?;
+        let t = self.theme;
+        Some(
+            div()
+                .debug_selector(|| "file-banner".into())
+                .mb(S3)
+                .px(S3)
+                .py(S2)
+                .rounded(R_MD)
+                .bg(t.selected)
+                .text_color(t.selected_fg)
+                .text_size(T_SM)
+                .child(banner)
+                .into_any_element(),
+        )
+    }
+
+    fn no_view(&self, note: &Note, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let id = note.id.clone();
+        div()
+            .debug_selector(|| "no-view".into())
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(S3)
+            .pt(S2)
+            .text_size(T_SM)
+            .text_color(t.fg_2)
+            .child(div().child(NO_VIEW_YET))
+            .child(
+                div()
+                    .id("open-in-default-app")
+                    .debug_selector(|| "open-in-default-app".into())
+                    .role(Role::Button)
+                    .flex()
+                    .items_center()
+                    .gap(S2)
+                    .h(CONTROL_H)
+                    .px(S3)
+                    .rounded(R_SM)
+                    .bg(t.well)
+                    .text_color(t.fg)
+                    .font_weight(FontWeight::MEDIUM)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(t.hover))
+                    .child(svg().path("icons/external-link.svg").size(ICON).flex_none().text_color(t.fg_2))
+                    .child(OPEN_IN_DEFAULT_APP)
+                    .on_click(cx.listener(move |_, _: &gpui_kit::ClickEvent, _, cx| cx.emit(LiveRequest::OpenInDefaultApp(id.clone())))),
+            )
+            .into_any_element()
     }
 
     fn wrap(&mut self, before: &'static str, after: &'static str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1908,16 +2056,13 @@ impl NoteView {
                             .flex()
                             .flex_col()
                             .child(self.header(note, narrow, cx))
-                            .child(
-                                div()
-                                    .debug_selector(|| "note-body".into())
-                                    .flex_1()
-                                    .min_h_0()
-                                    .w_full()
-                                    .can_drop(|value, _, _| value.downcast_ref::<ExternalPaths>().is_some_and(has_picture))
-                                    .on_drop(cx.listener(Self::drop_pictures))
-                                    .child(self.body_element(cx)),
-                            )
+                            .children(self.file_row(note))
+                            .children(self.banner_element())
+                            .child(div().debug_selector(|| "note-body".into()).flex_1().min_h_0().w_full().on_drop(cx.listener(Self::drop_files)).child(if self.shows_no_view() {
+                                self.no_view(note, cx)
+                            } else {
+                                self.body_element(cx)
+                            }))
                             .child(self.related.clone()),
                     )
                     .when(align != "right", |row| row.child(div().flex_1())),

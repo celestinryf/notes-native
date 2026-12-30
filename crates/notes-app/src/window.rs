@@ -6,9 +6,10 @@ use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AnyView, AnyWindowHandle, App, Bounds, ClickEvent, Context, CursorStyle, DispatchPhase, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Result, Role, ScrollHandle, SharedString, Size, Stateful, Subscription, Task, TestSupportExt as _,
-    TitlebarOptions, Toggled, Window, WindowAppearance, WindowBounds, WindowControlArea, WindowOptions, canvas, div, linear_color_stop, linear_gradient, point, px, size, svg,
+    AnyElement, AnyView, AnyWindowHandle, App, Bounds, ClickEvent, Context, CursorStyle, DispatchPhase, Div, Entity, ExternalPaths, FocusHandle, FontWeight, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Result, Role, ScrollHandle, SharedString, Size, Stateful, Subscription, Task,
+    TestSupportExt as _, TitlebarOptions, Toggled, Window, WindowAppearance, WindowBounds, WindowControlArea, WindowOptions, canvas, div, linear_color_stop, linear_gradient,
+    point, px, size, svg,
 };
 use notes_core::control::{News, note_row_of};
 use notes_core::dates::Dates;
@@ -62,6 +63,7 @@ use crate::theme::{
 use crate::toast::{Action, Toast};
 
 mod dashboards;
+mod linked_files;
 mod note_actions;
 
 pub use dashboards::NOT_SAVED;
@@ -227,6 +229,8 @@ pub struct NotesWindow {
     near_edge: bool,
     over_float: bool,
     peek_timer: Option<Task<()>>,
+    file_check: Option<(String, Task<()>)>,
+    _linked_poll: Task<()>,
     sign_in_notice_waits: bool,
     _appearance: Subscription,
     _view: Subscription,
@@ -327,6 +331,7 @@ impl NotesWindow {
             }
             this.sync_in_background(SYNC_ON_SHOW_MS, cx);
             this.read_documents(cx);
+            this.check_open_file(window, cx);
         });
         let settings_dialog = cx.new(|cx| SettingsDialog::new(library.clone(), theme, window, cx));
         let settings_events = cx.subscribe_in(&settings_dialog, window, |this: &mut Self, _, event: &SettingsEvent, window, cx| this.settings_event(event, window, cx));
@@ -342,6 +347,8 @@ impl NotesWindow {
             LiveRequest::Notice(message) => this.show_toast(*message, None, cx),
             LiveRequest::Toast(message) => this.show_toast(message.clone(), None, cx),
             LiveRequest::Picture(_) | LiveRequest::PickPicture => {}
+            LiveRequest::OpenFiles(paths) => this.open_paths(paths.clone(), window, cx),
+            LiveRequest::OpenInDefaultApp(id) => this.open_file(id, cx),
             LiveRequest::Created(message) => {
                 this.note_list.update(cx, |list, cx| list.refresh(cx));
                 this.note_view.update(cx, |view, cx| view.refresh_links(cx));
@@ -422,6 +429,8 @@ impl NotesWindow {
             near_edge: false,
             over_float: false,
             peek_timer: None,
+            file_check: None,
+            _linked_poll: Self::poll_linked_files(window, cx),
             sign_in_notice_waits: false,
             _appearance: appearance,
             _view: view,
@@ -864,6 +873,7 @@ impl NotesWindow {
 
     fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         match act {
+            Act::LinkFiles => self.open_files_dialog(window, cx),
             Act::FilterList => self.search_list(window, cx),
             Act::Sidebar => self.toggle_sidebar(window, cx),
             Act::List => self.toggle_list(cx),
@@ -2353,6 +2363,7 @@ impl Render for NotesWindow {
         }
         div()
             .debug_selector(|| "notes-window".into())
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.open_paths(paths.paths().to_vec(), window, cx)))
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::tab_key))
             .capture_key_down(cx.listener(Self::pane_key))

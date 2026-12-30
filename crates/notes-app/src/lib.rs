@@ -31,6 +31,7 @@ pub mod note_history;
 pub mod note_list;
 pub mod note_menu;
 pub mod note_rows;
+pub mod open_files;
 pub mod palette;
 pub mod panes;
 pub mod pictures;

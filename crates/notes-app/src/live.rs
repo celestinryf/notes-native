@@ -51,6 +51,8 @@ pub enum LiveRequest {
     Created(String),
     Picture(PictureSource),
     PickPicture,
+    OpenFiles(Vec<std::path::PathBuf>),
+    OpenInDefaultApp(String),
 }
 
 pub const NO_LINK_AT_CARET: &str = "Put the caret on a link to open it.";
