@@ -388,3 +388,25 @@ fn a_read_only_library_opens_nothing(cx: &mut TestAppContext) {
     open_paths(cx, &window, vec![todo]);
     assert!(notes(cx, &window).is_empty());
 }
+
+#[gpui_kit::test]
+fn typing_that_starts_while_the_file_is_being_read_is_kept(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let (id, path) = f.linked("plan.md", b"Plan\nflights");
+    let (cx, window, _) = window_on(cx, f.opened());
+    window.update_in(cx, |w, window, cx| w.open_note(&id, false, window, cx));
+    cx.run_until_parked();
+    let live = window.read_with(cx, |w, cx| w.note_view().read(cx).live_note().cloned()).expect("the note opens to edit");
+    change_outside(&path, b"Plan\nhotel booked by phone");
+    window.update_in(cx, |w, window, cx| {
+        w.check_open_file(window, cx);
+        live.update(cx, |live, cx| {
+            let end = live.text().len();
+            live.set_selection(end..end, cx);
+            live.type_text(" and a car", cx);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(shown_text(cx, &window), "Plan\nflights and a car", "the read that finished after the typing is not shown");
+    assert_eq!(toast(cx, &window), None);
+}
