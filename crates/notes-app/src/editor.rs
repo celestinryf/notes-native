@@ -68,6 +68,7 @@ pub const EMPTY_SUB: &str = "Pick a note from the list, or start a new one.";
 pub const NO_FOLDER: &str = "No folder";
 pub const TITLE_PLACEHOLDER: &str = "Untitled";
 pub const VIEWER_ONLY_SWITCH: &str = "This file is shown as it is; it has no Markdown view to switch to.";
+pub const PLAIN_PLACEHOLDER: &str = "Plain text.";
 pub const PLAIN_TEXT_SWITCH: &str = "This is a plain-text file, so it is edited as the text it is.";
 pub const SHOW_SOURCE: &str = "Show Markdown source";
 pub const SHOW_RENDERED: &str = "Back to the rendered view";
@@ -463,6 +464,7 @@ pub struct NoteView {
     source: Entity<EditorState>,
     front: TextDecorationCollection,
     shows_source: bool,
+    plain: bool,
     rendered: Option<Rc<RenderedNote>>,
     rendered_list: ListState,
     live_note: Option<Entity<LiveNote>>,
@@ -504,6 +506,7 @@ pub struct NoteView {
     learned: usize,
     _edits: Subscription,
     _source: Subscription,
+    _body: Subscription,
     related: Entity<RelatedPanel>,
     _related: Subscription,
 }
@@ -566,6 +569,11 @@ impl NoteView {
                 this.refresh_spelling(cx);
             }
         });
+        let body_edits = cx.subscribe(&body, |this: &mut Self, _, event: &InputEvent, cx| {
+            if this.plain && matches!(event, InputEvent::Change) {
+                this.edited(cx);
+            }
+        });
         let observed = cx.observe(&source, |this: &mut Self, _, cx| {
             this.show_spelling(cx);
             cx.notify();
@@ -593,6 +601,7 @@ impl NoteView {
             source,
             front,
             shows_source: false,
+            plain: false,
             rendered: None,
             rendered_list: rendered_list(),
             live_note: None,
@@ -639,6 +648,7 @@ impl NoteView {
             learned: 0,
             _edits: edits,
             _source: observed,
+            _body: body_edits,
             related,
             _related: related_events,
         };
@@ -806,6 +816,7 @@ impl NoteView {
                 selection.start.min(selection.end)..selection.start.max(selection.end)
             }
             None if self.shows_source => self.source.read(cx).selected_range(),
+            None if self.plain => self.body.read(cx).selected_range(),
             None => 0..0,
         }
     }
@@ -843,6 +854,7 @@ impl NoteView {
     pub fn text_now(&self, cx: &App) -> String {
         match &self.live_note {
             Some(live) => live.read(cx).text().to_owned(),
+            None if self.plain => self.body.read(cx).value().to_string(),
             None => self.source.read(cx).value().to_string(),
         }
     }
@@ -900,9 +912,10 @@ impl NoteView {
         self.counting = None;
         let renders = note.as_deref().is_some_and(|n| self.renders(n));
         self.shows_source = !renders && note.as_deref().is_some_and(uses_source);
+        self.plain = note.as_deref().is_some_and(is_text_note);
         let writable = note.as_deref().is_some_and(|n| self.can_edit(n));
         let live = renders && writable;
-        self.editable = (self.shows_source || live) && writable;
+        self.editable = (self.shows_source || live || self.plain) && writable;
         self.live_note = None;
         self._live_note = None;
         self._live_requests = None;
@@ -933,7 +946,10 @@ impl NoteView {
             }));
             self._live_caret = Some(cx.observe(&entity, |_: &mut Self, _, cx| cx.notify()));
             self.live_note = Some(entity);
-            self.body.update(cx, |body, cx| body.set_value(String::new(), window, cx));
+            self.body.update(cx, |body, cx| {
+                body.set_readonly(true, cx);
+                body.set_value(String::new(), window, cx);
+            });
             self.source.update(cx, |source, cx| {
                 source.set_readonly(true, cx);
                 source.set_value(String::new(), window, cx);
@@ -944,7 +960,10 @@ impl NoteView {
             let rendered = RenderedNote::new(text.clone(), |names| library.borrow().store.resolve_wiki_links(&id, names));
             self.rendered_list.reset(rendered.blocks.len());
             self.rendered = Some(Rc::new(rendered));
-            self.body.update(cx, |body, cx| body.set_value(String::new(), window, cx));
+            self.body.update(cx, |body, cx| {
+                body.set_readonly(true, cx);
+                body.set_value(String::new(), window, cx);
+            });
             self.source.update(cx, |source, cx| {
                 source.set_readonly(true, cx);
                 source.set_value(String::new(), window, cx);
@@ -957,9 +976,17 @@ impl NoteView {
                 source.set_value(text.clone(), window, cx);
                 source.set_readonly(!editable, cx);
             });
-            self.body.update(cx, |body, cx| body.set_value(String::new(), window, cx));
+            self.body.update(cx, |body, cx| {
+                body.set_readonly(true, cx);
+                body.set_value(String::new(), window, cx);
+            });
         } else {
-            self.body.update(cx, |body, cx| body.set_value(text.clone(), window, cx));
+            let editable = self.editable;
+            self.body.update(cx, |body, cx| {
+                body.set_value(text.clone(), window, cx);
+                body.set_readonly(!editable, cx);
+                body.set_placeholder(if editable { PLAIN_PLACEHOLDER } else { "" }, window, cx);
+            });
             self.source.update(cx, |source, cx| {
                 source.set_readonly(true, cx);
                 source.set_value(String::new(), window, cx);
@@ -1148,6 +1175,8 @@ impl NoteView {
             });
         } else if self.shows_source {
             self.source.update(cx, |source, cx| source.set_selected_range(selection.clone(), cx));
+        } else if self.plain {
+            self.body.update(cx, |body, cx| body.set_selected_range(selection.clone(), cx));
         }
         if focused {
             self.focus_body(window, cx);
@@ -1527,6 +1556,9 @@ impl NoteView {
     }
 
     fn edit_source(&mut self, window: &mut Window, cx: &mut Context<Self>, edit: impl FnOnce(&str, &Range<usize>) -> Option<Edit>) -> bool {
+        if self.editable && self.plain {
+            return self.edit_plain(window, cx, edit);
+        }
         if !self.editable || !self.shows_source {
             return false;
         }
@@ -1539,6 +1571,20 @@ impl NoteView {
             source.set_selected_range(edit.range.clone(), cx);
             source.replace(edit.text, window, cx);
             source.set_selected_range(edit.selection, cx);
+        });
+        true
+    }
+
+    fn edit_plain(&mut self, window: &mut Window, cx: &mut Context<Self>, edit: impl FnOnce(&str, &Range<usize>) -> Option<Edit>) -> bool {
+        let (text, selection) = {
+            let body = self.body.read(cx);
+            (body.value(), body.selected_range())
+        };
+        let Some(edit) = edit(&text, &selection) else { return false };
+        self.body.update(cx, |body, cx| {
+            body.set_selected_range(edit.range.clone(), cx);
+            body.replace(edit.text, window, cx);
+            body.set_selected_range(edit.selection, cx);
         });
         true
     }
@@ -1667,8 +1713,8 @@ impl NoteView {
     }
 
     fn continue_list(&mut self, _: &ContinueList, window: &mut Window, cx: &mut Context<Self>) {
-        let markdown = self.note.as_deref().is_some_and(is_markdown_note);
-        if !markdown || !self.edit_source(window, cx, source_edit::continue_list) {
+        let lists = self.plain || self.note.as_deref().is_some_and(is_markdown_note);
+        if !lists || !self.edit_source(window, cx, source_edit::continue_list) {
             cx.propagate();
         }
     }
@@ -1867,7 +1913,17 @@ impl NoteView {
                 .child(Editor::new(&self.source).with_line_number_renderer(Gutter::of(t)))
                 .into_any_element();
         }
-        div().size_full().font_family(FONT_SANS).text_size(EDITOR_FONT).line_height(relative(BODY_LINE_HEIGHT)).text_color(t.fg).child(Textarea::new(&self.body)).into_any_element()
+        div()
+            .size_full()
+            .font_family(FONT_SANS)
+            .text_size(EDITOR_FONT)
+            .line_height(relative(BODY_LINE_HEIGHT))
+            .text_color(t.fg)
+            .when(self.plain && self.editable, |body| {
+                body.key_context(SOURCE_CONTEXT).on_action(cx.listener(Self::indent)).on_action(cx.listener(Self::outdent)).on_action(cx.listener(Self::continue_list))
+            })
+            .child(Textarea::new(&self.body))
+            .into_any_element()
     }
 
     fn open_note(&self, note: &Note, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
