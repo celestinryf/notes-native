@@ -245,19 +245,36 @@ fn ctrl_n_twice_makes_two_notes_in_two_tabs(cx: &mut TestAppContext) {
     }
 }
 
+fn menu_new_note(cx: &mut VisualTestContext) {
+    cx.dispatch_action(notes_app::app_menu::RunCommand { id: "new-note".into() });
+    cx.run_until_parked();
+}
+
 #[gpui_kit::test]
-fn ctrl_n_does_nothing_while_the_palette_or_a_dialog_is_open(cx: &mut TestAppContext) {
+fn ctrl_n_and_the_menu_do_nothing_while_the_palette_or_a_dialog_is_open(cx: &mut TestAppContext) {
     let f = Fixture::new(Kind::Library);
+    let plan = f.note("Plan", "flights");
     let (cx, window) = window_on(cx, f.opened());
-    window.update_in(cx, |w, window, cx| w.open_palette(window, cx));
+    window.update_in(cx, |w, window, cx| w.open_note(&plan, false, window, cx));
     cx.run_until_parked();
+    let opens: [(&str, fn(&mut NotesWindow, &mut gpui_kit::Window, &mut gpui_kit::Context<NotesWindow>)); 4] = [
+        ("the palette", |w, window, cx| w.open_palette(window, cx)),
+        ("Settings", |w, window, cx| w.open_settings(window, cx)),
+        ("the Library dialog", |w, window, cx| w.open_library(window, cx)),
+        ("Note history", |w, window, cx| w.open_note_history(window, cx)),
+    ];
+    for (name, show) in opens {
+        window.update_in(cx, |w, window, cx| show(w, window, cx));
+        cx.run_until_parked();
+        new_note(cx);
+        menu_new_note(cx);
+        assert_eq!(notes(cx, &window).len(), 1, "no note behind {name}");
+        keys(cx, "escape");
+    }
     new_note(cx);
-    assert!(notes(cx, &window).is_empty(), "not from the palette");
-    keys(cx, "escape");
-    window.update_in(cx, |w, window, cx| w.open_settings(window, cx));
-    cx.run_until_parked();
-    new_note(cx);
-    assert!(notes(cx, &window).is_empty(), "not behind Settings");
+    assert_eq!(notes(cx, &window).len(), 2, "Ctrl+N works once they are closed");
+    menu_new_note(cx);
+    assert_eq!(notes(cx, &window).len(), 3, "and so does the menu item");
 }
 
 #[gpui_kit::test]
@@ -297,6 +314,7 @@ fn a_save_that_fails_keeps_the_text_and_the_new_note_still_opens(cx: &mut TestAp
     new_note(cx);
     let made = the_new_one(cx, &window, &before);
     assert_eq!(current(cx, &window).as_deref(), Some(made.id.as_str()), "the new note opens");
+    assert_eq!(toast(cx, &window).as_deref(), Some("Your typing could not be saved yet. It is still in the note."), "the failed save is told");
     let file = before.iter().find(|n| n.id == plan).and_then(|n| n.file_path.clone()).expect("a vault note has a file");
     assert_eq!(std::fs::read_to_string(&file).expect("the file"), "flights", "the save was refused");
     f.faults.file_writes.store(false, Ordering::SeqCst);
@@ -319,9 +337,7 @@ fn a_create_that_fails_names_the_reason_and_leaves_no_empty_tab(cx: &mut TestApp
     assert_eq!(notes(cx, &window).len(), 1, "no note is made");
     assert_eq!(tab_count(cx, &window), 1, "no empty tab is left behind");
     assert_eq!(current(cx, &window).as_deref(), Some(plan.as_str()));
-    let shown = toast(cx, &window).expect("a toast");
-    assert!(shown.starts_with(&not_created_message("")), "{shown}");
-    assert!(shown.len() > not_created_message("").len(), "the toast gives the reason: {shown}");
+    assert_eq!(toast(cx, &window), Some(not_created_message("EPERM: locked")), "the toast gives the reason");
 }
 
 #[gpui_kit::test]
@@ -390,14 +406,29 @@ fn enter_on_the_create_row_opens_the_note_titled_with_the_caret_in_the_body(cx: 
     cx.run_until_parked();
     type_text(cx, "Trip to Lisbon");
     let palette = window.read_with(cx, |w, _| w.palette().clone());
-    let count = palette.read_with(cx, |p, _| p.items().len());
-    palette.update_in(cx, |p, window, cx| p.choose(count - 1, false, window, cx));
-    cx.run_until_parked();
+    assert_eq!(palette.read_with(cx, |p, _| p.items().iter().map(Item::id).collect::<Vec<_>>()), [CREATE_ID], "the only row, so Enter takes it");
+    keys(cx, "enter");
     let made = notes(cx, &window).into_iter().find(|n| n.title == "Trip to Lisbon").expect("the note is titled");
     assert_eq!(current(cx, &window).as_deref(), Some(made.id.as_str()));
+    assert_eq!(tab_count(cx, &window), 1, "in a new tab");
     let view = view_of(cx, &window);
     let body = view.read_with(cx, |v, cx| v.live_note().map(|live| live.read(cx).focus_handle(cx)));
     let body = body.expect("the body opens to edit");
     assert!(cx.update(|window, _| body.is_focused(window)), "the caret is in the body");
     assert_eq!(title_field(cx, &window), "Trip to Lisbon");
+}
+
+#[gpui_kit::test]
+fn enter_before_the_search_answers_uses_the_whole_typed_text(cx: &mut TestAppContext) {
+    let f = Fixture::new(Kind::Library);
+    f.note("Plan", "flights");
+    let (cx, window) = window_on(cx, f.opened());
+    window.update_in(cx, |w, window, cx| w.open_palette(window, cx));
+    cx.run_until_parked();
+    type_text(cx, "Trip to Lisbo");
+    let palette = window.read_with(cx, |w, _| w.palette().clone());
+    palette.update_in(cx, |p, window, cx| p.set_query("Trip to Lisbon", window, cx));
+    keys(cx, "enter");
+    let titles: Vec<String> = notes(cx, &window).iter().map(|n| n.title.clone()).collect();
+    assert!(titles.contains(&"Trip to Lisbon".to_owned()), "{titles:?}");
 }

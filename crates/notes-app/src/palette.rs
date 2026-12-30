@@ -371,11 +371,12 @@ impl Palette {
 
     pub fn choose(&mut self, i: usize, new_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = self.items.get(i).cloned() else { return };
+        let typed = query_of(&self.query(cx)).to_owned();
         self.close(false, window, cx);
         match item {
             Item::Command(c) => cx.emit(PaletteEvent::Run(c.id)),
             Item::Note(n) => cx.emit(PaletteEvent::OpenNote { id: n.id, new_tab }),
-            Item::Create { text, .. } => cx.emit(PaletteEvent::Create(text)),
+            Item::Create { text, .. } => cx.emit(PaletteEvent::Create(if typed.is_empty() { text } else { typed })),
         }
     }
 

@@ -10,6 +10,7 @@ use notes_core::store::{NoteInput, Tags};
 use notes_core::text::derive_title;
 
 use super::NotesWindow;
+use super::dashboards::NOT_SAVED;
 use crate::confirm_dialog::{ConfirmDialog, Question};
 use crate::menu::{Menu, MenuEvent, Place};
 use crate::note_history::UNDO;
@@ -160,10 +161,12 @@ impl NotesWindow {
     }
 
     pub fn new_note(&mut self, title: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.library.borrow().is_writable() {
+        if !self.library.borrow().is_writable() || self.dialog_open(cx) || self.menu.read(cx).is_open() {
             return;
         }
-        self.note_view.update(cx, |view, cx| view.flush(cx));
+        if !self.note_view.update(cx, |view, cx| view.flush(cx)) {
+            self.show_toast(NOT_SAVED, None, cx);
+        }
         let mut view = self.sidebar.read(cx).view().clone();
         if view == View::Trash {
             view = View::All;
