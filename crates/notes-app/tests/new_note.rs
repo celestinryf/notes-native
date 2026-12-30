@@ -213,6 +213,34 @@ fn a_new_note_takes_on_the_view_it_was_made_in(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn ctrl_n_on_a_folder_dashboard_opens_the_note_in_that_folder(cx: &mut TestAppContext) {
+    let f = Fixture::new(Kind::Library);
+    let work = f.folder("Work");
+    let (cx, window) = window_on(cx, f.opened());
+    window.update_in(cx, |w, window, cx| w.open_dashboard(&work, window, cx));
+    cx.run_until_parked();
+    assert!(window.read_with(cx, |w, cx| w.dashboard().read(cx).is_open()), "the dashboard shows");
+    new_note(cx);
+    let made = notes(cx, &window).into_iter().next().expect("a note");
+    assert_eq!(made.folder_id.as_deref(), Some(work.as_str()));
+    assert!(!window.read_with(cx, |w, cx| w.dashboard().read(cx).is_open()), "the dashboard gives way");
+    assert_eq!(current(cx, &window).as_deref(), Some(made.id.as_str()));
+    assert!(title_focused(cx, &window), "the caret is in the title");
+}
+
+#[gpui_kit::test]
+fn a_new_note_in_a_home_library_gets_its_file_in_the_notes_folder(cx: &mut TestAppContext) {
+    let f = Fixture::new(Kind::Home);
+    let (cx, window) = window_on(cx, f.opened());
+    new_note(cx);
+    let made = notes(cx, &window).into_iter().next().expect("a note");
+    let file = PathBuf::from(made.file_path.clone().expect("a home note has a file"));
+    assert!(file.starts_with(f.dir.path().join("Notes")), "{}", file.display());
+    assert!(file.is_file(), "written to disk");
+    assert!(title_focused(cx, &window));
+}
+
+#[gpui_kit::test]
 fn a_typed_filter_is_cleared_so_the_new_row_shows(cx: &mut TestAppContext) {
     let f = Fixture::new(Kind::Library);
     f.note("Plan", "flights");
@@ -278,7 +306,7 @@ fn ctrl_n_and_the_menu_do_nothing_while_the_palette_or_a_dialog_is_open(cx: &mut
 }
 
 #[gpui_kit::test]
-fn the_open_note_is_saved_first(cx: &mut TestAppContext) {
+fn the_open_notes_typing_is_saved_when_a_new_note_opens(cx: &mut TestAppContext) {
     let f = Fixture::new(Kind::Library);
     let plan = f.note("Plan", "flights");
     let (cx, window) = window_on(cx, f.opened());
@@ -362,6 +390,10 @@ fn a_read_only_library_offers_neither_the_button_nor_the_command(cx: &mut TestAp
     assert_eq!(lookup("new-note", &facts).map(|(_, ok)| ok), Some(false));
     new_note(cx);
     assert_eq!(notes(cx, &window).len(), 1, "Ctrl+N does nothing");
+    window.update_in(cx, |w, window, cx| w.new_note(Some("Trip"), window, cx));
+    cx.run_until_parked();
+    assert_eq!(notes(cx, &window).len(), 1, "nor does a direct call");
+    assert_eq!(toast(cx, &window), None, "and it says nothing");
 }
 
 fn command_facts() -> Facts {
