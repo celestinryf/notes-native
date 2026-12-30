@@ -1,5 +1,5 @@
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -185,6 +185,14 @@ impl Disk for FaultyDisk {
             return Err(refused());
         }
         if self.0.file_writes.load(Ordering::SeqCst) { Err(refused()) } else { RealDisk.write_in_place(file, bytes) }
+    }
+
+    fn copy_aside(&self, from: &Path, dir: &Path) -> io::Result<PathBuf> {
+        if self.0.file_writes.load(Ordering::SeqCst) { Err(refused()) } else { RealDisk.copy_aside(from, dir) }
+    }
+
+    fn move_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if self.0.refuses(to) { Err(refused()) } else { RealDisk.move_new(from, to) }
     }
 
     fn create_new(&self, file: &Path, bytes: &[u8]) -> io::Result<()> {

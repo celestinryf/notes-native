@@ -84,6 +84,7 @@ fn an_empty_query_keeps_notes_app_menu_order() {
             "Divider",
             "Formula",
             "Picture",
+            "Attach files…",
             "Today's date",
             "Link to a note"
         ]

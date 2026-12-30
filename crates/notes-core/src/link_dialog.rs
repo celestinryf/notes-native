@@ -161,7 +161,16 @@ fn leaf_around<'a>(blocks: &'a [Block], at: &Range<usize>) -> Option<&'a Block> 
 }
 
 fn atomic(kind: &InlineKind) -> bool {
-    matches!(kind, InlineKind::Code { .. } | InlineKind::Image { .. } | InlineKind::WikiLink { .. } | InlineKind::Math { .. } | InlineKind::Html { .. } | InlineKind::EscapedDollar)
+    matches!(
+        kind,
+        InlineKind::Code { .. }
+            | InlineKind::Image { .. }
+            | InlineKind::WikiLink { .. }
+            | InlineKind::Math { .. }
+            | InlineKind::Html { .. }
+            | InlineKind::TagBreak
+            | InlineKind::EscapedDollar
+    )
 }
 
 fn widen(list: &[Inline], at: &mut Range<usize>) -> bool {
@@ -171,7 +180,8 @@ fn widen(list: &[Inline], at: &mut Range<usize>) -> bool {
         let overlaps = r.start < at.end && at.start < r.end;
         let inside = at.start <= r.start && r.end <= at.end;
         let holds = r.start <= at.start && at.end <= r.end;
-        let grow = overlaps && !inside && (!holds || atomic(&inline.kind)) && !matches!(inline.kind, InlineKind::Text { .. });
+        let in_tag = matches!(inline.kind, InlineKind::Tag { .. }) && inline.marks.iter().any(|m| m.start < at.end && at.start < m.end);
+        let grow = overlaps && !inside && (!holds || in_tag || atomic(&inline.kind)) && !matches!(inline.kind, InlineKind::Text { .. });
         if grow {
             *at = at.start.min(r.start)..at.end.max(r.end);
             moved = true;

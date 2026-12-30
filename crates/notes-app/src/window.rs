@@ -10,7 +10,9 @@ use gpui_kit::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Result, Role, ScrollHandle, SharedString, Size, Stateful, Subscription, Task, TestSupportExt as _,
     TitlebarOptions, Toggled, Window, WindowAppearance, WindowBounds, WindowControlArea, WindowOptions, canvas, div, linear_color_stop, linear_gradient, point, px, size, svg,
 };
+use notes_core::attachments::is_attachment_link;
 use notes_core::control::{News, note_row_of};
+use notes_core::crash::CrashNews;
 use notes_core::dates::Dates;
 use notes_core::github::GithubStatus;
 use notes_core::links::{is_openable_link, new_note_name, wiki_link_label, wiki_link_name};
@@ -19,6 +21,7 @@ use notes_core::panes::Pane;
 use notes_core::sorting::SortKey;
 use notes_core::store::NoteInput;
 use notes_core::store::{FolderNode, ListOpts};
+use notes_core::tag_edit::Format;
 use notes_core::text::derive_title;
 use serde_json::json;
 
@@ -61,11 +64,15 @@ use crate::theme::{
 };
 use crate::toast::{Action, Toast};
 
+mod crash_notice;
 mod dashboards;
 mod note_actions;
+mod save_html;
 
-pub use dashboards::NOT_SAVED;
+pub use crash_notice::{CLOSED_UNEXPECTEDLY, SHOW_DETAILS, tells_of_crash};
+pub use dashboards::{NOT_RECORDED, NOT_SAVED};
 pub use note_actions::{FileCall, FileCalls, MENU_LABEL, NOT_COPIED, NOT_MOVED};
+pub use save_html::{has_text_to_share, html_failed_message, saved_html_message, with_html_ending};
 
 pub const TITLE: &str = "Notes";
 pub const CONTROL_READ_ONLY: &str = "This library is open read-only, so it cannot be changed.";
@@ -212,6 +219,7 @@ pub struct NotesWindow {
     more_bounds: Option<Bounds<Pixels>>,
     more_wanted: bool,
     files: FileCalls,
+    crashes: Option<CrashNews>,
     dates: Dates,
     tabs: Tabs,
     tab_scroll: ScrollHandle,
@@ -228,6 +236,7 @@ pub struct NotesWindow {
     over_float: bool,
     peek_timer: Option<Task<()>>,
     sign_in_notice_waits: bool,
+    opened_not_saved: bool,
     _appearance: Subscription,
     _view: Subscription,
     _open: Subscription,
@@ -322,7 +331,7 @@ impl NotesWindow {
                 return;
             }
             System::reassert_on_top(window, cx);
-            if this.sign_in_notice_waits {
+            if !this.notice_crash(cx) && this.sign_in_notice_waits {
                 this.notice_sign_in_stopped(cx);
             }
             this.sync_in_background(SYNC_ON_SHOW_MS, cx);
@@ -341,7 +350,7 @@ impl NotesWindow {
             LiveRequest::Follow(target) => this.follow_link(target.clone(), window, cx),
             LiveRequest::Notice(message) => this.show_toast(*message, None, cx),
             LiveRequest::Toast(message) => this.show_toast(message.clone(), None, cx),
-            LiveRequest::Picture(_) | LiveRequest::PickPicture => {}
+            LiveRequest::Picture(_) | LiveRequest::PickPicture | LiveRequest::AttachFiles => {}
             LiveRequest::Created(message) => {
                 this.note_list.update(cx, |list, cx| list.refresh(cx));
                 this.note_view.update(cx, |view, cx| view.refresh_links(cx));
@@ -407,6 +416,7 @@ impl NotesWindow {
             more_bounds: None,
             more_wanted: false,
             files: Rc::new(FileCall::run),
+            crashes: None,
             dates: Dates::system(),
             tabs,
             tab_scroll: ScrollHandle::new(),
@@ -423,6 +433,7 @@ impl NotesWindow {
             over_float: false,
             peek_timer: None,
             sign_in_notice_waits: false,
+            opened_not_saved: false,
             _appearance: appearance,
             _view: view,
             _open: open,
@@ -739,12 +750,14 @@ impl NotesWindow {
         self.tabs.place(id, new_tab);
         self.hide_dashboard(cx);
         self.tabs_changed(window, cx);
+        self.record_opened(cx);
     }
 
     pub fn show_tab(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let hidden = i < self.tabs.len() && self.hide_dashboard(cx);
         if self.tabs.show(i) != Show::Nothing || hidden {
             self.tabs_changed(window, cx);
+            self.record_opened(cx);
         }
     }
 
@@ -766,6 +779,7 @@ impl NotesWindow {
         if self.tabs.cycle(step) != Show::Nothing {
             self.hide_dashboard(cx);
             self.tabs_changed(window, cx);
+            self.record_opened(cx);
         }
     }
 
@@ -796,7 +810,9 @@ impl NotesWindow {
             self.switch_view(window, cx);
         } else if id == Some("historyBtn") {
             self.open_note_history(window, cx);
-        } else if let Some(id) = id {
+        } else if id == Some("attachBtn") {
+            self.act(Act::AttachFiles, window, cx);
+        } else if let Some(id) = id.filter(|id| *id != "underline" || self.note_view.read(cx).body_is_focused(window, cx)) {
             self.run_command(id, window, cx);
         } else {
             return;
@@ -830,7 +846,9 @@ impl NotesWindow {
             palette_open: self.palette.read(cx).is_open(),
             switches_view: !self.dashboard.read(cx).is_open() && self.note_view.read(cx).switches_view(),
             shows_source: self.note_view.read(cx).shows_markdown_source(),
+            attaches: !self.dashboard.read(cx).is_open() && self.note_view.read(cx).is_editable(),
             code_at_caret: !self.dashboard.read(cx).is_open() && self.note_view.read(cx).has_code_at_caret(cx),
+            takes_formats: !self.dashboard.read(cx).is_open() && self.note_view.read(cx).takes_formats(),
             folders,
             tags: sidebar.tags().iter().map(|tag| tag.tag.clone()).collect(),
             history_on: self.library.borrow().is_writable() && self.library_dialog.read(cx).status().is_some_and(|s| s.enabled && s.available != Some(false)),
@@ -842,6 +860,7 @@ impl NotesWindow {
             pinned: self.pinned_now(cx),
             note_changes: self.pinned_now(cx).is_some(),
             note_file: self.current_note(cx).is_some_and(|n| !n.is_trashed() && n.file_path.as_deref().is_some_and(|p| !p.is_empty())),
+            shares_text: note.as_ref().is_some_and(|n| n.shares_text),
             trash_label: self.current_note(cx).map(|n| self.trash_label_of(&n)).unwrap_or_default(),
             in_trash: self.trashed_now(cx),
             file_manager: crate::note_menu::file_manager_name(self.os),
@@ -885,13 +904,21 @@ impl NotesWindow {
             Act::Sync => self.sync_now(cx),
             Act::NoteHistory => self.open_note_history(window, cx),
             Act::Bot => self.toggle_bot(window, cx),
+            Act::AttachFiles => {
+                if !self.dashboard.read(cx).is_open() {
+                    self.note_view.update(cx, |view, cx| view.attach_files(window, cx));
+                }
+            }
             Act::CopyCode => self.note_view.update(cx, |view, cx| view.copy_code_at_caret(cx)),
+            Act::Underline => self.note_view.update(cx, |view, cx| view.format(Format::Underline, window, cx)),
+            Act::Highlight => self.note_view.update(cx, |view, cx| view.format(Format::Highlight, window, cx)),
+            Act::TextColor => self.open_color_menu(window, cx),
             Act::KeepOut => {
                 if let Some(note) = self.current_note(cx) {
                     self.set_keep_out(&note.id, !note.keep_out_of_history, true, cx);
                 }
             }
-            Act::Pin | Act::Duplicate | Act::CopyName | Act::CopyPath | Act::Reveal | Act::OpenFile | Act::Trash | Act::Restore | Act::Destroy => {
+            Act::Pin | Act::Duplicate | Act::CopyName | Act::CopyPath | Act::Reveal | Act::OpenFile | Act::Trash | Act::Restore | Act::Destroy | Act::SaveHtml => {
                 let Some(id) = self.current_id(cx).map(str::to_owned) else { return };
                 let action = match act {
                     Act::Pin => "pinBtn",
@@ -902,6 +929,7 @@ impl NotesWindow {
                     Act::OpenFile => "fileOpenBtn",
                     Act::Restore => "restoreBtn",
                     Act::Destroy => "destroyBtn",
+                    Act::SaveHtml => "share-html",
                     _ => "deleteBtn",
                 };
                 self.note_action(action, &id, window, cx);
@@ -1244,6 +1272,8 @@ impl NotesWindow {
                     }
                     self.scope_list_to(&id, cx);
                     self.open_note(&id, false, window, cx);
+                } else if is_attachment_link(&href) {
+                    self.open_attachment(&href, cx);
                 } else if is_openable_link(&href) {
                     cx.open_url(&href);
                 }

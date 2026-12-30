@@ -1,5 +1,6 @@
-mod emphasis;
+pub(crate) mod emphasis;
 mod rules;
+mod tags;
 mod tree;
 
 use std::ops::Range;
@@ -10,6 +11,7 @@ use markdown_it::MarkdownIt;
 use crate::front_matter::split_front_matter;
 
 pub use rules::{is_spaced_image_path, spaced_image_dest};
+pub use tags::{Rgba, TagStyle, tagged_text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Align {
@@ -63,6 +65,8 @@ pub enum InlineKind {
     Math { latex: String, display: bool },
     EscapedDollar,
     Html { html: String },
+    Tag { style: TagStyle },
+    TagBreak,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,6 +145,12 @@ pub fn parse(note: &str) -> Vec<Block> {
     for b in &mut blocks {
         b.remap(&place);
     }
+    blocks
+}
+
+pub fn parse_with_tags(note: &str) -> Vec<Block> {
+    let mut blocks = parse(note);
+    tags::pair_in_blocks(&mut blocks);
     blocks
 }
 

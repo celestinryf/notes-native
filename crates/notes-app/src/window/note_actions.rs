@@ -3,22 +3,26 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::{App, ClipboardItem, Context, Entity, Window};
+use gpui_kit::{App, ClipboardItem, Context, Entity, Window, point};
 use notes_core::files::file_name_of;
 use notes_core::model::Note;
+use notes_core::tag_edit::Format;
 use notes_core::text::derive_title;
+use notes_core::themes::TEXT_COLORS;
 
-use super::NotesWindow;
+use super::{NotesWindow, has_text_to_share};
 use crate::confirm_dialog::{ConfirmDialog, Question};
-use crate::menu::{Menu, MenuEvent, Place};
+use crate::menu::{GAP, Menu, MenuEvent, MenuItem, Place};
 use crate::note_history::UNDO;
 use crate::note_menu::{
     self, DELETED, DUPLICATED, MenuFacts, PINNED, RESTORED, TrashSide, UNPINNED, copied_message, destroy_question, emptied_message, empty_question, menu_groups, opens_itself,
-    shown_instead, system_bin, trashed_message,
+    shown_in_folder, shown_instead, system_bin, trashed_message,
 };
+use crate::theme::{Color, readable_on};
 use crate::toast::Action;
 
 pub const MENU_LABEL: &str = "More actions";
+pub const COLOR_LABEL: &str = "Text colour";
 pub const NOT_MOVED: &str = "Your typing could not be saved, so the note was not moved.";
 pub const NOT_COPIED: &str = "Your typing could not be saved, so the note was not copied.";
 
@@ -66,6 +70,7 @@ impl NotesWindow {
             from_band,
             vault_id: note.vault_id.clone(),
             file_path: note.file_path.clone(),
+            shares_text: has_text_to_share(note),
             history: !trashed && !matches!(note.file_kind.as_deref(), Some("pdf" | "docx")),
             keep_out: (writable && !trashed && (note.file_path.is_none() || note.file_kind.as_deref() == Some("text"))).then_some(note.keep_out_of_history),
         }
@@ -82,6 +87,19 @@ impl NotesWindow {
         }
         let marked = self.menu_note.clone().filter(|_| from_list);
         self.note_list.update(cx, |list, cx| list.set_menu_for(marked.as_deref(), cx));
+        cx.notify();
+    }
+
+    pub fn open_color_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.tabs.current().map(str::to_owned) else { return };
+        let view = self.note_view.read(cx);
+        let place = view.selection_place(cx).map_or_else(|| window.bounds().size.center(), |b| point(b.left(), b.bottom() + GAP));
+        self.note_view.update(cx, |view, cx| view.focus_body(window, cx));
+        let raised = self.theme.raised;
+        let items = TEXT_COLORS.iter().map(|c| MenuItem { id: c.id, icon: "icons/type.svg", label: c.name.to_owned(), keys: String::new(), danger: false }).collect();
+        let tints = TEXT_COLORS.iter().map(|c| (c.id, readable_on(Color { r: c.rgb[0], g: c.rgb[1], b: c.rgb[2], a: 1.0 }, raised))).collect();
+        self.menu_note = Some(id);
+        self.menu.update(cx, |menu, cx| menu.open_tinted(COLOR_LABEL, vec![items], tints, Place::At(place), window, cx));
         cx.notify();
     }
 
@@ -102,6 +120,7 @@ impl NotesWindow {
             "copyPathBtn" => self.copy_file_info(id, true, cx),
             "fileRevealBtn" => self.reveal_file(id, cx),
             "fileOpenBtn" => self.open_file(id, cx),
+            "share-html" => self.save_note_as_html(id, cx),
             "deleteBtn" => self.trash_note(id, window, cx),
             "restoreBtn" => self.restore_note(id, window, cx),
             "destroyBtn" => self.ask_destroy(id, window, cx),
@@ -116,7 +135,11 @@ impl NotesWindow {
                     self.set_keep_out(&note.id, !note.keep_out_of_history, true, cx);
                 }
             }
-            _ => {}
+            _ => {
+                if let Some(color) = TEXT_COLORS.iter().find(|c| c.id == action && self.tabs.current() == Some(id)) {
+                    self.note_view.update(cx, |view, cx| view.format(Format::Color(*color), window, cx));
+                }
+            }
         }
     }
 
@@ -169,8 +192,8 @@ impl NotesWindow {
         match made {
             Ok(Some(copy)) => {
                 self.notes_changed(cx);
-                self.open_note(&copy.id, false, window, cx);
                 self.show_toast(DUPLICATED, None, cx);
+                self.open_note(&copy.id, false, window, cx);
             }
             Ok(None) => {}
             Err(err) => self.show_toast(format!("Could not duplicate: {}", err.message), None, cx),
@@ -205,6 +228,18 @@ impl NotesWindow {
         }
         (self.files)(FileCall::Reveal(PathBuf::from(path)), cx);
         self.show_toast(shown_instead(self.os), None, cx);
+    }
+
+    pub(super) fn open_attachment(&mut self, href: &str, cx: &mut Context<Self>) {
+        let attachments = self.library.borrow().store.attachments();
+        match attachments.find(href) {
+            Ok(file) if opens_itself(&file.to_string_lossy()) => (self.files)(FileCall::Open(file), cx),
+            Ok(file) => {
+                (self.files)(FileCall::Reveal(file), cx);
+                self.show_toast(shown_in_folder(self.os), None, cx);
+            }
+            Err(message) => self.show_toast(message, None, cx),
+        }
     }
 
     pub fn trash_note(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {

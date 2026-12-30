@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use serde_json::Value;
 
 use crate::model::{self, BUILT_IN_SCHEME, CUSTOM_SCHEME, ColorSeed, CustomColors, Settings};
@@ -168,18 +170,106 @@ fn over(hex: &str, alpha: f64, bg: &str) -> String {
 }
 
 fn luminance(hex: &str) -> f64 {
-    let [r, g, b] = parse(hex).map(|v| {
-        let c = v / 255.0;
-        if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-    });
+    luminance_of(parse(hex))
+}
+
+fn linear(v: f64) -> f64 {
+    let c = v / 255.0;
+    if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+fn luminance_of(rgb: Rgb) -> f64 {
+    weighed(rgb.map(linear))
+}
+
+fn byte_luminance(rgb: [u8; 3]) -> f64 {
+    static LINEAR: LazyLock<[f64; 256]> = LazyLock::new(|| std::array::from_fn(|v| linear(v as f64)));
+    weighed(rgb.map(|v| LINEAR[usize::from(v)]))
+}
+
+fn weighed([r, g, b]: [f64; 3]) -> f64 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 pub fn contrast(a: &str, b: &str) -> f64 {
-    let (x, y) = (luminance(a), luminance(b));
+    ratio(luminance(a), luminance(b))
+}
+
+fn ratio(x: f64, y: f64) -> f64 {
     let (hi, lo) = if x >= y { (x, y) } else { (y, x) };
     (hi + 0.05) / (lo + 0.05)
 }
+
+pub const READABLE: f64 = 4.5;
+const LIGHTNESS_STEPS: u32 = 200;
+
+fn to_hsl(rgb: Rgb) -> [f64; 3] {
+    let [r, g, b] = rgb.map(|v| v / 255.0);
+    let (high, low) = (r.max(g).max(b), r.min(g).min(b));
+    let (light, spread) = ((high + low) / 2.0, high - low);
+    if spread == 0.0 {
+        return [0.0, 0.0, light];
+    }
+    let hue = if high == r {
+        ((g - b) / spread).rem_euclid(6.0)
+    } else if high == g {
+        (b - r) / spread + 2.0
+    } else {
+        (r - g) / spread + 4.0
+    };
+    [hue, spread / (1.0 - (2.0 * light - 1.0).abs()), light]
+}
+
+fn from_hsl([hue, saturation, light]: [f64; 3]) -> [u8; 3] {
+    let spread = (1.0 - (2.0 * light - 1.0).abs()) * saturation;
+    let middle = spread * (1.0 - (hue.rem_euclid(2.0) - 1.0).abs());
+    let rgb = match hue as u8 {
+        0 => [spread, middle, 0.0],
+        1 => [middle, spread, 0.0],
+        2 => [0.0, spread, middle],
+        3 => [0.0, middle, spread],
+        4 => [middle, 0.0, spread],
+        _ => [spread, 0.0, middle],
+    };
+    rgb.map(|v| ((v + light - spread / 2.0) * 255.0).round().clamp(0.0, 255.0) as u8)
+}
+
+pub fn readable(color: [u8; 3], ground: [u8; 3]) -> [u8; 3] {
+    let under = byte_luminance(ground);
+    let reads = |c: [u8; 3]| ratio(byte_luminance(c), under) >= READABLE;
+    if reads(color) {
+        return color;
+    }
+    let [hue, saturation, light] = to_hsl(color.map(f64::from));
+    let away = if under > 0.179 { -1.0 } else { 1.0 };
+    (1..=LIGHTNESS_STEPS)
+        .flat_map(|step| [away, -away].map(|way| light + way * f64::from(step) / f64::from(LIGHTNESS_STEPS)))
+        .map(|light| from_hsl([hue, saturation, light.clamp(0.0, 1.0)]))
+        .find(|c| reads(*c))
+        .unwrap_or(if away < 0.0 { [0; 3] } else { [255; 3] })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextColor {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub rgb: [u8; 3],
+}
+
+impl TextColor {
+    pub fn hex(&self) -> String {
+        to_hex(self.rgb.map(f64::from))
+    }
+}
+
+pub const TEXT_COLORS: [TextColor; 6] = [
+    TextColor { id: "color-red", name: "Red", rgb: [0xc6, 0x28, 0x28] },
+    TextColor { id: "color-orange", name: "Orange", rgb: [0xb4, 0x54, 0x09] },
+    TextColor { id: "color-green", name: "Green", rgb: [0x2e, 0x7d, 0x32] },
+    TextColor { id: "color-blue", name: "Blue", rgb: [0x1d, 0x65, 0xc1] },
+    TextColor { id: "color-purple", name: "Purple", rgb: [0x7b, 0x3f, 0xb5] },
+    TextColor { id: "color-grey", name: "Grey", rgb: [0x6b, 0x6b, 0x6b] },
+];
 
 fn worst_contrast(color: &str, surfaces: &[String]) -> f64 {
     surfaces.iter().map(|s| contrast(color, s)).fold(f64::INFINITY, f64::min)

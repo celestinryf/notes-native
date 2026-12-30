@@ -276,7 +276,14 @@ pub fn is_typing(edit: &Edit) -> bool {
 
 impl History {
     pub fn record(&mut self, before_text: &str, edit: &Edit, before: &Range<usize>) {
-        let typing = is_typing(edit);
+        self.add(before_text, edit, before, is_typing(edit));
+    }
+
+    pub fn record_alone(&mut self, before_text: &str, edit: &Edit, before: &Range<usize>) {
+        self.add(before_text, edit, before, false);
+    }
+
+    fn add(&mut self, before_text: &str, edit: &Edit, before: &Range<usize>, typing: bool) {
         self.redo.clear();
         if let Some(last) = self.undo.last_mut()
             && typing
@@ -297,6 +304,12 @@ impl History {
         });
         if self.undo.len() > UNDO_LIMIT {
             self.undo.remove(0);
+        }
+    }
+
+    pub fn end_typing(&mut self) {
+        if let Some(last) = self.undo.last_mut() {
+            last.typing = false;
         }
     }
 
