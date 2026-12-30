@@ -333,3 +333,57 @@ fn text_notes_app_emptied_because_it_reads_no_xlsm_or_ods_is_read_again_by_the_p
         store.destroy(&id).expect("the note goes");
     }
 }
+
+#[test]
+fn a_linked_text_file_that_changed_is_read_away_from_the_library_and_kept_with_its_time() {
+    let files = Files::new();
+    files.put("todo.txt", b"milk\r\n", 0);
+    let mut store = files.port();
+    let id = link(&mut store, files.at("todo.txt")).id.clone();
+    let watched = store.linked_text_file(&id).expect("a linked text file");
+    assert_eq!(store.document_reader().read(&watched, None), DocumentRead::UpToDate, "nothing changed since it was opened");
+    let file = files.put("todo.txt", b"milk\r\neggs\r\n", 60);
+    match store.document_reader().read(&watched, None) {
+        DocumentRead::Text(text) => assert!(store.take_document_text(&watched, text).expect("kept")),
+        other => panic!("{other:?} is not text"),
+    }
+    assert_eq!(body(&store, &id), ("milk\neggs\n".to_owned(), Some(mtime(&file))));
+    assert_eq!(fs::read(&file).expect("the file"), b"milk\r\neggs\r\n", "reading never writes the file");
+    let watched = store.linked_text_file(&id).expect("still linked");
+    assert_eq!(store.document_reader().read(&watched, None), DocumentRead::UpToDate);
+}
+
+#[test]
+fn a_linked_text_file_that_went_away_or_became_unreadable_says_so() {
+    let files = Files::new();
+    files.put("todo.txt", b"milk\n", 0);
+    let mut store = files.port();
+    let id = link(&mut store, files.at("todo.txt")).id.clone();
+    let watched = store.linked_text_file(&id).expect("a linked text file");
+    files.put("todo.txt", b"\xff\xfe not text", 30);
+    let (_, code, _) = failed(store.document_reader().read(&watched, None));
+    assert_eq!(code, "EENCODING");
+    fs::remove_file(files.at("todo.txt")).expect("removed");
+    assert_eq!(store.document_reader().read(&watched, None), DocumentRead::Missing);
+    assert_eq!(body(&store, &id).0, "milk\n", "the last text is kept");
+}
+
+#[test]
+fn only_a_linked_text_note_that_can_be_edited_is_watched_and_a_stale_read_is_not_taken() {
+    let files = Files::new();
+    files.put("todo.txt", b"milk\n", 0);
+    files.put("report.docx", &docx(&paragraph("words")), 0);
+    let mut store = files.port();
+    let text = link(&mut store, files.at("todo.txt")).id.clone();
+    let report = link(&mut store, files.at("report.docx")).id.clone();
+    assert!(store.linked_text_file(&report).is_none(), "documents are read by their own reader");
+    assert!(store.linked_text_file("no-such-note").is_none());
+    let watched = store.linked_text_file(&text).expect("a linked text file");
+    files.put("todo.txt", b"milk\nbread\n", 60);
+    let DocumentRead::Text(read) = store.document_reader().read(&watched, None) else { panic!("text") };
+    store.update(&text, notes_core::store::NotePatch { body: Some("milk\ntea\n".to_owned()), force: true, ..Default::default() }).expect("saved");
+    assert!(!store.take_document_text(&watched, read).expect("no error"), "the note changed while the file was read");
+    assert_eq!(body(&store, &text).0, "milk\ntea\n");
+    store.trash(&text).expect("trashed");
+    assert!(store.linked_text_file(&text).is_none(), "a trashed note is not watched");
+}

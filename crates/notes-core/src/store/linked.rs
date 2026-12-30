@@ -86,6 +86,9 @@ impl DocumentReader {
     pub fn read(&self, document: &LinkedDocument, tried: Option<f64>) -> DocumentRead {
         let file = Path::new(&document.path);
         let Some(mtime) = mtime_of(&*self.disk, file) else { return DocumentRead::Missing };
+        if document.kind == FileKind::Text {
+            return self.read_plain(file, document.known, mtime);
+        }
         if document.has_text && document.known == Some(mtime) {
             return DocumentRead::UpToDate;
         }
@@ -100,6 +103,19 @@ impl DocumentReader {
             Ok(Some(body)) => DocumentRead::Text(DocumentText { body, mtime }),
             Ok(None) => DocumentRead::NotReadAgain,
             Err(err) => DocumentRead::Failed { mtime, error: err.into() },
+        }
+    }
+}
+
+impl DocumentReader {
+    fn read_plain(&self, file: &Path, known: Option<f64>, mtime: f64) -> DocumentRead {
+        if known == Some(mtime) {
+            return DocumentRead::UpToDate;
+        }
+        match read_text(&*self.disk, file) {
+            Ok(text) if text.mtime == mtime => DocumentRead::Text(DocumentText { body: text.body, mtime }),
+            Ok(_) => DocumentRead::NotReadAgain,
+            Err(error) => DocumentRead::Failed { mtime, error },
         }
     }
 }
@@ -133,6 +149,13 @@ impl Store {
             Some(LinkedDocument { id: n.id.clone(), path, kind, known: n.file_mtime, has_text: !js::trim(&n.body).is_empty() })
         };
         self.library.notes.iter().filter(|n| !n.is_trashed() && n.lock.is_none()).filter_map(|n| document(n)).collect()
+    }
+
+    pub fn linked_text_file(&self, id: &str) -> Option<LinkedDocument> {
+        let n = self.get(id)?;
+        let path = n.file_path.clone().filter(|p| !p.is_empty())?;
+        let linked = n.vault_id.as_deref().is_none_or(str::is_empty) && n.file_kind.as_deref() == Some(FileKind::Text.name());
+        (linked && !n.is_trashed() && n.lock.is_none()).then(|| LinkedDocument { id: n.id.clone(), path, kind: FileKind::Text, known: n.file_mtime, has_text: true })
     }
 
     pub fn take_document_text(&mut self, document: &LinkedDocument, text: DocumentText) -> StoreResult<bool> {
