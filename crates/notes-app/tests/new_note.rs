@@ -273,6 +273,8 @@ fn ctrl_n_twice_makes_two_notes_in_two_tabs(cx: &mut TestAppContext) {
     }
 }
 
+type Show = fn(&mut NotesWindow, &mut gpui_kit::Window, &mut gpui_kit::Context<NotesWindow>);
+
 fn menu_new_note(cx: &mut VisualTestContext) {
     cx.dispatch_action(notes_app::app_menu::RunCommand { id: "new-note".into() });
     cx.run_until_parked();
@@ -285,14 +287,14 @@ fn ctrl_n_and_the_menu_do_nothing_while_the_palette_or_a_dialog_is_open(cx: &mut
     let (cx, window) = window_on(cx, f.opened());
     window.update_in(cx, |w, window, cx| w.open_note(&plan, false, window, cx));
     cx.run_until_parked();
-    let opens: [(&str, fn(&mut NotesWindow, &mut gpui_kit::Window, &mut gpui_kit::Context<NotesWindow>)); 4] = [
+    let opens: [(&str, Show); 4] = [
         ("the palette", |w, window, cx| w.open_palette(window, cx)),
         ("Settings", |w, window, cx| w.open_settings(window, cx)),
         ("the Library dialog", |w, window, cx| w.open_library(window, cx)),
         ("Note history", |w, window, cx| w.open_note_history(window, cx)),
     ];
     for (name, show) in opens {
-        window.update_in(cx, |w, window, cx| show(w, window, cx));
+        window.update_in(cx, show);
         cx.run_until_parked();
         new_note(cx);
         menu_new_note(cx);
