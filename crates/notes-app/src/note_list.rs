@@ -12,7 +12,6 @@ use gpui_kit::{
     canvas, deferred, div, list, px, relative, svg, uniform_list,
 };
 use notes_core::dates::Dates;
-use notes_core::files::{FileKind, FileRef, ext_of, is_plain_text_file, is_table_file, is_web_link_file};
 use notes_core::js;
 use notes_core::menu_commands::shortcut_text;
 use notes_core::search::tokenize;
@@ -196,17 +195,7 @@ pub fn list_opts(view: &View, sort: SortKey, query: Option<&str>) -> ListOpts {
 
 pub fn file_badge(row: &OutlineRow) -> Option<String> {
     let path = row.file_path.as_deref().filter(|_| !row.home)?;
-    let kind = row.file_kind.as_deref().and_then(FileKind::from_name);
-    let file = FileRef { path: Some(path), kind };
-    Some(match kind {
-        Some(FileKind::Docx | FileKind::Sheet | FileKind::Image) => ext_of(path).to_uppercase(),
-        Some(FileKind::Text) if !is_plain_text_file(file) => "Markdown".to_owned(),
-        Some(FileKind::Text) if is_table_file(file) => ext_of(path).to_uppercase(),
-        Some(FileKind::Text) if is_web_link_file(file) => "Web page".to_owned(),
-        Some(FileKind::Text) => crate::editor::language_for(&ext_of(path)).name.to_owned(),
-        Some(other) => other.name().to_uppercase(),
-        None => row.file_kind.clone().unwrap_or_else(|| "file".to_owned()).to_uppercase(),
-    })
+    Some(crate::editor::file_kind_badge(path, row.file_kind.as_deref()))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
