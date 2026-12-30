@@ -83,6 +83,7 @@ mod scenes {
         Empty,
         LongFolder,
         Source,
+        Linked,
         CodeBlocks,
         Spelling,
         Table,
@@ -134,6 +135,9 @@ mod scenes {
         Shot { name: "narrow", library: Library::Sample, size: NARROW, scene: main, pointer: None, switch_view: false, hover: false },
         Shot { name: "source", library: Library::Source, size: FULL, scene: source, pointer: None, switch_view: true, hover: false },
         Shot { name: "code-js", library: Library::Source, size: FULL, scene: code_js, pointer: None, switch_view: false, hover: false },
+        Shot { name: "linked-text-file", library: Library::Linked, size: FULL, scene: linked_text_file, pointer: None, switch_view: false, hover: false },
+        Shot { name: "linked-file-missing", library: Library::Linked, size: FULL, scene: linked_file_missing, pointer: None, switch_view: false, hover: false },
+        Shot { name: "linked-pdf", library: Library::Linked, size: FULL, scene: linked_pdf, pointer: None, switch_view: false, hover: false },
         Shot { name: "code-block", library: Library::CodeBlocks, size: FULL, scene: short_note, pointer: None, switch_view: false, hover: false },
         Shot { name: "code-block-hover", library: Library::CodeBlocks, size: FULL, scene: short_note, pointer: Some(ON_CODE_BLOCK), switch_view: false, hover: false },
         Shot { name: "code-block-copied", library: Library::CodeBlocks, size: FULL, scene: code_block_copied, pointer: Some(ON_CODE_BLOCK), switch_view: false, hover: false },
@@ -440,6 +444,34 @@ mod scenes {
         library
     }
 
+    const TRAIL_TXT: &str =
+        "Trail notes\n\nThe north loop reopened on Saturday. Bring water: the spring at mile four is dry.\n\nMud on the switchbacks below the ridge; the upper meadow is clear.\n";
+
+    fn with_linked_files(dir: &Path, now: i64) -> Value {
+        let mut library = sample_library(now);
+        if let Some(notes) = library["notes"].as_array_mut() {
+            for (id, name, body, kind, bytes) in
+                [("n-trail-txt", "trail.txt", TRAIL_TXT, "text", TRAIL_TXT.as_bytes()), ("n-trail-pdf", "trail map.pdf", "", "pdf", b"%PDF-1.7\n".as_slice())]
+            {
+                let path = dir.join(name);
+                std::fs::write(&path, bytes).expect("the linked file is written");
+                notes.push(json!({
+                    "id": id,
+                    "title": name,
+                    "body": body,
+                    "tags": [],
+                    "folderId": null,
+                    "pinned": false,
+                    "filePath": path.to_string_lossy(),
+                    "fileKind": kind,
+                    "createdAt": now,
+                    "updatedAt": now,
+                }));
+            }
+        }
+        library
+    }
+
     fn with_documents(dir: &Path, now: i64) -> Value {
         let mut library = sample_library(now);
         let files =
@@ -467,6 +499,20 @@ mod scenes {
 
     fn code_js(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         view.open_note("n-trail-js", false, window, cx);
+    }
+
+    fn linked_text_file(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-trail-txt", false, window, cx);
+    }
+
+    fn linked_file_missing(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-trail-txt", false, window, cx);
+        let path = view.library().store.get("n-trail-txt").and_then(|n| n.file_path.clone()).unwrap_or_default();
+        view.note_view().update(cx, |note, cx| note.set_banner(Some(notes_app::open_files::missing_text(&path)), cx));
+    }
+
+    fn linked_pdf(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-trail-pdf", false, window, cx);
     }
 
     fn open_q4_planning(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
@@ -1028,6 +1074,7 @@ mod scenes {
             shot.library,
             Library::Spelling
                 | Library::Source
+                | Library::Linked
                 | Library::CodeBlocks
                 | Library::Vault
                 | Library::RemoteVault
@@ -1160,6 +1207,8 @@ mod scenes {
         write(files.path(), &with_source_files(files.path(), SCENE_NOW));
         let trip = tempfile::tempdir().expect("a scratch folder");
         write(trip.path(), &with_trip_notes(SCENE_NOW));
+        let linked = tempfile::tempdir().expect("a scratch folder");
+        write(linked.path(), &with_linked_files(linked.path(), SCENE_NOW));
         let code = tempfile::tempdir().expect("a scratch folder");
         write(code.path(), &with_code_blocks(SCENE_NOW));
         let table = tempfile::tempdir().expect("a scratch folder");
@@ -1197,6 +1246,7 @@ mod scenes {
                 Library::Empty => empty.path(),
                 Library::LongFolder => long.path(),
                 Library::Source => files.path(),
+                Library::Linked => linked.path(),
                 Library::Spelling => trip.path(),
                 Library::CodeBlocks => code.path(),
                 Library::Table => table.path(),

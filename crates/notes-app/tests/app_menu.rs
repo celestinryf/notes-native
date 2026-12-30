@@ -198,7 +198,19 @@ fn only_notes_commands_and_the_kept_system_items_carry_a_shortcut() {
     let names: Vec<String> = mac_bindings(&live_commands()).into_iter().map(|(_, action)| describe(action.as_ref())).collect();
     assert_eq!(
         names,
-        ["run:settings", "run:new-tab", "run:open-file", "run:close-tab", "run:palette", "run:sidebar", "run:list", "run:sourceBtn", "notes::Quit", "notes::HideOthers", "notes::Minimize"]
+        [
+            "run:settings",
+            "run:new-tab",
+            "run:open-file",
+            "run:close-tab",
+            "run:palette",
+            "run:sidebar",
+            "run:list",
+            "run:sourceBtn",
+            "notes::Quit",
+            "notes::HideOthers",
+            "notes::Minimize"
+        ]
     );
 }
 
