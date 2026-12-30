@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: check-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_PROFILE_DEV_DEBUG: "0"
@@ -42,7 +42,6 @@ jobs:
 
   cross:
     needs: linux
-    if: github.event_name != 'push'
     strategy:
       fail-fast: false
       matrix:
@@ -54,18 +53,28 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
-      - run: node --test tools/parity/source.test.cjs
+      - if: github.event_name != 'push'
+        run: cargo test --workspace --locked
+      - if: github.event_name == 'push'
+        run: cargo test --workspace --locked --no-run
+      - if: github.event_name != 'push'
+        run: node --test tools/parity/source.test.cjs
+      - name: build the gpui-kit driver for the cache
+        if: runner.os == 'Windows' && github.event_name == 'push'
+        run: cargo build -p notes-app --features gpui-kit/driver --locked
       - name: screenshot a real window through the gpui-kit driver
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && github.event_name != 'push'
         timeout-minutes: 10
         shell: bash
         env:
           GPUI_KIT_DRIVER: stdin
           GPUI_KIT_DRIVER_SIZE: 1280x800
         run: printf 'screenshot target/scenes/main-light.png\n' | cargo run -p notes-app --features gpui-kit/driver --locked -- --sample
-      - uses: actions/upload-artifact@v6
+      - if: github.event_name != 'push'
+        uses: actions/upload-artifact@v6
         with:
           name: scenes-${{ matrix.os }}
           path: target/scenes
