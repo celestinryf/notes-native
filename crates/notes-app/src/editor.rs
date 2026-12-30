@@ -1711,8 +1711,8 @@ impl NoteView {
     }
 
     fn continue_list(&mut self, _: &ContinueList, window: &mut Window, cx: &mut Context<Self>) {
-        let markdown = self.note.as_deref().is_some_and(is_markdown_note);
-        if !markdown || !self.edit_source(window, cx, source_edit::continue_list) {
+        let lists = self.plain || self.note.as_deref().is_some_and(is_markdown_note);
+        if !lists || !self.edit_source(window, cx, source_edit::continue_list) {
             cx.propagate();
         }
     }
@@ -1911,7 +1911,17 @@ impl NoteView {
                 .child(Editor::new(&self.source).with_line_number_renderer(Gutter::of(t)))
                 .into_any_element();
         }
-        div().size_full().font_family(FONT_SANS).text_size(EDITOR_FONT).line_height(relative(BODY_LINE_HEIGHT)).text_color(t.fg).child(Textarea::new(&self.body)).into_any_element()
+        div()
+            .size_full()
+            .font_family(FONT_SANS)
+            .text_size(EDITOR_FONT)
+            .line_height(relative(BODY_LINE_HEIGHT))
+            .text_color(t.fg)
+            .when(self.plain && self.editable, |body| {
+                body.key_context(SOURCE_CONTEXT).on_action(cx.listener(Self::indent)).on_action(cx.listener(Self::outdent)).on_action(cx.listener(Self::continue_list))
+            })
+            .child(Textarea::new(&self.body))
+            .into_any_element()
     }
 
     fn open_note(&self, note: &Note, width: Pixels, cx: &mut Context<Self>) -> AnyElement {

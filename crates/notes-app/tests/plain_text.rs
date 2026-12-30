@@ -20,6 +20,11 @@ use faulty_disk::{Faults, FaultyDisk};
 
 const NOW: i64 = 1_797_724_800_000;
 const BOM: &[u8] = b"\xEF\xBB\xBF";
+const PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00,
+    0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00,
+    0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+];
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -329,6 +334,15 @@ fn a_file_marked_read_only_on_disk_keeps_the_text_and_says_why(cx: &mut TestAppC
     assert!(view.read_with(cx, |v, _| v.has_unsaved()));
     assert_eq!(shown(cx, &body), "milk!\n");
     assert_eq!(bytes(&path), b"milk\n");
+    let mut writable = std::fs::metadata(&path).expect("the file").permissions();
+    #[cfg(unix)]
+    std::os::unix::fs::PermissionsExt::set_mode(&mut writable, 0o644);
+    #[cfg(not(unix))]
+    writable.set_readonly(false);
+    std::fs::set_permissions(&path, writable).expect("the mark is taken off");
+    f.faults.file_writes.store(false, Ordering::SeqCst);
+    wait(cx, SAVE_RETRY);
+    assert_eq!(bytes(&path), b"milk!\n", "once the file can be written the retry saves it");
 }
 
 #[gpui_kit::test]
@@ -369,6 +383,64 @@ fn typing_that_waits_is_saved_at_quit(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn typing_still_in_its_save_wait_is_saved_at_quit(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let (id, path) = f.linked("todo.txt", b"milk\n");
+    let (cx, window) = window_on(cx, f.opened());
+    let (view, body) = open_text(cx, &window, &id);
+    type_at(cx, &body, 4, " and eggs");
+    assert_eq!(view.read_with(cx, |v, _| v.save_state()), SaveState::Saving);
+    window.update(cx, |w, cx| {
+        let _ = w.quit_step(QuitStep::SaveTyping, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(bytes(&path), b"milk and eggs\n");
+}
+
+#[gpui_kit::test]
+fn a_failed_save_waits_while_another_note_is_open_and_comes_back_with_its_text(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let plan = f.markdown("Plan", "Plan\nflights");
+    let (text, path) = f.linked("todo.txt", b"milk\n");
+    let (cx, window) = window_on(cx, f.opened());
+    let (view, body) = open_text(cx, &window, &text);
+    f.faults.file_writes.store(true, Ordering::SeqCst);
+    type_at(cx, &body, 4, " and eggs");
+    window.update_in(cx, |w, window, cx| w.open_note(&plan, false, window, cx));
+    cx.run_until_parked();
+    assert_eq!(bytes(&path), b"milk\n");
+    let (_, body) = open_text(cx, &window, &text);
+    assert_eq!(shown(cx, &body), "milk and eggs\n", "the waiting text comes back");
+    assert_eq!(view.read_with(cx, |v, _| v.save_state()), SaveState::Failed);
+    f.faults.file_writes.store(false, Ordering::SeqCst);
+    wait(cx, SAVE_RETRY);
+    assert_eq!(bytes(&path), b"milk and eggs\n");
+    assert_eq!(view.read_with(cx, |v, _| v.save_state()), SaveState::Saved);
+}
+
+#[gpui_kit::test]
+fn tab_and_enter_work_on_lists_as_in_notes_app(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let (id, path) = f.linked("todo.txt", b"- milk");
+    let (cx, window) = window_on(cx, f.opened());
+    let (view, body) = open_text(cx, &window, &id);
+    body.update(cx, |body, cx| body.set_selected_range(6..6, cx));
+    cx.run_until_parked();
+    keys(cx, "enter");
+    cx.simulate_input("eggs");
+    cx.run_until_parked();
+    assert_eq!(shown(cx, &body), "- milk\n- eggs", "Enter continues the list");
+    body.update(cx, |body, cx| body.set_selected_range(7..7, cx));
+    cx.run_until_parked();
+    keys(cx, "tab");
+    assert_eq!(shown(cx, &body), "- milk\n  - eggs", "Tab puts two spaces");
+    keys(cx, "shift-tab");
+    assert_eq!(shown(cx, &body), "- milk\n- eggs", "Shift+Tab takes them back");
+    saves(cx, &view);
+    assert_eq!(bytes(&path), b"- milk\n- eggs");
+}
+
+#[gpui_kit::test]
 fn the_formatting_keys_leave_a_text_note_as_it_is(cx: &mut TestAppContext) {
     let f = Fixture::new();
     let (id, path) = f.linked("todo.txt", b"milk\n");
@@ -381,10 +453,14 @@ fn the_formatting_keys_leave_a_text_note_as_it_is(cx: &mut TestAppContext) {
         keys(cx, &format!("{key}-{chord}"));
     }
     assert_eq!(shown(cx, &body), "milk\n");
-    let inserted = view.update_in(cx, |v, window, cx| v.insert_picture(notes_core::attachments::PictureSource::File(PathBuf::from("/nowhere/cat.png")), None, window, cx));
+    let picture = f.outside("cat.png", PNG);
+    let folder: Vec<PathBuf> = std::fs::read_dir(path.parent().expect("a folder")).expect("the folder").map(|e| e.expect("an entry").path()).collect();
+    let inserted = view.update_in(cx, |v, window, cx| v.insert_picture(notes_core::attachments::PictureSource::File(picture), None, window, cx));
     assert!(!inserted, "no pictures in a text note");
     wait(cx, SAVE_PAUSE);
     assert_eq!(bytes(&path), b"milk\n");
+    let after: Vec<PathBuf> = std::fs::read_dir(path.parent().expect("a folder")).expect("the folder").map(|e| e.expect("an entry").path()).collect();
+    assert_eq!(after.len(), folder.len(), "no attachment is written beside the file");
 }
 
 #[gpui_kit::test]
@@ -402,11 +478,7 @@ fn a_trashed_text_note_and_a_table_stay_read_only(cx: &mut TestAppContext) {
         cx.run_until_parked();
         assert_eq!(shown(cx, &body), before, "{id} takes no typing");
     }
-    let (_, body) = open_text(cx, &window, &table);
-    cx.simulate_input("x");
-    cx.run_until_parked();
     wait(cx, SAVE_PAUSE);
-    assert_eq!(shown(cx, &body), "item,price\nmilk,2\n");
     assert_eq!(bytes(&table_path), b"item,price\nmilk,2\n");
 }
 

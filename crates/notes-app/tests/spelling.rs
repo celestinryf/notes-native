@@ -182,6 +182,27 @@ fn a_learned_word_goes_to_the_system_dictionary_and_stops_being_marked(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn a_correction_in_a_text_file_is_written_to_the_file(cx: &mut TestAppContext) {
+    let fake = Rc::new(Fake::default());
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let path = scratch.path().join("notes.txt");
+    std::fs::write(&path, "one wrod here\n").expect("the file");
+    let (cx, window, _dir) = start(cx, vec![file("t1", &path.to_string_lossy(), "one wrod here\n")], &fake);
+    let (view, _, body) = show(cx, &window, "t1");
+    body.update_in(cx, |body, window, cx| body.focus_handle(cx).focus(window, cx));
+    cx.run_until_parked();
+    body.update(cx, |body, cx| body.set_selected_range(5..5, cx));
+    cx.run_until_parked();
+    cx.dispatch_action(CorrectSpelling { replacement: "word".into() });
+    cx.run_until_parked();
+    assert_eq!(body.read_with(cx, |b, _| b.value().to_string()), "one word here\n");
+    cx.executor().advance_clock(notes_app::editor::SAVE_PAUSE);
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.save_state()), notes_app::editor::SaveState::Saved);
+    assert_eq!(std::fs::read_to_string(&path).expect("the file"), "one word here\n");
+}
+
+#[gpui_kit::test]
 fn a_text_file_is_checked_through_its_body(cx: &mut TestAppContext) {
     let fake = Rc::new(Fake::default());
     let (cx, window, _dir) = start(cx, vec![file("t1", "notes.txt", "`cdoe` and https://a.io/wrod")], &fake);
