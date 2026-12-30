@@ -343,6 +343,6 @@ fn a_text_file_stays_in_the_plain_text_box(cx: &mut TestAppContext) {
     write(dir.path(), &library(vec![file("n-txt", &path, "milk")]));
     let (cx, window) = window_on(cx, writable(dir.path()));
     let (view, _) = show(cx, &window, "n-txt");
-    assert!(view.read_with(cx, |v, _| !v.shows_source() && !v.is_editable()));
+    assert!(view.read_with(cx, |v, _| !v.shows_source() && v.is_editable()), "the plain text box, open for writing");
     assert_eq!(view.read_with(cx, |v, cx| (v.body().read(cx).value().to_string(), v.position(cx))), ("milk".to_owned(), None));
 }

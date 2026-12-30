@@ -83,6 +83,7 @@ mod scenes {
         Empty,
         LongFolder,
         Source,
+        Text,
         CodeBlocks,
         Spelling,
         Table,
@@ -134,6 +135,8 @@ mod scenes {
         Shot { name: "narrow", library: Library::Sample, size: NARROW, scene: main, pointer: None, switch_view: false, hover: false },
         Shot { name: "source", library: Library::Source, size: FULL, scene: source, pointer: None, switch_view: true, hover: false },
         Shot { name: "code-js", library: Library::Source, size: FULL, scene: code_js, pointer: None, switch_view: false, hover: false },
+        Shot { name: "text-note", library: Library::Text, size: FULL, scene: text_note, pointer: None, switch_view: false, hover: false },
+        Shot { name: "text-note-misspelled", library: Library::Text, size: FULL, scene: text_note_misspelled, pointer: None, switch_view: false, hover: false },
         Shot { name: "code-block", library: Library::CodeBlocks, size: FULL, scene: short_note, pointer: None, switch_view: false, hover: false },
         Shot { name: "code-block-hover", library: Library::CodeBlocks, size: FULL, scene: short_note, pointer: Some(ON_CODE_BLOCK), switch_view: false, hover: false },
         Shot { name: "code-block-copied", library: Library::CodeBlocks, size: FULL, scene: code_block_copied, pointer: Some(ON_CODE_BLOCK), switch_view: false, hover: false },
@@ -440,6 +443,32 @@ mod scenes {
         library
     }
 
+    const CHECKLIST_TXT: &str = "Before the trip\r\n\r\nCharge the head torch\r\nPrint the hut booking\r\nFill both water bottles\r\nLeave the route with Sam\r\n";
+    const PACKING_TXT: &str = "Packing list\n\nTent, stove and teh maps\nSpare socks in seperate bags\nFirst aid kit\n";
+
+    fn with_text_files(dir: &Path, now: i64) -> Value {
+        let mut library = sample_library(now);
+        if let Some(notes) = library["notes"].as_array_mut() {
+            for (id, name, text, at) in [("n-checklist-txt", "checklist.txt", CHECKLIST_TXT, now), ("n-packing-txt", "packing.txt", PACKING_TXT, now - 1)] {
+                let path = dir.join(name);
+                std::fs::write(&path, text).expect("the text file is written");
+                notes.push(json!({
+                    "id": id,
+                    "title": name,
+                    "body": text.replace("\r\n", "\n"),
+                    "tags": [],
+                    "folderId": null,
+                    "pinned": false,
+                    "filePath": path.to_string_lossy(),
+                    "fileKind": "text",
+                    "createdAt": at,
+                    "updatedAt": at,
+                }));
+            }
+        }
+        library
+    }
+
     fn with_documents(dir: &Path, now: i64) -> Value {
         let mut library = sample_library(now);
         let files =
@@ -467,6 +496,16 @@ mod scenes {
 
     fn code_js(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         view.open_note("n-trail-js", false, window, cx);
+    }
+
+    fn text_note(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-checklist-txt", false, window, cx);
+        window.activate_window();
+        view.note_view().update(cx, |note, cx| note.focus_body(window, cx));
+    }
+
+    fn text_note_misspelled(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_note("n-packing-txt", false, window, cx);
     }
 
     fn open_q4_planning(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
@@ -1028,6 +1067,7 @@ mod scenes {
             shot.library,
             Library::Spelling
                 | Library::Source
+                | Library::Text
                 | Library::CodeBlocks
                 | Library::Vault
                 | Library::RemoteVault
@@ -1160,6 +1200,8 @@ mod scenes {
         write(files.path(), &with_source_files(files.path(), SCENE_NOW));
         let trip = tempfile::tempdir().expect("a scratch folder");
         write(trip.path(), &with_trip_notes(SCENE_NOW));
+        let text = tempfile::tempdir().expect("a scratch folder");
+        write(text.path(), &with_text_files(text.path(), SCENE_NOW));
         let code = tempfile::tempdir().expect("a scratch folder");
         write(code.path(), &with_code_blocks(SCENE_NOW));
         let table = tempfile::tempdir().expect("a scratch folder");
@@ -1197,6 +1239,7 @@ mod scenes {
                 Library::Empty => empty.path(),
                 Library::LongFolder => long.path(),
                 Library::Source => files.path(),
+                Library::Text => text.path(),
                 Library::Spelling => trip.path(),
                 Library::CodeBlocks => code.path(),
                 Library::Table => table.path(),
