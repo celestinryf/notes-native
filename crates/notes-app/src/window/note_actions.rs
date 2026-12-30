@@ -167,9 +167,8 @@ impl NotesWindow {
         if !self.note_view.update(cx, |view, cx| view.flush(cx)) {
             self.show_toast(NOT_SAVED, None, cx);
         }
-        let mut view = self.sidebar.read(cx).view().clone();
+        let view = self.sidebar.read(cx).view().clone();
         if view == View::Trash {
-            view = View::All;
             self.go(View::All, window, cx);
         }
         let title = title.map(str::trim).filter(|t| !t.is_empty());
