@@ -6,6 +6,7 @@ use std::sync::Arc;
 use gpui_kit::{App, ClipboardItem, Context, Entity, Window};
 use notes_core::files::file_name_of;
 use notes_core::model::Note;
+use notes_core::store::{NoteInput, Tags};
 use notes_core::text::derive_title;
 
 use super::NotesWindow;
@@ -13,9 +14,10 @@ use crate::confirm_dialog::{ConfirmDialog, Question};
 use crate::menu::{Menu, MenuEvent, Place};
 use crate::note_history::UNDO;
 use crate::note_menu::{
-    self, DELETED, DUPLICATED, MenuFacts, PINNED, RESTORED, TrashSide, UNPINNED, copied_message, destroy_question, emptied_message, empty_question, menu_groups, opens_itself,
-    shown_instead, system_bin, trashed_message,
+    self, DELETED, DUPLICATED, MenuFacts, PINNED, RESTORED, TrashSide, UNPINNED, copied_message, destroy_question, emptied_message, empty_question, menu_groups,
+    not_created_message, opens_itself, shown_instead, system_bin, trashed_message,
 };
+use crate::sidebar::View;
 use crate::toast::Action;
 
 pub const MENU_LABEL: &str = "More actions";
@@ -155,6 +157,44 @@ impl NotesWindow {
             Ok(None) => {}
             Err(err) => self.show_toast(format!("Could not change that: {}", err.message), None, cx),
         }
+    }
+
+    pub fn new_note(&mut self, title: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.library.borrow().is_writable() {
+            return;
+        }
+        self.note_view.update(cx, |view, cx| view.flush(cx));
+        let mut view = self.sidebar.read(cx).view().clone();
+        if view == View::Trash {
+            view = View::All;
+            self.go(View::All, window, cx);
+        }
+        let title = title.map(str::trim).filter(|t| !t.is_empty());
+        let input = NoteInput {
+            title: title.map(str::to_owned),
+            tags: match &view {
+                View::Tag(tag) => Some(Tags::from(vec![tag.clone()])),
+                _ => None,
+            },
+            pinned: (view == View::Pinned).then_some(true),
+            folder_id: match &view {
+                View::Folder(id) => Some(id.clone()),
+                _ => None,
+            },
+            ..NoteInput::default()
+        };
+        let made = self.library.borrow_mut().store.create(input);
+        let note = match made {
+            Ok(note) => note,
+            Err(err) => {
+                self.show_toast(not_created_message(&err.message), None, cx);
+                return;
+            }
+        };
+        self.note_list.update(cx, |list, cx| list.clear_query(window, cx));
+        self.notes_changed(cx);
+        self.open_note(&note.id, true, window, cx);
+        self.note_view.update(cx, |view, cx| if title.is_some() { view.focus_body(window, cx) } else { view.focus_title(window, cx) });
     }
 
     pub fn duplicate_note(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {

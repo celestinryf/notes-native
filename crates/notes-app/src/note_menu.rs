@@ -10,6 +10,10 @@ use crate::note_list::key_text;
 pub const PINNED: &str = "Pinned";
 pub const UNPINNED: &str = "Unpinned";
 pub const DUPLICATED: &str = "Duplicated";
+
+pub fn not_created_message(reason: &str) -> String {
+    format!("Could not create a note: {reason}")
+}
 pub const UNDO: &str = "Undo";
 pub const RESTORE: &str = "Restore";
 pub const RESTORE_TITLE: &str = "Restore from trash";

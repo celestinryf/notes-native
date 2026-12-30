@@ -12,7 +12,7 @@ use crate::folder_tree::{FolderTree, TreeKey};
 use crate::inline_menu::icon_path;
 use crate::library_dialog::HistoryLook;
 use crate::note_list::key_text;
-use crate::theme::{CONTROL_H, Color, DARK, Mode, R_MD, R_SM, ROW_H, S1, S2, T_MD, T_SM, T_XS, Theme};
+use crate::theme::{CONTROL_H, Color, DARK, Mode, R_MD, R_SM, ROW_H, S1, S2, S3, T_MD, T_SM, T_XS, Theme};
 
 pub const INDENT: Pixels = px(24.0);
 pub const CHEVRON_BOX: Pixels = px(24.0);
@@ -39,6 +39,8 @@ pub const TRIGGER_FILL_SHARE: f32 = 0.7;
 pub const TRIGGER_LABEL: &str = "Find anything";
 pub const TRIGGER_KEYS: &str = "Ctrl P";
 pub const TRIGGER_TITLE: &str = "Find a note or run any command (Ctrl+P)";
+pub const NEW_NOTE_LABEL: &str = "New note";
+pub const NEW_NOTE_TITLE: &str = "New note (Ctrl+N)";
 pub const HISTORY_TITLE: &str = "History and sync (Ctrl+Shift+B)";
 pub const SETTINGS_TITLE: &str = "Settings (Ctrl+,)";
 pub const FOOT_ICON: Pixels = px(16.0);
@@ -50,6 +52,9 @@ pub struct OpenPalette;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenLibrary;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewNote;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenSettings;
@@ -136,15 +141,17 @@ pub struct Sidebar {
     cursor: Option<String>,
     focus: FocusHandle,
     history: Option<HistoryLook>,
+    writable: bool,
 }
 
 impl EventEmitter<OpenPalette> for Sidebar {}
+impl EventEmitter<NewNote> for Sidebar {}
 impl EventEmitter<OpenLibrary> for Sidebar {}
 impl EventEmitter<OpenSettings> for Sidebar {}
 impl EventEmitter<Chosen> for Sidebar {}
 
 impl Sidebar {
-    pub fn new(store: &Store, theme: &'static Theme, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: &Store, writable: bool, theme: &'static Theme, cx: &mut Context<Self>) -> Self {
         Self {
             theme,
             counts: store.counts(),
@@ -155,6 +162,7 @@ impl Sidebar {
             cursor: None,
             focus: cx.focus_handle(),
             history: None,
+            writable,
         }
     }
 
@@ -458,6 +466,32 @@ impl Sidebar {
             .test_support()
     }
 
+    fn new_note_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        div()
+            .id("new-note")
+            .debug_selector(|| "new-note".into())
+            .role(Role::Button)
+            .aria_label(SharedString::from(key_text(NEW_NOTE_TITLE, Os::CURRENT)))
+            .tooltip(crate::window::tip(NEW_NOTE_TITLE, t))
+            .flex()
+            .items_center()
+            .gap(S2)
+            .h(TRIGGER_H)
+            .px(S3)
+            .rounded(R_SM)
+            .cursor_pointer()
+            .bg(t.accent)
+            .text_color(t.accent_fg)
+            .text_size(T_SM)
+            .font_weight(FontWeight::SEMIBOLD)
+            .hover(move |style| style.bg(t.accent_hover))
+            .child(svg().path("icons/square-pen.svg").size(TRIGGER_ICON).flex_none().text_color(t.accent_fg))
+            .child(div().flex_1().min_w_0().truncate().child(NEW_NOTE_LABEL))
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(NewNote)))
+            .test_support()
+    }
+
     fn heading(&self) -> Div {
         div().flex_none().flex().items_center().h(ROW_H).mt(S2).px(S2).text_size(T_XS).font_weight(FontWeight::SEMIBOLD).text_color(self.theme.fg_3)
     }
@@ -664,7 +698,18 @@ impl Render for Sidebar {
             .p(S2)
             .line_height(relative(BODY_LINE_HEIGHT))
             .font_features(tabular_numbers())
-            .child(div().debug_selector(|| "sidebar-actions".into()).flex_none().flex().flex_col().gap(S2).px(S1).pb(S2).child(self.trigger(cx)))
+            .child(
+                div()
+                    .debug_selector(|| "sidebar-actions".into())
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap(S2)
+                    .px(S1)
+                    .pb(S2)
+                    .when(self.writable, |actions| actions.child(self.new_note_button(cx)))
+                    .child(self.trigger(cx)),
+            )
             .child(div().debug_selector(|| "views".into()).flex_none().flex().flex_col().gap(NAV_GAP).children(views))
             .child(self.heading().debug_selector(|| "folders-heading".into()).child("Folders"))
             .child(self.folder_tree(window, cx))

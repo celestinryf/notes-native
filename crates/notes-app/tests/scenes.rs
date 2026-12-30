@@ -70,6 +70,7 @@ mod scenes {
     const NARROW: (f32, f32) = (900.0, 640.0);
     const ON_FLOATING_TOGGLE: (f32, f32) = (23.0, 29.0);
     const ON_CODE_BLOCK: (f32, f32) = (900.0, 270.0);
+    const ON_NEW_NOTE: (f32, f32) = (100.0, 63.0);
     const ON_SIDEBAR_TOGGLE: (f32, f32) = (if cfg!(target_os = "macos") { 96.0 } else { 16.0 }, 19.0);
     const ON_UNREAD_FILE: (f32, f32) = (479.0, 276.0);
     const TIP_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
@@ -149,6 +150,7 @@ mod scenes {
         Shot { name: "list-search", library: Library::Sample, size: FULL, scene: list_search, pointer: None, switch_view: false, hover: false },
         Shot { name: "palette", library: Library::Sample, size: FULL, scene: palette, pointer: None, switch_view: false, hover: false },
         Shot { name: "palette-query", library: Library::Sample, size: FULL, scene: palette_query, pointer: None, switch_view: false, hover: false },
+        Shot { name: "palette-create", library: Library::Writable, size: FULL, scene: palette_create, pointer: None, switch_view: false, hover: false },
         Shot { name: "caret-marks", library: Library::Writable, size: FULL, scene: caret_in_bold, pointer: None, switch_view: false, hover: false },
         Shot { name: "caret-marks-heading", library: Library::Writable, size: FULL, scene: caret_on_heading, pointer: None, switch_view: false, hover: false },
         Shot { name: "embed-pictures", library: Library::Vault, size: FULL, scene: embed_pictures, pointer: None, switch_view: false, hover: false },
@@ -202,6 +204,8 @@ mod scenes {
         Shot { name: "title-long", library: Library::Writable, size: FULL, scene: title_long, pointer: None, switch_view: false, hover: false },
         Shot { name: "tags-focused", library: Library::Writable, size: FULL, scene: tags_focused, pointer: None, switch_view: false, hover: false },
         Shot { name: "tags-empty", library: Library::Writable, size: FULL, scene: tags_empty, pointer: None, switch_view: false, hover: false },
+        Shot { name: "new-note", library: Library::Writable, size: FULL, scene: new_note, pointer: None, switch_view: false, hover: false },
+        Shot { name: "new-note-button-hover", library: Library::Writable, size: FULL, scene: open_q4_planning, pointer: Some(ON_NEW_NOTE), switch_view: false, hover: false },
     ];
 
     fn session_for(shot: &str) -> Arc<GitHubSession> {
@@ -870,6 +874,16 @@ mod scenes {
 
     fn palette(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
         view.open_palette(window, cx);
+    }
+
+    fn palette_create(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        view.open_palette(window, cx);
+        view.palette().update(cx, |palette, cx| palette.set_query("Packing list for Lisbon", window, cx));
+    }
+
+    fn new_note(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
+        window.activate_window();
+        view.new_note(None, window, cx);
     }
 
     fn palette_query(view: &mut NotesWindow, window: &mut Window, cx: &mut Context<NotesWindow>) {
