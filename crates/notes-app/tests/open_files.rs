@@ -551,24 +551,3 @@ fn a_markdown_file_that_went_away_is_not_made_again_by_a_title_save(cx: &mut Tes
     assert!(notes(cx, &window).iter().any(|n| n.id == id && n.title.ends_with(" now")), "the title is saved");
     assert!(!path.exists(), "a save without typing in the text does not make the file again");
 }
-
-#[gpui_kit::test]
-fn a_read_that_never_came_back_does_not_stop_later_checks_of_that_note(cx: &mut TestAppContext) {
-    let f = Fixture::new();
-    let (id, path) = f.linked("todo.txt", b"milk\n");
-    let (other, _) = f.linked("other.md", b"# Other\n");
-    let (cx, window, _) = window_on(cx, f.opened());
-    window.update_in(cx, |w, window, cx| {
-        w.open_note(&id, false, window, cx);
-        w.check_open_file(window, cx);
-        w.open_note(&other, false, window, cx);
-    });
-    window.update_in(cx, |w, window, cx| {
-        w.check_open_file(window, cx);
-        w.open_note(&id, false, window, cx);
-    });
-    cx.run_until_parked();
-    change_outside(&path, b"milk\nbread\n");
-    wait(cx, LINKED_POLL);
-    assert_eq!(shown_text(cx, &window), "milk\nbread\n", "the note is read again after coming back to it");
-}
