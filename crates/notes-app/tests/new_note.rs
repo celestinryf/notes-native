@@ -287,11 +287,12 @@ fn ctrl_n_and_the_menu_do_nothing_while_the_palette_or_a_dialog_is_open(cx: &mut
     let (cx, window) = window_on(cx, f.opened());
     window.update_in(cx, |w, window, cx| w.open_note(&plan, false, window, cx));
     cx.run_until_parked();
-    let opens: [(&str, Show); 4] = [
+    let opens: [(&str, Show); 5] = [
         ("the palette", |w, window, cx| w.open_palette(window, cx)),
         ("Settings", |w, window, cx| w.open_settings(window, cx)),
         ("the Library dialog", |w, window, cx| w.open_library(window, cx)),
         ("Note history", |w, window, cx| w.open_note_history(window, cx)),
+        ("the More menu", |w, window, cx| w.toggle_more(window, cx)),
     ];
     for (name, show) in opens {
         window.update_in(cx, show);
@@ -434,8 +435,10 @@ fn the_palette_offers_no_new_note_in_a_read_only_library() {
 #[gpui_kit::test]
 fn enter_on_the_create_row_opens_the_note_titled_with_the_caret_in_the_body(cx: &mut TestAppContext) {
     let f = Fixture::new(Kind::Library);
-    f.note("Plan", "flights");
+    let plan = f.note("Plan", "flights");
     let (cx, window) = window_on(cx, f.opened());
+    window.update_in(cx, |w, window, cx| w.open_note(&plan, false, window, cx));
+    cx.run_until_parked();
     window.update_in(cx, |w, window, cx| w.open_palette(window, cx));
     cx.run_until_parked();
     type_text(cx, "Trip to Lisbon");
@@ -444,7 +447,7 @@ fn enter_on_the_create_row_opens_the_note_titled_with_the_caret_in_the_body(cx: 
     keys(cx, "enter");
     let made = notes(cx, &window).into_iter().find(|n| n.title == "Trip to Lisbon").expect("the note is titled");
     assert_eq!(current(cx, &window).as_deref(), Some(made.id.as_str()));
-    assert_eq!(tab_count(cx, &window), 1, "in a new tab");
+    assert_eq!(tab_count(cx, &window), 2, "in a new tab beside Plan");
     let view = view_of(cx, &window);
     let body = view.read_with(cx, |v, cx| v.live_note().map(|live| live.read(cx).focus_handle(cx)));
     let body = body.expect("the body opens to edit");
@@ -461,8 +464,11 @@ fn enter_before_the_search_answers_uses_the_whole_typed_text(cx: &mut TestAppCon
     cx.run_until_parked();
     type_text(cx, "Trip to Lisbo");
     let palette = window.read_with(cx, |w, _| w.palette().clone());
+    let before = notes(cx, &window);
     palette.update_in(cx, |p, window, cx| p.set_query("Trip to Lisbon", window, cx));
+    assert!(palette.read_with(cx, |p, _| p.is_asking()), "the search has not answered yet");
     keys(cx, "enter");
-    let titles: Vec<String> = notes(cx, &window).iter().map(|n| n.title.clone()).collect();
-    assert!(titles.contains(&"Trip to Lisbon".to_owned()), "{titles:?}");
+    let made = the_new_one(cx, &window, &before);
+    assert_eq!(made.title, "Trip to Lisbon");
+    assert_eq!(notes(cx, &window).len(), before.len() + 1, "one note");
 }
