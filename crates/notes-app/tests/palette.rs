@@ -356,6 +356,7 @@ fn the_registry_holds_each_command_once_in_notes_app_order() {
     assert_eq!(
         ids,
         [
+            "new-note",
             "filter-list",
             "library",
             "github",
@@ -402,18 +403,18 @@ fn the_registry_holds_each_command_once_in_notes_app_order() {
     assert_eq!(lookup("zoom-in", &closed), None, "the port has no zoom");
     assert!(!commands(&sample_facts()).iter().any(|c| c.id == "save-version"), "saving a version needs history on");
     let saving = Facts { history_on: true, ..sample_facts() };
-    let order: Vec<String> = commands(&saving).into_iter().map(|c| c.id).take(4).collect();
-    assert_eq!(order, ["filter-list", "library", "github", "save-version"]);
+    let order: Vec<String> = commands(&saving).into_iter().map(|c| c.id).take(5).collect();
+    assert_eq!(order, ["new-note", "filter-list", "library", "github", "save-version"]);
     assert!(!commands(&saving).iter().any(|c| c.id == "sync"), "syncing needs a repository");
     let syncing = Facts { history_on: true, syncs: true, ..sample_facts() };
-    let order: Vec<(String, String)> = commands(&syncing).into_iter().map(|c| (c.id, c.title)).take(5).collect();
-    assert_eq!(order[2], ("sync".to_owned(), "Sync now".to_owned()));
-    assert_eq!(order[3], ("github".to_owned(), "Sync with GitHub…".to_owned()));
-    assert_eq!(order[4].0, "save-version");
+    let order: Vec<(String, String)> = commands(&syncing).into_iter().map(|c| (c.id, c.title)).take(6).collect();
+    assert_eq!(order[3], ("sync".to_owned(), "Sync now".to_owned()));
+    assert_eq!(order[4], ("github".to_owned(), "Sync with GitHub…".to_owned()));
+    assert_eq!(order[5].0, "save-version");
     assert!(!commands(&syncing).iter().any(|c| c.id == "githubSignOut"), "signing out needs a sign-in");
     let signed = Facts { github_signed_in: true, ..syncing.clone() };
-    let order: Vec<String> = commands(&signed).into_iter().map(|c| c.id).take(6).collect();
-    assert_eq!(order[3..], ["github", "githubSignOut", "save-version"]);
+    let order: Vec<String> = commands(&signed).into_iter().map(|c| c.id).take(7).collect();
+    assert_eq!(order[4..], ["github", "githubSignOut", "save-version"]);
     assert_eq!(lookup("githubSignOut", &signed).map(|(c, ok)| (c.act, ok, c.title)), Some((Act::GithubSignOut, true, "Sign out of GitHub".to_owned())));
     assert_eq!(lookup("sync", &syncing).map(|(c, ok)| (c.act, ok)), Some((Act::Sync, true)));
     assert!(commands(&sample_facts()).iter().any(|c| c.id == "historyBtn" && c.title == "Earlier versions…" && c.keys == "Ctrl+Shift+H"));
@@ -454,7 +455,7 @@ fn every_registry_command_appears_once_in_the_palette(cx: &mut TestAppContext) {
 fn the_menu_and_the_palette_read_the_same_registry() {
     let registry: Vec<&str> = specs().map(|s| s.id).collect();
     assert_eq!(live_commands(), menu_ids());
-    assert_eq!(live_commands(), ["sourceBtn", "sidebar", "list", "new-tab", "close-tab", "settings", "palette"], "in registry order; the menu sorts them by its table");
+    assert_eq!(live_commands(), ["new-note", "sourceBtn", "sidebar", "list", "new-tab", "close-tab", "settings", "palette"], "in registry order; the menu sorts them by its table");
     for id in live_commands() {
         assert!(registry.contains(&id), "{id}");
         let spec = specs().find(|s| s.id == id).expect("in the registry");
@@ -466,7 +467,7 @@ fn the_menu_and_the_palette_read_the_same_registry() {
         assert_eq!(in_menu, live_commands().contains(id), "{id}: a registry command in the menu table is live in the menu");
     }
     let facts = sample_facts();
-    for id in ["new-tab", "close-tab", "palette"] {
+    for id in ["new-note", "new-tab", "close-tab", "palette"] {
         let (command, _) = lookup(id, &facts).expect("registered");
         assert_eq!(command.title, menu_command(id).expect("in the table").label, "{id}: the palette uses the menu's label");
     }

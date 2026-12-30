@@ -9,6 +9,7 @@ use gpui_kit::{
     Render, Role, ScrollHandle, SharedString, StyledText, Subscription, Task, TestSupportExt as _, UnderlineStyle, Window, div, relative, svg,
 };
 use notes_core::palette::{PaletteNote, Ranked, commands_only, grouped, mark_query, marks, query_of, rank};
+use notes_core::text::truncate;
 
 use crate::band::Os;
 use crate::commands::Command;
@@ -44,6 +45,15 @@ pub const PLACEHOLDER: &str = "Find a note, or type a command";
 pub const LABEL: &str = "Search and commands";
 pub const EMPTY: &str = "Type to find a note or a command.";
 pub const NOTES_GROUP: &str = "Notes";
+pub const CREATE_GROUP: &str = "Create";
+pub const CREATE_ID: &str = "create";
+pub const CREATE_ICON: &str = "icons/square-pen.svg";
+pub const CREATE_TITLE_MAX: usize = 60;
+const NEW_NOTE_COMMAND: &str = "new-note";
+
+pub fn create_title(text: &str) -> String {
+    format!("New note \"{}\"", truncate(text, CREATE_TITLE_MAX))
+}
 
 pub fn no_match_text(query: &str) -> String {
     format!("Nothing matches \"{query}\".")
@@ -76,6 +86,7 @@ impl PaletteNote for NoteItem {
 pub enum Item {
     Command(Command),
     Note(NoteItem),
+    Create { title: String, text: String },
 }
 
 impl Item {
@@ -83,6 +94,7 @@ impl Item {
         match self {
             Self::Command(c) => c.id.clone(),
             Self::Note(n) => format!("note-{}", n.id),
+            Self::Create { .. } => CREATE_ID.to_owned(),
         }
     }
 
@@ -90,6 +102,7 @@ impl Item {
         match self {
             Self::Command(c) => c.group,
             Self::Note(_) => NOTES_GROUP,
+            Self::Create { .. } => CREATE_GROUP,
         }
     }
 
@@ -97,6 +110,7 @@ impl Item {
         match self {
             Self::Command(c) => &c.title,
             Self::Note(n) => &n.title,
+            Self::Create { title, .. } => title,
         }
     }
 
@@ -104,12 +118,13 @@ impl Item {
         match self {
             Self::Command(c) => c.icon,
             Self::Note(n) => n.icon,
+            Self::Create { .. } => CREATE_ICON,
         }
     }
 
     fn hint(&self) -> Option<&str> {
         match self {
-            Self::Command(_) => None,
+            Self::Command(_) | Self::Create { .. } => None,
             Self::Note(n) => Some(n.hint.as_str()).filter(|h| !h.is_empty()),
         }
     }
@@ -117,7 +132,7 @@ impl Item {
     fn keys(&self) -> Option<&'static str> {
         match self {
             Self::Command(c) => Some(c.keys).filter(|k| !k.is_empty()),
-            Self::Note(_) => None,
+            Self::Note(_) | Self::Create { .. } => None,
         }
     }
 }
@@ -131,13 +146,20 @@ pub fn ranked_items(query: &str, commands: &[Command], notes: &[NoteItem], hits:
             Ranked::Note(n) => Item::Note(n.clone()),
         })
         .collect();
-    grouped(items, Item::group)
+    let mut items = grouped(items, Item::group);
+    let text = query_of(query);
+    let creates = commands.iter().any(|c| c.id == NEW_NOTE_COMMAND);
+    if creates && !commands_only(query) && !text.is_empty() {
+        items.push(Item::Create { title: create_title(text), text: text.to_owned() });
+    }
+    items
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteEvent {
     Run(String),
     OpenNote { id: String, new_tab: bool },
+    Create(String),
 }
 
 impl EventEmitter<PaletteEvent> for Palette {}
@@ -349,10 +371,12 @@ impl Palette {
 
     pub fn choose(&mut self, i: usize, new_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = self.items.get(i).cloned() else { return };
+        let typed = query_of(&self.query(cx)).to_owned();
         self.close(false, window, cx);
         match item {
             Item::Command(c) => cx.emit(PaletteEvent::Run(c.id)),
             Item::Note(n) => cx.emit(PaletteEvent::OpenNote { id: n.id, new_tab }),
+            Item::Create { text, .. } => cx.emit(PaletteEvent::Create(if typed.is_empty() { text } else { typed })),
         }
     }
 

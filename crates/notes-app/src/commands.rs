@@ -6,6 +6,7 @@ use crate::sidebar::View;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Act {
+    NewNote,
     FilterList,
     Sidebar,
     List,
@@ -132,7 +133,17 @@ fn other_sort(facts: &Facts, sort: DashboardSort) -> bool {
     facts.dashboard.is_some_and(|view| view.sort != sort)
 }
 
-pub const REGISTRY: [Entry; 40] = [
+pub const REGISTRY: [Entry; 41] = [
+    Entry::One(Spec {
+        id: "new-note",
+        group: "Create",
+        icon: "icons/square-pen.svg",
+        keys: "Ctrl+N",
+        keywords: "create write add",
+        title: |_| menu_label("new-note"),
+        ok: |f| f.writable,
+        act: || Act::NewNote,
+    }),
     Entry::One(Spec {
         id: "filter-list",
         group: "Go to",

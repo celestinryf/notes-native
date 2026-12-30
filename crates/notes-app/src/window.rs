@@ -239,6 +239,7 @@ pub struct NotesWindow {
     _palette: Subscription,
     _requests: Subscription,
     _trigger: Subscription,
+    _new_note_click: Subscription,
     _quitting: Subscription,
     _library: Subscription,
     _documents: Subscription,
@@ -264,7 +265,7 @@ impl NotesWindow {
         let forced = theme::forced_appearance(&library.store.settings().theme);
         cx.set_window_appearance(forced);
         let theme = theme::for_settings(library.store.settings(), window.appearance());
-        let sidebar = cx.new(|cx| Sidebar::new(&library.store, theme, cx));
+        let sidebar = cx.new(|cx| Sidebar::new(&library.store, library.is_writable(), theme, cx));
         let panes = Panes::new(library.store.settings());
         let mut tabs = Tabs::restore(library.store.settings().panes.as_ref().map(|panes| &panes.left));
         let gone: Vec<usize> = tabs.ids().iter().enumerate().filter(|(_, id)| id.as_deref().is_some_and(|id| library.store.get(id).is_none())).map(|(i, _)| i).collect();
@@ -350,6 +351,7 @@ impl NotesWindow {
         });
         let chosen = cx.subscribe_in(&palette, window, |this: &mut Self, _, event: &PaletteEvent, window, cx| this.palette_chose(event, window, cx));
         let trigger = cx.subscribe_in(&sidebar, window, |this: &mut Self, _, _: &OpenPalette, window, cx| this.open_palette(window, cx));
+        let new_note_click = cx.subscribe_in(&sidebar, window, |this: &mut Self, _, _: &sidebar::NewNote, window, cx| this.new_note(None, window, cx));
         let view = cx.observe(&sidebar, |this: &mut Self, sidebar, cx| {
             let view = sidebar.read(cx).view().clone();
             this.note_list.update(cx, |list, cx| list.set_view(view, cx));
@@ -430,6 +432,7 @@ impl NotesWindow {
             _palette: chosen,
             _requests: requests,
             _trigger: trigger,
+            _new_note_click: new_note_click,
             _saved: saved,
             _conflicts: conflicts,
             _titles: titles,
@@ -864,6 +867,7 @@ impl NotesWindow {
 
     fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         match act {
+            Act::NewNote => self.new_note(None, window, cx),
             Act::FilterList => self.search_list(window, cx),
             Act::Sidebar => self.toggle_sidebar(window, cx),
             Act::List => self.toggle_list(cx),
@@ -1343,6 +1347,7 @@ impl NotesWindow {
                     self.focus_main(window, cx);
                 }
             }
+            PaletteEvent::Create(title) => self.new_note(Some(title), window, cx),
             PaletteEvent::OpenNote { id, new_tab } => {
                 if !new_tab {
                     self.scope_list_to(id, cx);

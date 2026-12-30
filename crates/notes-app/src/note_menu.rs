@@ -23,6 +23,10 @@ pub const COPY_LIMIT: usize = 80;
 pub const TITLE_LIMIT: usize = 30;
 pub const QUESTION_TITLE_LIMIT: usize = 80;
 
+pub fn not_created_message(reason: &str) -> String {
+    format!("Could not create a note: {reason}")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrashSide<'a> {
     pub vault_id: Option<&'a str>,
