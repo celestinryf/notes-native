@@ -25,9 +25,7 @@ impl NotesWindow {
         if paths.is_empty() || !self.library.borrow().is_writable() {
             return;
         }
-        if !self.note_view.update(cx, |view, cx| view.flush(cx)) {
-            self.show_toast(NOT_SAVED, None, cx);
-        }
+        let saved = self.note_view.update(cx, |view, cx| view.flush(cx));
         let opened = {
             let mut library = self.library.borrow_mut();
             let disk = library.store.disk();
@@ -45,7 +43,8 @@ impl NotesWindow {
                 self.open_note(&first, false, window, cx);
             }
         }
-        self.show_toast(opened_message(&opened), None, cx);
+        let message = opened_message(&opened);
+        self.show_toast(if saved { message } else { format!("{NOT_SAVED} {message}") }, None, cx);
     }
 
     pub(super) fn poll_linked_files(window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
@@ -60,10 +59,13 @@ impl NotesWindow {
     }
 
     pub fn check_open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_check.is_some() || !window.is_window_active() || self.note_view.read(cx).has_unsaved() {
+        if !window.is_visible() || self.note_view.read(cx).has_unsaved() {
             return;
         }
         let Some(id) = self.current_id(cx).map(str::to_owned) else { return };
+        if self.file_check.as_ref().is_some_and(|(checking, _)| *checking == id) {
+            return;
+        }
         let (watched, reader) = {
             let library = self.library.borrow();
             if !library.is_writable() {
@@ -72,14 +74,17 @@ impl NotesWindow {
             let Some(watched) = library.store.linked_text_file(&id) else { return };
             (watched, library.store.document_reader())
         };
-        self.file_check = Some(cx.spawn_in(window, async move |this, cx| {
-            let asked = watched.clone();
-            let read = cx.background_executor().spawn(async move { reader.read(&asked, None) }).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.file_check = None;
-                this.take_open_file(&watched, read, window, cx);
-            });
-        }));
+        self.file_check = Some((
+            id,
+            cx.spawn_in(window, async move |this, cx| {
+                let asked = watched.clone();
+                let read = cx.background_executor().spawn(async move { reader.read(&asked, None) }).await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.file_check = None;
+                    this.take_open_file(&watched, read, window, cx);
+                });
+            }),
+        ));
     }
 
     fn take_open_file(&mut self, watched: &notes_core::store::LinkedDocument, read: DocumentRead, window: &mut Window, cx: &mut Context<Self>) {
@@ -93,9 +98,10 @@ impl NotesWindow {
             }
             DocumentRead::UpToDate => self.note_view.update(cx, |view, cx| view.set_banner(None, cx)),
             DocumentRead::Text(text) => {
+                let new_text = self.library.borrow().store.get(&watched.id).is_some_and(|n| n.body != text.body);
                 let taken = self.library.borrow_mut().store.take_document_text(watched, text);
                 self.note_view.update(cx, |view, cx| view.set_banner(None, cx));
-                if matches!(taken, Ok(true)) {
+                if matches!(taken, Ok(true)) && new_text {
                     self.note_view.update(cx, |view, cx| view.show_disk_version(&watched.id, window, cx));
                     self.notes_changed(cx);
                     self.show_toast(RELOADED, None, cx);

@@ -139,7 +139,7 @@ pub const REGISTRY: [Entry; 41] = [
         group: "Create",
         icon: "icons/folder-open.svg",
         keys: "Ctrl+O",
-        keywords: "markdown pdf word docx txt link",
+        keywords: "markdown pdf word docx txt html",
         title: |_| menu_label("open-file"),
         ok: |f| f.writable,
         act: || Act::LinkFiles,

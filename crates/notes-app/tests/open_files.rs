@@ -20,6 +20,11 @@ mod faulty_disk;
 use faulty_disk::{Faults, FaultyDisk};
 
 const NOW: i64 = 1_797_724_800_000;
+const PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00,
+    0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00,
+    0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+];
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -313,7 +318,7 @@ fn the_open_file_is_read_again_every_three_seconds_with_a_toast(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn the_open_file_is_read_when_the_window_gets_focus_and_not_while_it_is_away(cx: &mut TestAppContext) {
+fn the_open_file_is_read_when_the_window_gets_focus_and_not_while_it_is_hidden(cx: &mut TestAppContext) {
     let f = Fixture::new();
     let (id, path) = f.linked("todo.txt", b"milk\n");
     let (cx, window, _) = window_on(cx, f.opened());
@@ -321,11 +326,126 @@ fn the_open_file_is_read_when_the_window_gets_focus_and_not_while_it_is_away(cx:
     cx.run_until_parked();
     cx.deactivate_window();
     change_outside(&path, b"bread\n");
+    wait(cx, LINKED_POLL);
+    assert_eq!(shown_text(cx, &window), "bread\n", "a window beside another program is still read, as in notes-app");
+    cx.simulate_visibility_change(gpui_kit::WindowVisibility::Hidden);
+    change_outside(&path, b"tea\n");
     wait(cx, LINKED_POLL * 2);
-    assert_eq!(shown_text(cx, &window), "milk\n", "an inactive window is not read again");
+    assert_eq!(shown_text(cx, &window), "bread\n", "a hidden window is not read again");
+    cx.simulate_visibility_change(gpui_kit::WindowVisibility::Visible);
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
-    assert_eq!(shown_text(cx, &window), "bread\n", "focus reads it once");
+    assert_eq!(shown_text(cx, &window), "tea\n", "focus reads it at once");
+}
+
+#[gpui_kit::test]
+fn a_file_saved_again_with_the_same_text_is_not_announced(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let (id, path) = f.linked("todo.txt", b"milk\n");
+    let (cx, window, _) = window_on(cx, f.opened());
+    window.update_in(cx, |w, window, cx| w.open_note(&id, false, window, cx));
+    cx.run_until_parked();
+    change_outside(&path, b"milk\n");
+    wait(cx, LINKED_POLL);
+    assert_eq!(toast(cx, &window), None, "a touched file says nothing");
+    let stored = notes(cx, &window).into_iter().find(|n| n.id == id).and_then(|n| n.file_mtime);
+    let on_disk = std::fs::metadata(&path).expect("the file").modified().expect("a time").duration_since(SystemTime::UNIX_EPOCH).expect("after 1970").as_millis();
+    assert_eq!(stored.map(|t| t as u128), Some(on_disk), "its new time is kept, so a later save does not conflict");
+}
+
+#[gpui_kit::test]
+fn a_reread_keeps_the_caret_and_the_scroll(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let long: String = (1..=200).map(|n| format!("line {n}\n")).collect();
+    let (id, path) = f.linked("log.txt", long.as_bytes());
+    let (cx, window, _) = window_on(cx, f.opened());
+    window.update_in(cx, |w, window, cx| w.open_note(&id, false, window, cx));
+    cx.run_until_parked();
+    let body = window.read_with(cx, |w, cx| w.note_view().read(cx).body().clone());
+    body.update(cx, |b, cx| {
+        b.set_selected_range(40..44, cx);
+        b.set_scroll_y_f64(-600.0, cx);
+    });
+    cx.run_until_parked();
+    let before = body.read_with(cx, |b, _| b.scroll_y_f64());
+    change_outside(&path, format!("{long}line 201\n").as_bytes());
+    wait(cx, LINKED_POLL);
+    assert!(shown_text(cx, &window).ends_with("line 201\n"));
+    assert_eq!(body.read_with(cx, |b, _| b.selected_range()), 40..44, "the caret stays");
+    assert_eq!(body.read_with(cx, |b, _| b.scroll_y_f64()), before, "the scroll stays");
+}
+
+#[gpui_kit::test]
+fn opening_files_saves_the_typing_first_and_clears_the_list_filter(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let (plan, plan_path) = f.linked("plan.md", b"Plan\nflights");
+    let todo = f.file("todo.txt", b"milk\n");
+    let (cx, window, _) = window_on(cx, f.opened());
+    window.update_in(cx, |w, window, cx| w.open_note(&plan, false, window, cx));
+    cx.run_until_parked();
+    let live = window.read_with(cx, |w, cx| w.note_view().read(cx).live_note().cloned()).expect("the note opens to edit");
+    live.update(cx, |live, cx| {
+        let end = live.text().len();
+        live.set_selection(end..end, cx);
+        live.type_text(" and a car", cx);
+    });
+    let list = window.read_with(cx, |w, _| w.note_list().clone());
+    list.update_in(cx, |l, window, cx| l.search_list(window, cx));
+    cx.run_until_parked();
+    cx.simulate_input("zzz");
+    cx.run_until_parked();
+    assert!(window.read_with(cx, |w, cx| w.note_view().read(cx).has_unsaved()), "the typing still waits to be saved");
+    open_paths(cx, &window, vec![todo]);
+    assert_eq!(std::fs::read_to_string(&plan_path).expect("the note's file"), "Plan\nflights and a car", "the typing is saved before the file opens");
+    assert_eq!(list.read_with(cx, |l, cx| l.filter().read(cx).value().to_string()), "", "the filter is cleared so the new note shows");
+}
+
+#[gpui_kit::test]
+fn a_picture_and_a_document_dropped_together_on_the_text_go_in_and_open(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let (plan, plan_path) = f.linked("plan.md", b"Plan\n");
+    let picture = f.file("map.png", PNG);
+    let report = f.file("report.pdf", b"%PDF-1.7\n");
+    let (cx, window, _) = window_on(cx, f.opened());
+    window.update_in(cx, |w, window, cx| w.open_note(&plan, false, window, cx));
+    cx.run_until_parked();
+    let text = cx.debug_bounds("note-body").expect("the note's text");
+    drop_at(cx, text.center(), vec![picture, report.clone()]);
+    wait(cx, SAVE_PAUSE);
+    assert!(std::fs::read_to_string(&plan_path).expect("the note's file").contains("map.png"), "the picture goes into the note");
+    let opened = note_at(cx, &window, &report).expect("the document opens");
+    assert_eq!(current(cx, &window).as_deref(), Some(opened.id.as_str()));
+}
+
+#[gpui_kit::test]
+fn a_picture_dropped_on_a_file_the_port_cannot_show_opens_as_a_note(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let (pdf, _) = f.linked("report.pdf", b"%PDF-1.7\n");
+    let picture = f.file("map.png", PNG);
+    let (cx, window, _) = window_on(cx, f.opened());
+    window.update_in(cx, |w, window, cx| w.open_note(&pdf, false, window, cx));
+    cx.run_until_parked();
+    let panel = cx.debug_bounds("no-view").expect("the panel");
+    drop_at(cx, panel.center(), vec![picture.clone()]);
+    assert!(note_at(cx, &window, &picture).is_some(), "with no text to take it, the picture opens");
+}
+
+#[gpui_kit::test]
+fn only_a_linked_file_shows_the_file_row(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let vault = f.dir.path().join("Work");
+    std::fs::create_dir_all(&vault).expect("a vault folder");
+    std::fs::write(vault.join("plan.md"), "# Plan\n").expect("a vault file");
+    let in_vault = {
+        let mut store = Store::new(&f.data).load().with_clock(Arc::new(|| NOW));
+        let added = store.add_vault(&serde_json::json!({ "path": vault.to_string_lossy(), "name": "Work" })).expect("a vault");
+        store.scan_vault(&added.id, &notes_core::store::ScanOpts::default()).expect("scan");
+        store.library.notes.iter().find(|n| n.vault_id.is_some()).expect("the vault note").id.clone()
+    };
+    let (cx, window, _) = window_on(cx, f.opened());
+    window.update_in(cx, |w, window, cx| w.open_note(&in_vault, false, window, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("file-row").is_none(), "the ticket asks for the row on linked files; notes-app also shows it on vault files");
 }
 
 #[gpui_kit::test]
@@ -369,9 +489,8 @@ fn a_file_that_goes_away_shows_the_banner_is_not_made_again_and_comes_back(cx: &
     assert_eq!(banner(cx, &window).as_deref(), Some(expected.as_str()));
     assert!(cx.debug_bounds("file-banner").is_some());
     assert_eq!(shown_text(cx, &window), "milk\n", "the last view is kept");
-    window.update_in(cx, |w, _, cx| w.note_view().update(cx, |v, cx| v.flush(cx)));
     wait(cx, LINKED_POLL * 2);
-    assert!(!path.exists(), "nothing makes the file again");
+    assert!(!path.exists(), "the checks never make the file again");
     std::fs::write(&path, b"milk\ntea\n").expect("the file comes back");
     wait(cx, LINKED_POLL);
     assert_eq!(banner(cx, &window), None);

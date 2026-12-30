@@ -229,7 +229,7 @@ pub struct NotesWindow {
     near_edge: bool,
     over_float: bool,
     peek_timer: Option<Task<()>>,
-    file_check: Option<Task<()>>,
+    file_check: Option<(String, Task<()>)>,
     _linked_poll: Task<()>,
     sign_in_notice_waits: bool,
     _appearance: Subscription,

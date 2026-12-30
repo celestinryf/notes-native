@@ -113,7 +113,7 @@ impl DocumentReader {
             return DocumentRead::UpToDate;
         }
         match read_text(&*self.disk, file) {
-            Ok(text) if text.mtime == mtime => DocumentRead::Text(DocumentText { body: text.body, mtime }),
+            Ok(text) if text.mtime == mtime && mtime_of(&*self.disk, file) == Some(mtime) => DocumentRead::Text(DocumentText { body: text.body, mtime }),
             Ok(_) => DocumentRead::NotReadAgain,
             Err(error) => DocumentRead::Failed { mtime, error },
         }

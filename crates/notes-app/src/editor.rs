@@ -824,7 +824,7 @@ impl NoteView {
                 selection.start.min(selection.end)..selection.start.max(selection.end)
             }
             None if self.shows_source => self.source.read(cx).selected_range(),
-            None => 0..0,
+            None => self.body.read(cx).selected_range(),
         }
     }
 
@@ -1158,6 +1158,7 @@ impl NoteView {
     fn reshow(&mut self, now: &Arc<Note>, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self.live_note.as_ref().is_some_and(|live| gpui_kit::Focusable::focus_handle(live.read(cx), cx).contains_focused(window, cx));
         let selection = self.selection(cx);
+        let scroll = if self.shows_source { self.source.read(cx).scroll_y_f64() } else { self.body.read(cx).scroll_y_f64() };
         self.note = None;
         self.show(Some(&now.id), window, cx);
         if let Some(live) = &self.live_note {
@@ -1166,7 +1167,15 @@ impl NoteView {
                 live.scroll_to_caret();
             });
         } else if self.shows_source {
-            self.source.update(cx, |source, cx| source.set_selected_range(selection.clone(), cx));
+            self.source.update(cx, |source, cx| {
+                source.set_selected_range(selection.clone(), cx);
+                source.set_scroll_y_f64(scroll, cx);
+            });
+        } else if self.rendered.is_none() {
+            self.body.update(cx, |body, cx| {
+                body.set_selected_range(selection.clone(), cx);
+                body.set_scroll_y_f64(scroll, cx);
+            });
         }
         if focused {
             self.focus_body(window, cx);
@@ -1646,7 +1655,8 @@ impl NoteView {
     }
 
     fn drop_files(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
-        let (pictures, others): (Vec<PathBuf>, Vec<PathBuf>) = paths.paths().iter().cloned().partition(|p| is_picture_file(p));
+        let takes_pictures = self.editable && (self.live_note.is_some() || self.shows_markdown_source());
+        let (pictures, others): (Vec<PathBuf>, Vec<PathBuf>) = paths.paths().iter().cloned().partition(|p| takes_pictures && is_picture_file(p));
         let mut at = self.live_note.as_ref().and_then(|live| live.read(cx).index_at(window.mouse_position()));
         for path in pictures {
             if !self.insert_picture(PictureSource::File(path), at.take(), window, cx) {
@@ -1702,7 +1712,19 @@ impl NoteView {
                         .text_color(t.fg_2)
                         .child(badge),
                 )
-                .child(div().debug_selector(|| "file-path".into()).flex_1().min_w_0().truncate().font_family(FONT_MONO).text_size(T_XS).text_color(t.fg_3).child(path))
+                .child(
+                    div()
+                        .debug_selector(|| "file-path".into())
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis_start()
+                        .font_family(FONT_MONO)
+                        .text_size(T_XS)
+                        .text_color(t.fg_3)
+                        .child(path),
+                )
                 .into_any_element(),
         )
     }
@@ -1754,7 +1776,7 @@ impl NoteView {
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
                     .hover(move |style| style.bg(t.hover))
-                    .child(svg().path("icons/external-link.svg").size(px(16.0)).flex_none().text_color(t.fg_2))
+                    .child(svg().path("icons/external-link.svg").size(ICON).flex_none().text_color(t.fg_2))
                     .child(OPEN_IN_DEFAULT_APP)
                     .on_click(cx.listener(move |_, _: &gpui_kit::ClickEvent, _, cx| cx.emit(LiveRequest::OpenInDefaultApp(id.clone())))),
             )
