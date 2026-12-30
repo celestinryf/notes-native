@@ -368,6 +368,7 @@ fn a_reread_keeps_the_caret_and_the_scroll(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     let before = body.read_with(cx, |b, _| b.scroll_y_f64());
+    assert!(before < 0.0, "the text is scrolled away from the top: {before}");
     change_outside(&path, format!("{long}line 201\n").as_bytes());
     wait(cx, LINKED_POLL);
     assert!(shown_text(cx, &window).ends_with("line 201\n"));
@@ -528,4 +529,46 @@ fn typing_that_starts_while_the_file_is_being_read_is_kept(cx: &mut TestAppConte
     cx.run_until_parked();
     assert_eq!(shown_text(cx, &window), "Plan\nflights and a car", "the read that finished after the typing is not shown");
     assert_eq!(toast(cx, &window), None);
+}
+
+#[gpui_kit::test]
+fn a_markdown_file_that_went_away_is_not_made_again_by_a_title_save(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let (id, path) = f.linked("plan.md", b"# Plan\n\nflights\n");
+    let (cx, window, _) = window_on(cx, f.opened());
+    window.update_in(cx, |w, window, cx| w.open_note(&id, false, window, cx));
+    cx.run_until_parked();
+    std::fs::remove_file(&path).expect("removed");
+    wait(cx, LINKED_POLL);
+    assert!(banner(cx, &window).is_some());
+    let view = window.read_with(cx, |w, _| w.note_view().clone());
+    view.update_in(cx, |v, window, cx| v.focus_title(window, cx));
+    cx.run_until_parked();
+    keys(cx, "end");
+    cx.simulate_input(" now");
+    cx.run_until_parked();
+    wait(cx, SAVE_PAUSE);
+    assert!(notes(cx, &window).iter().any(|n| n.id == id && n.title.ends_with(" now")), "the title is saved");
+    assert!(!path.exists(), "a save without typing in the text does not make the file again");
+}
+
+#[gpui_kit::test]
+fn a_read_that_never_came_back_does_not_stop_later_checks_of_that_note(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let (id, path) = f.linked("todo.txt", b"milk\n");
+    let (other, _) = f.linked("other.md", b"# Other\n");
+    let (cx, window, _) = window_on(cx, f.opened());
+    window.update_in(cx, |w, window, cx| {
+        w.open_note(&id, false, window, cx);
+        w.check_open_file(window, cx);
+        w.open_note(&other, false, window, cx);
+    });
+    window.update_in(cx, |w, window, cx| {
+        w.check_open_file(window, cx);
+        w.open_note(&id, false, window, cx);
+    });
+    cx.run_until_parked();
+    change_outside(&path, b"milk\nbread\n");
+    wait(cx, LINKED_POLL);
+    assert_eq!(shown_text(cx, &window), "milk\nbread\n", "the note is read again after coming back to it");
 }

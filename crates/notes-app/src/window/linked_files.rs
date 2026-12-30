@@ -59,10 +59,14 @@ impl NotesWindow {
     }
 
     pub fn check_open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.current_id(cx).map(str::to_owned);
+        if self.file_check.as_ref().is_some_and(|(checking, _)| Some(checking) != shown.as_ref()) {
+            self.file_check = None;
+        }
         if !window.is_visible() || self.note_view.read(cx).has_unsaved() {
             return;
         }
-        let Some(id) = self.current_id(cx).map(str::to_owned) else { return };
+        let Some(id) = shown else { return };
         if self.file_check.as_ref().is_some_and(|(checking, _)| *checking == id) {
             return;
         }
@@ -101,9 +105,11 @@ impl NotesWindow {
                 let new_text = self.library.borrow().store.get(&watched.id).is_some_and(|n| n.body != text.body);
                 let taken = self.library.borrow_mut().store.take_document_text(watched, text);
                 self.note_view.update(cx, |view, cx| view.set_banner(None, cx));
+                if matches!(taken, Ok(true)) {
+                    self.notes_changed(cx);
+                }
                 if matches!(taken, Ok(true)) && new_text {
                     self.note_view.update(cx, |view, cx| view.show_disk_version(&watched.id, window, cx));
-                    self.notes_changed(cx);
                     self.show_toast(RELOADED, None, cx);
                 }
             }
